@@ -27,6 +27,7 @@ use crate::engine::{
 };
 use crate::error::MetalError;
 use crate::model_v7::MetalRetaimV7;
+use crate::model_v9::MetalRetaimV9;
 use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType};
 
 /// Maximum batch size executed in a single Metal command buffer.
@@ -314,9 +315,9 @@ impl MetalRetaimV6 {
     /// Construct a `MetalRetaimV6` directly from an already-opened [`MappedCheckpoint`].
     pub(crate) fn from_mapped(mapped: &MappedCheckpoint) -> Result<Self, MetalError> {
         let meta = mapped.metadata().clone();
-        if meta.is_v7() {
+        if meta.is_v7() || meta.is_v9() {
             return Err(MetalError::MetadataValidation(format!(
-                "MetalRetaimV6 cannot load v7 checkpoint (`arch={}`); use MetalRetaimV7 or MetalBatchEvaluator::from_file",
+                "MetalRetaimV6 cannot load v7/v9 checkpoint (`arch={}`); use MetalRetaimV7/MetalRetaimV9 or MetalBatchEvaluator::from_file",
                 meta.arch
             )));
         }
@@ -1703,6 +1704,7 @@ impl MetalRetaimV6 {
 enum MetalModel {
     V6(Box<MetalRetaimV6>),
     V7(Box<MetalRetaimV7>),
+    V9(Box<MetalRetaimV9>),
 }
 
 impl MetalModel {
@@ -1710,6 +1712,7 @@ impl MetalModel {
         match self {
             Self::V6(m) => m.metadata(),
             Self::V7(m) => m.metadata(),
+            Self::V9(m) => m.metadata(),
         }
     }
 
@@ -1717,6 +1720,7 @@ impl MetalModel {
         match self {
             Self::V6(m) => m.device_name(),
             Self::V7(m) => m.device_name(),
+            Self::V9(m) => m.device_name(),
         }
     }
 
@@ -1725,12 +1729,21 @@ impl MetalModel {
         actor_obs: &[f32],
         token_ids: &[i32],
         char_equip_ids: &[i32],
+        my_deck_ids: Option<&[i32]>,
         action_mask: &[f32],
         bsz: usize,
     ) -> Result<MetalForwardResult, MetalError> {
         match self {
             Self::V6(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask, bsz),
             Self::V7(m) => m.forward_search(actor_obs, token_ids, char_equip_ids, action_mask, bsz),
+            Self::V9(m) => m.forward_search(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
+                action_mask,
+                bsz,
+            ),
         }
     }
 
@@ -1739,6 +1752,7 @@ impl MetalModel {
         actor_obs: &[f32],
         token_ids: &[i32],
         char_equip_ids: &[i32],
+        my_deck_ids: Option<&[i32]>,
         action_mask: &[f32],
         bsz: usize,
     ) -> Result<MetalForwardResult, MetalError> {
@@ -1749,14 +1763,24 @@ impl MetalModel {
             Self::V7(m) => {
                 m.forward_search_with_belief(actor_obs, token_ids, char_equip_ids, action_mask, bsz)
             }
+            Self::V9(m) => m.forward_search_with_belief(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
+                action_mask,
+                bsz,
+            ),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn forward_search_with_oracle(
         &mut self,
         actor_obs: &[f32],
         token_ids: &[i32],
         char_equip_ids: &[i32],
+        my_deck_ids: Option<&[i32]>,
         critic_priv: &[f32],
         action_mask: &[f32],
         bsz: usize,
@@ -1778,6 +1802,15 @@ impl MetalModel {
                 action_mask,
                 bsz,
             ),
+            Self::V9(m) => m.forward_search_with_oracle(
+                actor_obs,
+                token_ids,
+                char_equip_ids,
+                my_deck_ids,
+                critic_priv,
+                action_mask,
+                bsz,
+            ),
         }
     }
 }
@@ -1785,24 +1818,26 @@ impl MetalModel {
 /// Zero-Burn native Apple Silicon Metal [`SearchEvaluator`] implementation ready for
 /// SO-ISMCTS search, Arena, Eval, and live Bot/KOTH serving.
 ///
-/// Automatically dispatches `RetaimNet` v6 (`ARCH_NAME`) and `RetaimNet` v7 (`ARCH_V7_NAME`)
-/// checkpoints via [`MetalBatchEvaluator::from_file`] / [`MetalBatchEvaluator::load`].
+/// Automatically dispatches `RetaimNet` v6 (`ARCH_NAME`), v7 (`ARCH_V7_NAME`), and v9
+/// (`ARCH_V9_NAME`) checkpoints via [`MetalBatchEvaluator::from_file`] / [`MetalBatchEvaluator::load`].
 pub struct MetalBatchEvaluator {
     model: RefCell<MetalModel>,
 }
 
 impl MetalBatchEvaluator {
-    /// Load a PyTorch `.safetensors` `RetaimNet` v6 or v7 checkpoint onto native Metal,
+    /// Load a PyTorch `.safetensors` `RetaimNet` v6, v7, or v9 checkpoint onto native Metal,
     /// auto-dispatching based on the validated `"arch"` metadata header.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, MetalError> {
         Self::from_file(path)
     }
 
-    /// Inspect a `.safetensors` checkpoint's `"arch"` header and seamlessly wrap either
-    /// [`MetalRetaimV6`] (`v6`) or [`MetalRetaimV7`] (`v7`).
+    /// Inspect a `.safetensors` checkpoint's `"arch"` header and seamlessly wrap
+    /// [`MetalRetaimV6`] (`v6`), [`MetalRetaimV7`] (`v7`), or [`MetalRetaimV9`] (`v9`).
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, MetalError> {
         let mapped = MappedCheckpoint::open(path)?;
-        let model = if mapped.metadata().is_v7() {
+        let model = if mapped.metadata().is_v9() {
+            MetalModel::V9(Box::new(MetalRetaimV9::from_mapped(&mapped)?))
+        } else if mapped.metadata().is_v7() {
             MetalModel::V7(Box::new(MetalRetaimV7::from_mapped(&mapped)?))
         } else {
             MetalModel::V6(Box::new(MetalRetaimV6::from_mapped(&mapped)?))
@@ -1821,6 +1856,12 @@ impl MetalBatchEvaluator {
     pub fn from_model_v7(model: MetalRetaimV7) -> Self {
         Self {
             model: RefCell::new(MetalModel::V7(Box::new(model))),
+        }
+    }
+
+    pub fn from_model_v9(model: MetalRetaimV9) -> Self {
+        Self {
+            model: RefCell::new(MetalModel::V9(Box::new(model))),
         }
     }
 
@@ -1853,10 +1894,21 @@ impl SearchEvaluator for MetalBatchEvaluator {
         eq: &[i32],
         mask: &[f32],
     ) -> Vec<f32> {
+        self.eval_root_with_belief_deck(obs, tok, eq, None, mask)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
         let res = self
             .model
             .borrow_mut()
-            .forward_search_with_belief(obs, tok, eq, mask, 1)
+            .forward_search_with_belief(obs, tok, eq, my_deck, mask, 1)
             .unwrap_or_else(|e| panic!("MetalBatchEvaluator::eval_root_with_belief failed: {e}"));
         let mut out = Vec::with_capacity(ROOT_BELIEF_STRIDE);
         out.extend_from_slice(&res.log_probs);
@@ -1873,13 +1925,25 @@ impl SearchEvaluator for MetalBatchEvaluator {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
+        self.eval_leaves_deck(obs, tok, eq, None, mask, bsz)
+    }
+
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
         if bsz == 0 {
             return Vec::new();
         }
         let res = self
             .model
             .borrow_mut()
-            .forward_search(obs, tok, eq, mask, bsz)
+            .forward_search(obs, tok, eq, my_deck, mask, bsz)
             .unwrap_or_else(|e| panic!("MetalBatchEvaluator::eval_leaves failed: {e}"));
         let mut out = Vec::with_capacity(bsz * LEAVES_STRIDE);
         for i in 0..bsz {
@@ -1900,13 +1964,26 @@ impl SearchEvaluator for MetalBatchEvaluator {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
+        self.eval_leaves_with_oracle_deck(obs, tok, eq, None, priv_v, mask, bsz)
+    }
+
+    fn eval_leaves_with_oracle_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
         if bsz == 0 {
             return Vec::new();
         }
         let res = self
             .model
             .borrow_mut()
-            .forward_search_with_oracle(obs, tok, eq, priv_v, mask, bsz)
+            .forward_search_with_oracle(obs, tok, eq, my_deck, priv_v, mask, bsz)
             .unwrap_or_else(|e| panic!("MetalBatchEvaluator::eval_leaves_with_oracle failed: {e}"));
         let owin = res.oracle_win.as_deref().unwrap_or(&[]);
         let mut out = Vec::with_capacity(bsz * LEAVES_ORACLE_STRIDE);

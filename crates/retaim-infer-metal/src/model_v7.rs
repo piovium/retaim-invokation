@@ -140,7 +140,7 @@ struct V7Weights {
     oracle: Option<OracleCriticWeights>,
 }
 
-fn split_f16_cols(
+pub(crate) fn split_f16_cols(
     engine: &MetalEngine,
     src: &SharedBuffer,
     rows: usize,
@@ -173,7 +173,7 @@ fn split_f16_cols(
     Ok((left, right))
 }
 
-fn hcat_f16_cols(
+pub(crate) fn hcat_f16_cols(
     engine: &MetalEngine,
     left: &SharedBuffer,
     right: &SharedBuffer,

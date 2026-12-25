@@ -10,7 +10,9 @@ use std::path::Path;
 
 use half::{bf16, f16};
 use memmap2::Mmap;
-use retaim_core::v2::generated::vocab::VOCAB_HASH;
+use retaim_core::v2::generated::vocab::{VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH};
+use retaim_core::v2::gts_bus::GTS_BUS_DIM;
+use retaim_core::v2::gts_ir::gts_ir_schema_hash;
 use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 use safetensors::{Dtype, SafeTensors};
 
@@ -19,6 +21,9 @@ use crate::error::MetalError;
 
 /// Architecture identifier string written by `train/retaim_train/model_v7.py` (`ARCH_V7_NAME`).
 pub const ARCH_V7_NAME: &str = "v7.0-sheaf-evoformer-hypernet-adt";
+
+/// Architecture identifier string written by `train/retaim_train/model_v9.py` (`ARCH_V9_NAME`).
+pub const ARCH_V9_NAME: &str = "v9.0-gts-core";
 
 /// Target floating-point representation for uploaded Metal weight buffers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,8 +49,29 @@ pub struct V7Metadata {
     pub adt_num_modes: usize,
 }
 
+/// Validated `RetaimNetV9` (`v9.0-gts-core`) modular architecture toggles & sub-module dims.
+#[derive(Clone, Debug, PartialEq)]
+pub struct V9Metadata {
+    pub use_gts_ir_net: bool,
+    pub use_block_attnres: bool,
+    pub attnres_groups: usize,
+    pub use_full_bus96: bool,
+    pub use_r0_deck_compiler: bool,
+    pub use_adt_modes: bool,
+    pub bus_channels: usize,
+    pub r0_d_model: usize,
+    pub r0_n_heads: usize,
+    pub r0_n_layers: usize,
+    pub adt_num_modes: usize,
+    pub id_soft_cap_radius: f32,
+    pub id_emb_baked: bool,
+    pub vocab_prefix_hash: String,
+    pub vocab_active_len: usize,
+    pub gts_ir_schema_hash: String,
+}
+
 /// Validated `RetaimNet` checkpoint architecture metadata parsed from `.safetensors` `__metadata__`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CheckpointMetadata {
     pub arch: String,
     pub vocab_hash: String,
@@ -58,6 +84,7 @@ pub struct CheckpointMetadata {
     pub actor_h3_blocks: usize,
     pub critic_h3_blocks: usize,
     pub v7: Option<V7Metadata>,
+    pub v9: Option<V9Metadata>,
 }
 
 impl CheckpointMetadata {
@@ -67,13 +94,29 @@ impl CheckpointMetadata {
         self.v7.is_some()
     }
 
+    /// Returns `true` if this checkpoint uses the `RetaimNetV9` architecture (`ARCH_V9_NAME`).
+    #[inline]
+    pub fn is_v9(&self) -> bool {
+        self.v9.is_some()
+    }
+
     /// Expected hex-formatted `VOCAB_HASH` matching the compiled `retaim-core` registry.
     pub fn expected_vocab_hash() -> String {
         format!("{VOCAB_HASH:#018x}")
     }
 
-    /// Fail-closed validation of `__metadata__` against current `ARCH_NAME` (v6) or `ARCH_V7_NAME` (v7),
-    /// `VOCAB_HASH`, optional `dims` (`SAFETENSORS_DIMS_STR`), and required architecture dimensions.
+    /// Expected hex-formatted `VOCAB_PREFIX_HASH` matching the compiled `retaim-core` registry.
+    pub fn expected_vocab_prefix_hash() -> String {
+        format!("{VOCAB_PREFIX_HASH:#018x}")
+    }
+
+    /// Expected hex-formatted `gts_ir_schema_hash` matching embedded `gts_ir_tokens.bin`.
+    pub fn expected_gts_ir_schema_hash() -> String {
+        format!("{:#018x}", gts_ir_schema_hash())
+    }
+
+    /// Fail-closed validation of `__metadata__` against current `ARCH_NAME` (v6),
+    /// `ARCH_V7_NAME` (v7), or `ARCH_V9_NAME` (v9), `VOCAB_HASH`, `dims`, and arch dimensions.
     pub fn validate_from_map(meta: &HashMap<String, String>) -> Result<Self, MetalError> {
         let req = |key: &str| -> Result<&str, MetalError> {
             meta.get(key).map(String::as_str).ok_or_else(|| {
@@ -92,13 +135,15 @@ impl CheckpointMetadata {
         };
 
         let arch = req("arch")?;
-        let is_v7 = if arch == ARCH_NAME {
-            false
+        let (is_v7, is_v9) = if arch == ARCH_NAME {
+            (false, false)
         } else if arch == ARCH_V7_NAME {
-            true
+            (true, false)
+        } else if arch == ARCH_V9_NAME {
+            (false, true)
         } else {
             return Err(MetalError::MetadataValidation(format!(
-                "`arch` mismatch: saved=`{arch}` expected=`{ARCH_NAME}` or `{ARCH_V7_NAME}`"
+                "`arch` mismatch: saved=`{arch}` expected=`{ARCH_NAME}`, `{ARCH_V7_NAME}`, or `{ARCH_V9_NAME}`"
             )));
         };
 
@@ -110,19 +155,38 @@ impl CheckpointMetadata {
             )));
         }
 
-        let dims = meta.get("dims").cloned();
-        if let Some(ref d) = dims
-            && d != SAFETENSORS_DIMS_STR
-        {
-            return Err(MetalError::MetadataValidation(format!(
-                "`dims` mismatch: saved=`{d}` expected=`{SAFETENSORS_DIMS_STR}`"
-            )));
-        }
+        let dims = if is_v9 {
+            let d = req("dims")?;
+            if d != SAFETENSORS_DIMS_STR {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`dims` mismatch: saved=`{d}` expected=`{SAFETENSORS_DIMS_STR}`"
+                )));
+            }
+            Some(d.to_string())
+        } else {
+            let d_opt = meta.get("dims").cloned();
+            if let Some(ref d) = d_opt
+                && d != SAFETENSORS_DIMS_STR
+            {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`dims` mismatch: saved=`{d}` expected=`{SAFETENSORS_DIMS_STR}`"
+                )));
+            }
+            d_opt
+        };
 
         let parse_usize = |name: &str, raw: &str| -> Result<usize, MetalError> {
             raw.parse::<usize>().map_err(|_| {
                 MetalError::MetadataValidation(format!("invalid integer `{name}`=`{raw}`"))
             })
+        };
+        let parse_f32 = |name: &str, raw: &str| -> Result<f32, MetalError> {
+            raw.parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| {
+                    MetalError::MetadataValidation(format!("invalid float `{name}`=`{raw}`"))
+                })
         };
         let parse_bool = |name: &str, raw: &str| -> Result<bool, MetalError> {
             match raw {
@@ -156,13 +220,21 @@ impl CheckpointMetadata {
             ));
         }
 
-        let actor_h3_blocks = match meta.get("actor_h3_blocks") {
-            Some(raw) => parse_usize("actor_h3_blocks", raw)?,
-            None => 0,
+        let actor_h3_blocks = if is_v9 {
+            parse_usize("actor_h3_blocks", req("actor_h3_blocks")?)?
+        } else {
+            match meta.get("actor_h3_blocks") {
+                Some(raw) => parse_usize("actor_h3_blocks", raw)?,
+                None => 0,
+            }
         };
-        let critic_h3_blocks = match meta.get("critic_h3_blocks") {
-            Some(raw) => parse_usize("critic_h3_blocks", raw)?,
-            None => 1,
+        let critic_h3_blocks = if is_v9 {
+            parse_usize("critic_h3_blocks", req("critic_h3_blocks")?)?
+        } else {
+            match meta.get("critic_h3_blocks") {
+                Some(raw) => parse_usize("critic_h3_blocks", raw)?,
+                None => 1,
+            }
         };
 
         let v7 = if is_v7 {
@@ -219,6 +291,97 @@ impl CheckpointMetadata {
             None
         };
 
+        let v9 = if is_v9 {
+            let vocab_prefix_hash = req("vocab_prefix_hash")?;
+            let expected_ph = Self::expected_vocab_prefix_hash();
+            if vocab_prefix_hash != expected_ph {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`vocab_prefix_hash` mismatch: saved=`{vocab_prefix_hash}` expected=`{expected_ph}`"
+                )));
+            }
+            let expected_val_len = VOCAB_ACTIVE_LEN + 1;
+            let vocab_active_len = parse_usize("vocab_active_len", req("vocab_active_len")?)?;
+            if vocab_active_len != expected_val_len {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`vocab_active_len` mismatch: saved=`{vocab_active_len}` expected=`{expected_val_len}`"
+                )));
+            }
+            let gts_ir_schema_hash_s = req("gts_ir_schema_hash")?;
+            let expected_sh = Self::expected_gts_ir_schema_hash();
+            if gts_ir_schema_hash_s != expected_sh {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`gts_ir_schema_hash` mismatch: saved=`{gts_ir_schema_hash_s}` expected=`{expected_sh}`"
+                )));
+            }
+
+            let id_emb_baked = parse_bool("id_emb_baked", req("id_emb_baked")?)?;
+            let use_gts_ir_net = parse_bool("use_gts_ir_net", req("use_gts_ir_net")?)?;
+            let use_block_attnres = parse_bool("use_block_attnres", req("use_block_attnres")?)?;
+            let attnres_groups = parse_usize("attnres_groups", req("attnres_groups")?)?;
+            let use_full_bus96 = parse_bool("use_full_bus96", req("use_full_bus96")?)?;
+            let use_r0_deck_compiler =
+                parse_bool("use_r0_deck_compiler", req("use_r0_deck_compiler")?)?;
+            let use_adt_modes = parse_bool("use_adt_modes", req("use_adt_modes")?)?;
+            let bus_channels = parse_usize("bus_channels", req("bus_channels")?)?;
+            let r0_d_model = parse_usize("r0_d_model", req("r0_d_model")?)?;
+            let r0_n_heads = parse_usize("r0_n_heads", req("r0_n_heads")?)?;
+            let r0_n_layers = parse_usize("r0_n_layers", req("r0_n_layers")?)?;
+            let adt_num_modes = parse_usize("adt_num_modes", req("adt_num_modes")?)?;
+            let id_soft_cap_radius = parse_f32("id_soft_cap_radius", req("id_soft_cap_radius")?)?;
+
+            if use_block_attnres && (attnres_groups == 0 || layers < 2) {
+                return Err(MetalError::MetadataValidation(format!(
+                    "invalid BlockAttnRes config: groups={attnres_groups}, layers={layers}"
+                )));
+            }
+            if (use_full_bus96 || use_r0_deck_compiler) && bus_channels != GTS_BUS_DIM {
+                return Err(MetalError::MetadataValidation(format!(
+                    "unsupported `bus_channels`={bus_channels} (SSOT gts_bus requires {GTS_BUS_DIM})"
+                )));
+            }
+            if use_r0_deck_compiler
+                && (r0_d_model == 0
+                    || r0_n_heads == 0
+                    || !r0_d_model.is_multiple_of(r0_n_heads)
+                    || r0_n_layers == 0)
+            {
+                return Err(MetalError::MetadataValidation(format!(
+                    "invalid R0DeckCompiler dims: r0_d_model={r0_d_model}, r0_n_heads={r0_n_heads}, r0_n_layers={r0_n_layers}"
+                )));
+            }
+            if use_adt_modes && adt_num_modes == 0 {
+                return Err(MetalError::MetadataValidation(
+                    "invalid `adt_num_modes`=0 when `use_adt_modes=true`".into(),
+                ));
+            }
+            if id_soft_cap_radius < 0.0 {
+                return Err(MetalError::MetadataValidation(format!(
+                    "invalid `id_soft_cap_radius`={id_soft_cap_radius} (must be >= 0.0)"
+                )));
+            }
+
+            Some(V9Metadata {
+                use_gts_ir_net,
+                use_block_attnres,
+                attnres_groups,
+                use_full_bus96,
+                use_r0_deck_compiler,
+                use_adt_modes,
+                bus_channels,
+                r0_d_model,
+                r0_n_heads,
+                r0_n_layers,
+                adt_num_modes,
+                id_soft_cap_radius,
+                id_emb_baked,
+                vocab_prefix_hash: vocab_prefix_hash.to_string(),
+                vocab_active_len,
+                gts_ir_schema_hash: gts_ir_schema_hash_s.to_string(),
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             arch: arch.to_string(),
             vocab_hash: vocab_hash.to_string(),
@@ -231,6 +394,7 @@ impl CheckpointMetadata {
             actor_h3_blocks,
             critic_h3_blocks,
             v7,
+            v9,
         })
     }
 }
@@ -267,6 +431,64 @@ impl MappedCheckpoint {
     /// Return a zero-copy `SafeTensors` view backed directly by the memory-mapped file.
     pub fn tensors(&self) -> Result<SafeTensors<'_>, MetalError> {
         SafeTensors::deserialize(&self.mmap).map_err(|e| MetalError::Safetensors(e.to_string()))
+    }
+
+    /// Read a floating-point tensor (`F32`, `F16`, or `BF16`) from the mmap into `Vec<f32>`.
+    pub fn read_tensor_f32(&self, name: &str) -> Result<(Vec<usize>, Vec<f32>), MetalError> {
+        let st = self.tensors()?;
+        let view = st
+            .tensor(name)
+            .map_err(|_| MetalError::Safetensors(format!("missing weight tensor `{name}`")))?;
+        let shape = view.shape().to_vec();
+        let raw = view.data();
+        let out = match view.dtype() {
+            Dtype::F32 => {
+                if !raw.len().is_multiple_of(4) {
+                    return Err(MetalError::Safetensors(format!(
+                        "unaligned F32 byte length {} for `{name}`",
+                        raw.len()
+                    )));
+                }
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect()
+            }
+            Dtype::F16 => {
+                if !raw.len().is_multiple_of(2) {
+                    return Err(MetalError::Safetensors(format!(
+                        "unaligned F16 byte length {} for `{name}`",
+                        raw.len()
+                    )));
+                }
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f16::from_le_bytes(*c).to_f32())
+                    .collect()
+            }
+            Dtype::BF16 => {
+                if !raw.len().is_multiple_of(2) {
+                    return Err(MetalError::Safetensors(format!(
+                        "unaligned BF16 byte length {} for `{name}`",
+                        raw.len()
+                    )));
+                }
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| bf16::from_le_bytes(*c).to_f32())
+                    .collect()
+            }
+            other => {
+                return Err(MetalError::UnsupportedDtype {
+                    tensor: name.to_string(),
+                    dtype: format!("{other:?}"),
+                });
+            }
+        };
+        Ok((shape, out))
     }
 
     /// Upload all floating-point tensors directly from the mmap into Unified Memory `SharedBuffer`s

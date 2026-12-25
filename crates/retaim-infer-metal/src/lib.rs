@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod model_v6;
 pub mod model_v7;
+pub mod model_v9;
 pub mod weights;
 
 pub use engine::{
@@ -21,9 +22,10 @@ pub use model_v6::{
     MAX_METAL_BATCH, MetalBatchEvaluator, MetalForwardResult, MetalRetaimV6, layer_schedule,
 };
 pub use model_v7::MetalRetaimV7;
+pub use model_v9::{MetalRetaimV9, layer_schedule_v9};
 pub use weights::{
-    ARCH_V7_NAME, CheckpointMetadata, MappedCheckpoint, MetalWeightStore, MetalWeightTensor,
-    V7Metadata, WeightDType,
+    ARCH_V7_NAME, ARCH_V9_NAME, CheckpointMetadata, MappedCheckpoint, MetalWeightStore,
+    MetalWeightTensor, V7Metadata, V9Metadata, WeightDType,
 };
 
 #[cfg(test)]
@@ -202,6 +204,145 @@ mod tests {
                 "expected failure for {k}={v}"
             );
         }
+    }
+
+    fn valid_v9_meta_map(
+        d_model: usize,
+        n_heads: usize,
+        n_layers: usize,
+    ) -> HashMap<String, String> {
+        let val_len = retaim_core::v2::generated::vocab::VOCAB_ACTIVE_LEN + 1;
+        HashMap::from([
+            ("arch".to_string(), ARCH_V9_NAME.to_string()),
+            (
+                "vocab_hash".to_string(),
+                CheckpointMetadata::expected_vocab_hash(),
+            ),
+            (
+                "vocab_prefix_hash".to_string(),
+                CheckpointMetadata::expected_vocab_prefix_hash(),
+            ),
+            ("vocab_active_len".to_string(), val_len.to_string()),
+            (
+                "gts_ir_schema_hash".to_string(),
+                CheckpointMetadata::expected_gts_ir_schema_hash(),
+            ),
+            ("dims".to_string(), SAFETENSORS_DIMS_STR.to_string()),
+            ("d_model".to_string(), d_model.to_string()),
+            ("n_heads".to_string(), n_heads.to_string()),
+            ("n_layers".to_string(), n_layers.to_string()),
+            ("ffn_mult".to_string(), "2".to_string()),
+            ("use_relu_sq".to_string(), "true".to_string()),
+            ("actor_h3_blocks".to_string(), "0".to_string()),
+            ("critic_h3_blocks".to_string(), "1".to_string()),
+            ("id_emb_baked".to_string(), "true".to_string()),
+            ("use_gts_ir_net".to_string(), "true".to_string()),
+            ("use_block_attnres".to_string(), "true".to_string()),
+            ("attnres_groups".to_string(), "4".to_string()),
+            ("use_full_bus96".to_string(), "true".to_string()),
+            ("use_r0_deck_compiler".to_string(), "true".to_string()),
+            ("use_adt_modes".to_string(), "true".to_string()),
+            ("bus_channels".to_string(), "32".to_string()),
+            ("r0_d_model".to_string(), "192".to_string()),
+            ("r0_n_heads".to_string(), "4".to_string()),
+            ("r0_n_layers".to_string(), "2".to_string()),
+            ("adt_num_modes".to_string(), "4".to_string()),
+            ("id_soft_cap_radius".to_string(), "1.5".to_string()),
+        ])
+    }
+
+    #[test]
+    fn metadata_validation_v9_accepts_valid_and_rejects_mismatches() {
+        let meta = valid_v9_meta_map(384, 6, 8);
+        let parsed = CheckpointMetadata::validate_from_map(&meta).expect("valid v9 metadata");
+        assert!(parsed.is_v9());
+        assert!(!parsed.is_v7());
+        let v9 = parsed.v9.as_ref().expect("v9 metadata");
+        assert!(v9.use_block_attnres);
+        assert_eq!(v9.attnres_groups, 4);
+        assert!(v9.id_emb_baked);
+        assert!((v9.id_soft_cap_radius - 1.5).abs() < 1e-6);
+
+        for req_key in [
+            "dims",
+            "vocab_prefix_hash",
+            "vocab_active_len",
+            "gts_ir_schema_hash",
+            "id_emb_baked",
+            "use_gts_ir_net",
+            "use_block_attnres",
+            "attnres_groups",
+            "use_full_bus96",
+            "use_r0_deck_compiler",
+            "use_adt_modes",
+            "bus_channels",
+            "r0_d_model",
+            "r0_n_heads",
+            "r0_n_layers",
+            "adt_num_modes",
+            "id_soft_cap_radius",
+            "actor_h3_blocks",
+            "critic_h3_blocks",
+        ] {
+            let mut missing = valid_v9_meta_map(384, 6, 8);
+            missing.remove(req_key);
+            assert!(
+                CheckpointMetadata::validate_from_map(&missing).is_err(),
+                "expected failure when v9 key `{req_key}` is missing"
+            );
+        }
+
+        for (k, v) in [
+            ("vocab_prefix_hash", "0x0000000000000000"),
+            ("vocab_active_len", "123"),
+            ("gts_ir_schema_hash", "0x0000000000000000"),
+            ("bus_channels", "16"),
+            ("attnres_groups", "0"),
+            ("id_soft_cap_radius", "-0.5"),
+            ("id_soft_cap_radius", "NaN"),
+        ] {
+            let mut bad = valid_v9_meta_map(384, 6, 8);
+            bad.insert(k.to_string(), v.to_string());
+            assert!(
+                CheckpointMetadata::validate_from_map(&bad).is_err(),
+                "expected failure for {k}={v}"
+            );
+        }
+    }
+
+    #[test]
+    fn layer_schedule_v9_and_prio_feat_and_radial_soft_cap() {
+        let mut cross_cnt = 0usize;
+        let mut self_cnt = 0usize;
+        for i in 0..8 {
+            let (c, s) = layer_schedule_v9(i, 8);
+            cross_cnt += usize::from(c);
+            self_cnt += usize::from(s);
+        }
+        assert_eq!((cross_cnt, self_cnt), (3, 4));
+        assert_eq!(layer_schedule_v9(0, 8), (true, true));
+        assert_eq!(layer_schedule_v9(1, 8), (false, false));
+        assert_eq!(layer_schedule_v9(5, 8), (false, false));
+        assert_eq!(layer_schedule_v9(7, 8), (false, true));
+        assert_eq!(layer_schedule_v9(0, 6), layer_schedule(0, 6));
+
+        let prio = model_v9::build_bus96_prio_feat();
+        // Token 0 (my active char): side=+1, zone=1.0, fifo=0.0
+        assert_eq!(&prio[0..3], &[1.0, 1.0, 0.0]);
+        // Token 29 (GLOBAL_CLS): side=0, zone=0, fifo=0
+        assert_eq!(&prio[29 * 3..30 * 3], &[0.0, 0.0, 0.0]);
+        // Token 30 (MY_DECK): side=+1, zone=0.1, fifo=0.0
+        assert_eq!(&prio[30 * 3..31 * 3], &[1.0, 0.1, 0.0]);
+        // Token 95 (OPP_DECK): side=-1, zone=0.1, fifo=0.0
+        assert_eq!(&prio[95 * 3..96 * 3], &[-1.0, 0.1, 0.0]);
+
+        let mut w = vec![0.0f32, 0.0, 3.0, 4.0];
+        model_v9::apply_radial_soft_cap_f32(&mut w, 2, 2, 1.5);
+        assert_eq!(&w[0..2], &[0.0, 0.0]);
+        let r_norm_sq = 9.0f32 + 16.0;
+        let expected_scale = (1.0f32 + r_norm_sq / (1.5 * 1.5)).sqrt().recip();
+        assert!((w[2] - 3.0 * expected_scale).abs() < 1e-6);
+        assert!((w[3] - 4.0 * expected_scale).abs() < 1e-6);
     }
 
     #[test]
@@ -2353,6 +2494,352 @@ mod tests {
                     srch_wall[iters / 2],
                 );
             }
+        }
+
+        fn build_synthetic_v9_safetensors(
+            path: &std::path::Path,
+            d: usize,
+            h: usize,
+            n_layers: usize,
+            r0_d: usize,
+            r0_h: usize,
+            r0_l: usize,
+            use_block_attnres: bool,
+            attnres_groups: usize,
+            id_emb_baked: bool,
+        ) {
+            let mut meta = valid_v9_meta_map(d, h, n_layers);
+            meta.insert("r0_d_model".into(), r0_d.to_string());
+            meta.insert("r0_n_heads".into(), r0_h.to_string());
+            meta.insert("r0_n_layers".into(), r0_l.to_string());
+            meta.insert("use_block_attnres".into(), use_block_attnres.to_string());
+            meta.insert("attnres_groups".into(), attnres_groups.to_string());
+            meta.insert("id_emb_baked".into(), id_emb_baked.to_string());
+
+            let mut store: Vec<(String, Vec<usize>, Vec<u8>)> = Vec::new();
+            let mut push = |name: &str, shape: Vec<usize>, scale: f32| {
+                let n: usize = shape.iter().product();
+                let phase = name.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32)) as f32 * 0.17;
+                let vals = deterministic_vec(n, 0.031, phase, scale);
+                let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+                store.push((name.to_string(), shape, bytes));
+            };
+
+            let d_bus = (d / 2).max(16);
+            let d_ff = d * 2;
+            let r0_ff = r0_d * 2;
+            let d_pwin = d / 2;
+            let vocab = retaim_core::encoder::VOCAB_SIZE;
+            push("gts_sem.weight", vec![vocab, 64], 0.05);
+            push("id_emb.weight", vec![vocab, 32], 0.1);
+            push("equip_slot_emb.weight", vec![4, 32], 0.05);
+            push("sheaf_equip.w_r.weight", vec![d, d + 96], 0.04);
+            push("sheaf_equip.w_v.weight", vec![d, 96], 0.04);
+            push("full_bus96.bus_in.weight", vec![d_bus, d], 0.04);
+            push("full_bus96.bus_prio_proj.weight", vec![d_bus, 3], 0.04);
+            push("full_bus96.bus_gate.weight", vec![32, d], 0.04);
+            push("full_bus96.bus_gate.bias", vec![32], 0.02);
+            push("full_bus96.bus_out.weight", vec![d, d_bus], 0.04);
+
+            push(
+                "r0_compiler.char_compiler.id_proj.weight",
+                vec![r0_d, 32],
+                0.05,
+            );
+            push(
+                "r0_compiler.char_compiler.sem_proj.weight",
+                vec![r0_d, 64],
+                0.05,
+            );
+            push(
+                "r0_compiler.char_compiler.char_pos_emb.weight",
+                vec![6, r0_d],
+                0.02,
+            );
+            for i in 0..r0_l {
+                push(
+                    &format!("r0_compiler.char_compiler.blocks.{i}.qkv.weight"),
+                    vec![3 * r0_d, r0_d],
+                    0.04,
+                );
+                push(
+                    &format!("r0_compiler.char_compiler.blocks.{i}.self_gate.weight"),
+                    vec![r0_h, r0_d],
+                    0.04,
+                );
+                push(
+                    &format!("r0_compiler.char_compiler.blocks.{i}.o_proj.weight"),
+                    vec![r0_d, r0_d],
+                    0.04,
+                );
+                push(
+                    &format!("r0_compiler.char_compiler.blocks.{i}.relu_fc1.weight"),
+                    vec![r0_ff, r0_d],
+                    0.04,
+                );
+                push(
+                    &format!("r0_compiler.char_compiler.blocks.{i}.relu_fc2.weight"),
+                    vec![r0_d, r0_ff],
+                    0.04,
+                );
+            }
+            push(
+                "r0_compiler.char_compiler.out_char_proj.weight",
+                vec![d, r0_d],
+                0.04,
+            );
+            push(
+                "r0_compiler.char_compiler.out_matchup_proj.weight",
+                vec![d, 2 * r0_d],
+                0.04,
+            );
+            push(
+                "r0_compiler.char_compiler.out_matchup_proj.bias",
+                vec![d],
+                0.02,
+            );
+            push("r0_compiler.deck_in_proj.weight", vec![r0_d, 96], 0.04);
+            push("r0_compiler.deck_bus_in.weight", vec![64, r0_d], 0.04);
+            push("r0_compiler.deck_bus_gate.weight", vec![32, r0_d], 0.04);
+            push("r0_compiler.deck_bus_gate.bias", vec![32], 0.02);
+            push("r0_compiler.deck_bus_out.weight", vec![r0_d, 64], 0.04);
+            push("r0_compiler.deck_queries", vec![4, r0_d], 0.05);
+            push("r0_compiler.deck_q_proj.weight", vec![r0_d, r0_d], 0.04);
+            push(
+                "r0_compiler.deck_kv_proj.weight",
+                vec![2 * r0_d, r0_d],
+                0.04,
+            );
+            push("r0_compiler.deck_attn_gate.weight", vec![r0_h, r0_d], 0.04);
+            push("r0_compiler.deck_attn_o.weight", vec![r0_d, r0_d], 0.04);
+            push("r0_compiler.deck_out_proj.weight", vec![d, 4 * r0_d], 0.04);
+            push("r0_compiler.deck_matchup_proj.weight", vec![d, d], 0.04);
+            push("r0_compiler.speed_proj.weight", vec![64, 2 * d], 0.04);
+            push("r0_compiler.speed_proj.bias", vec![64], 0.02);
+
+            push("global_fc.weight", vec![d, 144], 0.04);
+            push("global_fc.bias", vec![d], 0.02);
+            push("token_fc.weight", vec![d, 120], 0.04);
+            push("core_pos_emb.weight", vec![32, d], 0.02);
+            push("ctx_pos_emb.weight", vec![64, d], 0.02);
+            push("cross_kv.weight", vec![2 * d, d], 0.04);
+            push("adt_mode_router.weight", vec![4, d + 64], 0.04);
+            push("adt_mode_router.bias", vec![4], 0.02);
+            push("adt_mod_fused.weight", vec![n_layers * d, 4], 0.04);
+            if use_block_attnres {
+                push("block_attnres.depth_queries", vec![n_layers - 1, d], 0.05);
+                push("block_attnres.out_query", vec![d], 0.05);
+            }
+            for i in 0..n_layers {
+                let (has_cross, has_self) = layer_schedule_v9(i, n_layers);
+                if has_cross {
+                    push(&format!("blocks.{i}.cross_q.weight"), vec![d, d], 0.04);
+                    push(&format!("blocks.{i}.cross_gate.weight"), vec![h, d], 0.04);
+                    push(&format!("blocks.{i}.cross_o.weight"), vec![d, d], 0.04);
+                }
+                if has_self {
+                    push(&format!("blocks.{i}.qkv.weight"), vec![3 * d, d], 0.04);
+                    push(&format!("blocks.{i}.self_gate.weight"), vec![h, d], 0.04);
+                    push(&format!("blocks.{i}.o_proj.weight"), vec![d, d], 0.04);
+                }
+                push(&format!("blocks.{i}.relu_fc1.weight"), vec![d_ff, d], 0.04);
+                push(&format!("blocks.{i}.relu_fc2.weight"), vec![d, d_ff], 0.04);
+            }
+            push("ptr_ctx_q.weight", vec![d, d], 0.04);
+            push("ptr_ctx_gate.weight", vec![h, d], 0.04);
+            push("ptr_ctx_o.weight", vec![d, d], 0.04);
+            push("ctx_fc.weight", vec![d, 3 * d], 0.04);
+            push("ctx_fc.bias", vec![d], 0.02);
+            push("ptr_switch.weight", vec![1, d], 0.04);
+            push("ptr_skill.weight", vec![1, d], 0.04);
+            push("ptr_card_q.weight", vec![32, d], 0.04);
+            push("ptr_hand_scalars.weight", vec![2, d], 0.04);
+            push("ptr_my_char_k.weight", vec![32, d], 0.04);
+            push("ptr_opp_char_k.weight", vec![32, d], 0.04);
+            push("ptr_my_supp_k.weight", vec![32, d], 0.04);
+            push("ptr_my_summ_k.weight", vec![32, d], 0.04);
+            push("ptr_opp_summ_k.weight", vec![32, d], 0.04);
+            push("ptr_mulligan.weight", vec![1, d], 0.04);
+            push("ptr_select_q.weight", vec![32, d], 0.04);
+            push("ptr_select_k.weight", vec![32, d], 0.04);
+            push("head_meta.weight", vec![23, d], 0.04);
+            push("head_meta.bias", vec![23], 0.02);
+            push("pwin_fc1.weight", vec![d_pwin, d], 0.04);
+            push("pwin_fc1.bias", vec![d_pwin], 0.02);
+            push("pwin_fc2.weight", vec![1, d_pwin], 0.04);
+            push("pwin_fc2.bias", vec![1], 0.02);
+            push("belief_fc1.weight", vec![d, d], 0.04);
+            push("belief_fc1.bias", vec![d], 0.02);
+            push("belief_fc2.weight", vec![64, d], 0.04);
+            push("belief_fc2.bias", vec![64], 0.02);
+            push("critic_fc1.weight", vec![d, d + 64], 0.04);
+            push("critic_fc1.bias", vec![d], 0.02);
+            push("critic_h3.0.fc1.weight", vec![2 * d, d], 0.04);
+            push("critic_h3.0.fc2.weight", vec![d, 2 * d], 0.04);
+            push("critic_win.weight", vec![1, d], 0.04);
+            push("critic_win.bias", vec![1], 0.02);
+
+            let views: Vec<(String, TensorView<'_>)> = store
+                .iter()
+                .map(|(n, s, b)| {
+                    (
+                        n.clone(),
+                        TensorView::new(Dtype::F32, s.clone(), b).unwrap(),
+                    )
+                })
+                .collect();
+            let payload = serialize(views, Some(meta)).unwrap();
+            std::fs::write(path, &payload).unwrap();
+        }
+
+        #[test]
+        #[ignore = "Metal GPU test — run explicitly with --ignored when live KOTH is stopped"]
+        fn e2e_metal_v9_base_and_deep_cache_and_dispatch() {
+            use retaim_core::action::ACTION_SPACE_SIZE;
+            use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
+            use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
+            use retaim_search::evaluator::{
+                LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator,
+            };
+
+            let dir =
+                std::env::temp_dir().join(format!("retaim_metal_v9_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let base_ckpt = dir.join("v9_base_tiny.safetensors");
+            let deep_ckpt = dir.join("v9_deep_tiny.safetensors");
+            build_synthetic_v9_safetensors(&base_ckpt, 64, 4, 6, 64, 4, 2, false, 1, true);
+            build_synthetic_v9_safetensors(&deep_ckpt, 64, 4, 8, 64, 4, 2, true, 4, false);
+
+            // v6 and v7 must fail closed on v9 checkpoints.
+            assert!(MetalRetaimV6::load(&base_ckpt).is_err());
+            assert!(MetalRetaimV7::load(&base_ckpt).is_err());
+            assert!(MetalRetaimV6::load(&deep_ckpt).is_err());
+            assert!(MetalRetaimV7::load(&deep_ckpt).is_err());
+
+            let bsz = 8usize;
+            let mut env = RustBatchEnv::new(bsz, 202609, 0.01);
+            let mut step = StepBatchOut::new(bsz);
+            env.reset_all_into(&mut step);
+
+            for (label, ckpt) in [("base", &base_ckpt), ("deep", &deep_ckpt)] {
+                let mut model = MetalRetaimV9::load(ckpt).expect("load synthetic v9");
+                assert!(model.metadata().is_v9());
+
+                let none_res = model
+                    .forward_search_with_belief(
+                        &step.actor_obs,
+                        &step.token_ids,
+                        &step.char_equip_ids,
+                        None,
+                        &step.action_mask_f32,
+                        bsz,
+                    )
+                    .expect("v9 None deck forward");
+                let zeros = vec![0i32; bsz * model_v9::MY_DECK_SLOTS];
+                let zero_res = model
+                    .forward_search_with_belief(
+                        &step.actor_obs,
+                        &step.token_ids,
+                        &step.char_equip_ids,
+                        Some(&zeros),
+                        &step.action_mask_f32,
+                        bsz,
+                    )
+                    .expect("v9 zero deck forward");
+                assert!(
+                    max_abs_diff_f32(&none_res.p_win, &zero_res.p_win) < 1e-4,
+                    "{label}: None vs zero-deck p_win mismatch"
+                );
+
+                // Homogeneous batch cache hit vs uncached
+                let mut tok_hom = step.token_ids.clone();
+                let mut deck_hom = step.my_deck_ids.clone();
+                let c0 = tok_hom[..6].to_vec();
+                let d0 = deck_hom[..model_v9::MY_DECK_SLOTS].to_vec();
+                for r in 1..bsz {
+                    tok_hom[r * NUM_ENTITY_TOKENS..r * NUM_ENTITY_TOKENS + 6].copy_from_slice(&c0);
+                    deck_hom[r * model_v9::MY_DECK_SLOTS..(r + 1) * model_v9::MY_DECK_SLOTS]
+                        .copy_from_slice(&d0);
+                }
+                model.set_r0_cache_enabled(false);
+                let uncached = model
+                    .forward_search_with_belief(
+                        &step.actor_obs,
+                        &tok_hom,
+                        &step.char_equip_ids,
+                        Some(&deck_hom),
+                        &step.action_mask_f32,
+                        bsz,
+                    )
+                    .expect("v9 uncached");
+                model.set_r0_cache_enabled(true);
+                let _miss = model
+                    .forward_search_with_belief(
+                        &step.actor_obs,
+                        &tok_hom,
+                        &step.char_equip_ids,
+                        Some(&deck_hom),
+                        &step.action_mask_f32,
+                        bsz,
+                    )
+                    .expect("v9 cache miss");
+                let hit = model
+                    .forward_search_with_belief(
+                        &step.actor_obs,
+                        &tok_hom,
+                        &step.char_equip_ids,
+                        Some(&deck_hom),
+                        &step.action_mask_f32,
+                        bsz,
+                    )
+                    .expect("v9 cache hit");
+                assert!(
+                    hit.timing.dispatches < uncached.timing.dispatches,
+                    "{label}: cache hit must skip R0 dispatches"
+                );
+                assert!(
+                    max_abs_diff_f32(&hit.p_win, &uncached.p_win) < 1e-4,
+                    "{label}: cached vs uncached p_win diff"
+                );
+
+                // Unified auto-dispatch through MetalBatchEvaluator
+                let eval = MetalBatchEvaluator::from_file(ckpt).expect("auto-dispatch v9");
+                assert!(eval.metadata().is_v9());
+                let root = eval.eval_root_with_belief_deck(
+                    &step.actor_obs[..ACTOR_OBS_DIM],
+                    &step.token_ids[..NUM_ENTITY_TOKENS],
+                    &step.char_equip_ids[..CHAR_EQUIP_SLOTS],
+                    Some(&step.my_deck_ids[..model_v9::MY_DECK_SLOTS]),
+                    &step.action_mask_f32[..ACTION_SPACE_SIZE],
+                );
+                assert_eq!(root.len(), ROOT_BELIEF_STRIDE);
+                assert!(root.iter().all(|v| v.is_finite()));
+                let leaves = eval.eval_leaves_deck(
+                    &step.actor_obs,
+                    &step.token_ids,
+                    &step.char_equip_ids,
+                    Some(&step.my_deck_ids),
+                    &step.action_mask_f32,
+                    bsz,
+                );
+                assert_eq!(leaves.len(), bsz * LEAVES_STRIDE);
+                assert!(leaves.iter().all(|v| v.is_finite()));
+                let oracle = eval.eval_leaves_with_oracle_deck(
+                    &step.actor_obs,
+                    &step.token_ids,
+                    &step.char_equip_ids,
+                    Some(&step.my_deck_ids),
+                    &step.critic_priv,
+                    &step.action_mask_f32,
+                    bsz,
+                );
+                assert_eq!(oracle.len(), bsz * LEAVES_ORACLE_STRIDE);
+                assert!(oracle.iter().all(|v| v.is_finite()));
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
