@@ -46,7 +46,14 @@ class TestBlindExitV8(unittest.TestCase):
         io_bufs, io_ptrs = be.alloc_search_io(256, pin=False)
         out_bufs, out_ptrs = be.alloc_step_out(n)
 
+        seen_root_md = 0
+        seen_leaf_md = 0
+        seen_anchor_md = 0
+
         def eval_root(bsz: int) -> None:
+            nonlocal seen_root_md
+            self.assertTrue(bool((io_bufs["in_my_deck"][:bsz] > 0).all().item()))
+            seen_root_md += bsz
             m = io_bufs["in_mask"][:bsz]
             out = io_bufs["out_root"][:bsz]
             out.zero_()
@@ -55,6 +62,13 @@ class TestBlindExitV8(unittest.TestCase):
             out[:, ACTION_SPACE_SIZE] = 0.05
 
         def eval_leaves(bsz: int) -> None:
+            nonlocal seen_leaf_md
+            md = io_bufs["in_my_deck"][:bsz]
+            self.assertTrue(bool((md >= 0).all().item()))
+            # Own leaves have 30/30 initial card IDs; blind-determinized opp leaves zero-pad
+            # any created/non-initial cards omitted from `initial_pile_defs`.
+            self.assertTrue(bool(((md > 0).sum(dim=1) >= 20).all().item()))
+            seen_leaf_md += bsz
             m = io_bufs["in_mask"][:bsz]
             out = io_bufs["out_leaves"][:bsz]
             out.zero_()
@@ -63,12 +77,16 @@ class TestBlindExitV8(unittest.TestCase):
             out[:, ACTION_SPACE_SIZE] = -0.02
 
         def eval_anchor(bsz: int) -> None:
+            nonlocal seen_anchor_md
+            self.assertTrue(bool((io_bufs["in_my_deck"][:bsz] > 0).all().item()))
+            seen_anchor_md += bsz
             m = io_bufs["in_mask"][:bsz]
             io_bufs["out_anchor_act"][:bsz].copy_(m.argmax(dim=1).to(torch.int32))
 
         for _ in range(3):
             st = env.step_search_batch(1.0, eval_root, eval_leaves, eval_anchor, io_ptrs, out_ptrs)
             self.assertEqual(int(st["learner_steps"]) + int(st["anchor_steps"]), n)
+            self.assertTrue(bool((out_bufs["my_deck"] > 0).all().item()))
             mask = out_bufs["mask"]
             pi = out_bufs["pi_exit"]
             vmix = out_bufs["v_mix"]
@@ -85,6 +103,9 @@ class TestBlindExitV8(unittest.TestCase):
                     self.assertEqual(illegal_mass, 0.0)
 
         # clear_caches() must succeed and allow subsequent search steps cleanly.
+        self.assertGreater(seen_root_md, 0)
+        self.assertGreater(seen_leaf_md, 0)
+        self.assertGreater(seen_anchor_md, 0)
         env.clear_caches()
         st_after = env.step_search_batch(1.0, eval_root, eval_leaves, eval_anchor, io_ptrs, out_ptrs)
         self.assertEqual(int(st_after["learner_steps"]) + int(st_after["anchor_steps"]), n)
@@ -251,6 +272,110 @@ class TestBlindExitV8(unittest.TestCase):
             self.assertEqual(set(sd_raw.keys()), set(sd_ema.keys()))
             inferred = be.infer_config_from_safetensors(ema_p, attn_backend="math")
             self.assertIsInstance(inferred, RetaimNetV7Config)
+
+    def test_v9_forward_value_and_win_heads_matches_forward_all(self) -> None:
+        from retaim_train.model import (
+            ACTOR_OBS_DIM,
+            CHAR_EQUIP_SLOTS,
+            NUM_ENTITY_TOKENS,
+            PRIVILEGED_DIM,
+        )
+        from retaim_train.model_v9 import MY_DECK_SLOTS, RetaimNetV9, RetaimNetV9Config
+
+        torch.manual_seed(17)
+        cfg = RetaimNetV9Config(
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            ffn_mult=2,
+            actor_h3_blocks=0,
+            critic_h3_blocks=1,
+            attn_backend="math",
+            use_gts_ir_net=False,
+            use_block_attnres=False,
+            id_soft_cap_radius=1.5,
+            deck_dropout=0.0,
+            use_critic_opp_hand=False,
+        )
+        net = RetaimNetV9(cfg).eval()
+        b = 4
+        obs = torch.randn(b, ACTOR_OBS_DIM)
+        tok = torch.randint(1, 200, (b, NUM_ENTITY_TOKENS), dtype=torch.long)
+        eq = torch.zeros(b, CHAR_EQUIP_SLOTS, dtype=torch.long)
+        my_deck = torch.randint(1, 200, (b, MY_DECK_SLOTS), dtype=torch.long)
+        priv = torch.randn(b, PRIVILEGED_DIM)
+        mask = torch.ones(b, ACTION_SPACE_SIZE)
+        with torch.no_grad():
+            full = net.forward_all(obs, tok, eq, priv, mask, my_deck_ids=my_deck)
+            vl, ow, pw = net.forward_value_and_win_heads(
+                obs, tok, eq, priv, my_deck_ids=my_deck
+            )
+        self.assertLess((vl - full.v_oracle_logits).abs().max().item(), 1e-5)
+        self.assertLess((ow - full.oracle_win_logit).abs().max().item(), 1e-5)
+        self.assertLess((pw - full.p_win_logit).abs().max().item(), 1e-5)
+
+    def test_smoke_blind_exit_v9_end_to_end_and_baked_init_from_roundtrip(self) -> None:
+        from retaim_train.model import ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS
+        from retaim_train.model_v9 import (
+            MY_DECK_SLOTS,
+            RetaimNetV9,
+            RetaimNetV9Config,
+            invert_radial_soft_cap,
+            load_and_verify_safetensors_v9,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_stem = str(Path(tmp) / "blind_exit_v9_smoke")
+            cfg = be.BlindExitConfig(smoke=True, arch="v9", out=out_stem, seed=29)
+            res = be.run_blind_exit(cfg)
+            self.assertEqual(len(res["gens"]), 2)
+            for row in res["gens"]:
+                self.assertTrue(math.isfinite(row["loss"]))
+                self.assertTrue(math.isfinite(row["pi_ce"]))
+                self.assertIn("adt_ent", row)
+                self.assertTrue(math.isfinite(row["adt_ent"]))
+            raw_p = Path(f"{out_stem}.safetensors")
+            ema_p = Path(f"{out_stem}.ema.safetensors")
+            self.assertTrue(raw_p.exists())
+            self.assertTrue(ema_p.exists())
+            inferred = be.infer_config_from_safetensors(ema_p, attn_backend="math")
+            self.assertIsInstance(inferred, RetaimNetV9Config)
+            sd_raw, meta_raw = load_and_verify_safetensors_v9(raw_p, inferred, device="cpu", strict_meta=True)
+            sd_ema, meta_ema = load_and_verify_safetensors_v9(ema_p, inferred, device="cpu", strict_meta=True)
+            self.assertEqual(meta_raw.get("id_emb_baked"), "true")
+            self.assertEqual(meta_ema.get("id_emb_baked"), "true")
+            self.assertEqual(set(sd_raw.keys()), set(sd_ema.keys()))
+
+            # Verify invert_radial_soft_cap parity (no double soft-cap when loading baked v9 ckpt).
+            net_baked = RetaimNetV9(inferred).eval()
+            net_baked.load_state_dict(sd_ema, strict=False)
+            net_baked._id_emb_baked = True
+            net_unbaked = RetaimNetV9(inferred).eval()
+            net_unbaked.load_state_dict(sd_ema, strict=False)
+            with torch.no_grad():
+                net_unbaked.id_emb.weight.copy_(
+                    invert_radial_soft_cap(net_unbaked.id_emb.weight, inferred.id_soft_cap_radius)
+                )
+            net_unbaked._id_emb_baked = False
+            obs = torch.randn(4, ACTOR_OBS_DIM)
+            tok = torch.randint(1, 200, (4, NUM_ENTITY_TOKENS), dtype=torch.long)
+            eq = torch.zeros(4, CHAR_EQUIP_SLOTS, dtype=torch.long)
+            md = torch.randint(1, 200, (4, MY_DECK_SLOTS), dtype=torch.long)
+            mask = torch.ones(4, ACTION_SPACE_SIZE)
+            with torch.no_grad():
+                lp_b, _ = net_baked.forward_policy(obs, tok, eq, mask, my_deck_ids=md)
+                lp_u, _ = net_unbaked.forward_policy(obs, tok, eq, mask, my_deck_ids=md)
+            self.assertLess((lp_b - lp_u).abs().max().item(), 1e-5)
+
+            # Second run starting from baked v9 ema checkpoint via --init-from path.
+            out_stem2 = str(Path(tmp) / "blind_exit_v9_resume")
+            cfg2 = be.BlindExitConfig(smoke=True, init_from=str(ema_p), out=out_stem2, seed=31)
+            res2 = be.run_blind_exit(cfg2)
+            self.assertEqual(len(res2["gens"]), 2)
+            ema_p2 = Path(f"{out_stem2}.ema.safetensors")
+            self.assertTrue(ema_p2.exists())
+            _, meta2 = load_and_verify_safetensors_v9(ema_p2, inferred, device="cpu", strict_meta=True)
+            self.assertEqual(meta2.get("id_emb_baked"), "true")
 
     def test_adamw_param_groups_and_promotion_gate(self) -> None:
         from retaim_train.model_v7 import RetaimNetV7, RetaimNetV7Config

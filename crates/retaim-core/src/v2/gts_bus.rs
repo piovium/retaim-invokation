@@ -181,4 +181,81 @@ mod tests {
         );
         assert!(compute_gts_bus_v9_prefix_hash(VOCAB_ACTIVE_LEN).is_some());
     }
+
+    #[test]
+    fn static_sem_v9_active_rate_distribution_is_non_degenerate() {
+        const SEM_DIM: usize = 64;
+        let sem_v9 = build_static_sem_v9_table();
+        assert_eq!(sem_v9.len(), VOCAB_SIZE * SEM_DIM);
+        assert!(sem_v9.iter().all(|x| x.is_finite()));
+        assert!(sem_v9[..SEM_DIM].iter().all(|&x| x == 0.0));
+
+        let mut nz_rows = 0usize;
+        let mut ch_nz = [0usize; SEM_DIM];
+        for vid in 1..VOCAB_SIZE {
+            let off = vid * SEM_DIM;
+            let mut row_any = false;
+            for d in 0..SEM_DIM {
+                if sem_v9[off + d] != 0.0 {
+                    ch_nz[d] += 1;
+                    row_any = true;
+                }
+            }
+            if row_any {
+                nz_rows += 1;
+            }
+        }
+        assert!(
+            nz_rows >= 4500,
+            "expected >= 4500 active static_sem_v9 rows, got {nz_rows}"
+        );
+        let max_allowed = (nz_rows as f64) * 0.90;
+        for (d, &cnt) in ch_nz.iter().enumerate() {
+            assert!(
+                cnt >= 10,
+                "static_sem_v9 channel {d} is dead or near-dead (nz={cnt})"
+            );
+            assert!(
+                (cnt as f64) <= max_allowed,
+                "static_sem_v9 channel {d} is saturated (nz={cnt}/{nz_rows})"
+            );
+        }
+
+        let (prod, cons) = build_gts_bus_v9_tables();
+        assert!(prod.iter().all(|x| x.is_finite()));
+        assert!(cons.iter().all(|x| x.is_finite()));
+        let mut bus_nz_rows = 0usize;
+        let mut p_nz = [0usize; GTS_BUS_DIM];
+        let mut c_nz = [0usize; GTS_BUS_DIM];
+        for vid in 1..VOCAB_SIZE {
+            let off = vid * GTS_BUS_DIM;
+            let mut row_any = false;
+            for d in 0..GTS_BUS_DIM {
+                if prod[off + d] != 0.0 {
+                    p_nz[d] += 1;
+                    row_any = true;
+                }
+                if cons[off + d] != 0.0 {
+                    c_nz[d] += 1;
+                    row_any = true;
+                }
+            }
+            if row_any {
+                bus_nz_rows += 1;
+            }
+        }
+        let bus_max = (bus_nz_rows as f64) * 0.90;
+        for d in 0..GTS_BUS_DIM {
+            assert!(
+                (p_nz[d] as f64) <= bus_max,
+                "gts_bus_v9 prod[{d}] saturated ({}/{bus_nz_rows})",
+                p_nz[d]
+            );
+            assert!(
+                (c_nz[d] as f64) <= bus_max,
+                "gts_bus_v9 cons[{d}] saturated ({}/{bus_nz_rows})",
+                c_nz[d]
+            );
+        }
+    }
 }

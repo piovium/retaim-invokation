@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Piovium Labs
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Phase B0/B3 Blind `SoTree` Expert Iteration (`blind_exit_v8.py`) for `RetaimNet` (v6/v8) and `RetaimNetV7` (v7).
+"""Phase B0/B3 Blind `SoTree` Expert Iteration (`blind_exit_v8.py`) for `RetaimNet` (v6/v8), `RetaimNetV7` (v7), and `RetaimNetV9` (v9).
 
 Key design invariants:
 - **Zero hidden-info leak**: Collects self-play data strictly through `PyBatchBlindSearch`
@@ -56,6 +56,16 @@ from retaim_train.model_v7 import (
     export_safetensors_v7,
     load_and_verify_safetensors_v7,
 )
+from retaim_train.model_v9 import (
+    _TRAIN_ONLY_EXPORT_PREFIXES,
+    ARCH_V9_NAME,
+    MY_DECK_SLOTS,
+    RetaimNetV9,
+    RetaimNetV9Config,
+    export_safetensors_v9,
+    invert_radial_soft_cap,
+    load_and_verify_safetensors_v9,
+)
 from retaim_train.pfsp import copy_state_into_net_
 from retaim_train.train import (
     GLOBAL_GRAD_CLIP_NORM,
@@ -64,8 +74,8 @@ from retaim_train.train import (
     _resolve_deck_spec,
 )
 
-EvalNet = RetaimNet | RetaimNetV7
-EvalNetConfig = RetaimNetConfig | RetaimNetV7Config
+EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9
+EvalNetConfig = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
 
 HL_VMIN = float(native.HL_VMIN)
 HL_VMAX = float(native.HL_VMAX)
@@ -128,7 +138,7 @@ class BlindExitConfig:
 
 
 def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNetConfig:
-    """Read `RetaimNetConfig` (`v6`/`v8`) or `RetaimNetV7Config` (`v7`) metadata from a checkpoint."""
+    """Read `RetaimNetConfig` (`v6`/`v8`), `RetaimNetV7Config` (`v7`), or `RetaimNetV9Config` (`v9`) metadata."""
     p = Path(path)
     with safe_open(str(p), framework="pt", device="cpu") as f:
         meta = f.metadata() or {}
@@ -143,8 +153,38 @@ def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNe
         val = meta.get(key)
         return default if val is None else int(val)
 
+    def _f(key: str, default: float) -> float:
+        val = meta.get(key)
+        return default if val is None else float(val)
+
     arch = meta.get("arch", "")
     use_relu_sq = _b("use_relu_sq", _b("relu_sq", True))
+    if arch == ARCH_V9_NAME:
+        defaults9 = RetaimNetV9Config()
+        return RetaimNetV9Config(
+            d_model=_i("d_model", 384),
+            n_heads=_i("n_heads", _i("heads", defaults9.n_heads)),
+            n_layers=_i("n_layers", _i("layers", defaults9.n_layers)),
+            use_relu_sq=use_relu_sq,
+            ffn_mult=_i("ffn_mult", defaults9.ffn_mult),
+            actor_h3_blocks=_i("actor_h3_blocks", defaults9.actor_h3_blocks),
+            critic_h3_blocks=_i("critic_h3_blocks", defaults9.critic_h3_blocks),
+            attn_backend=attn_backend,
+            use_gts_ir_net=_b("use_gts_ir_net", defaults9.use_gts_ir_net),
+            use_block_attnres=_b("use_block_attnres", defaults9.use_block_attnres),
+            attnres_groups=_i("attnres_groups", defaults9.attnres_groups),
+            use_full_bus96=_b("use_full_bus96", defaults9.use_full_bus96),
+            use_r0_deck_compiler=_b("use_r0_deck_compiler", defaults9.use_r0_deck_compiler),
+            use_adt_modes=_b("use_adt_modes", defaults9.use_adt_modes),
+            bus_channels=_i("bus_channels", defaults9.bus_channels),
+            r0_d_model=_i("r0_d_model", defaults9.r0_d_model),
+            r0_n_heads=_i("r0_n_heads", defaults9.r0_n_heads),
+            r0_n_layers=_i("r0_n_layers", defaults9.r0_n_layers),
+            adt_num_modes=_i("adt_num_modes", defaults9.adt_num_modes),
+            id_soft_cap_radius=_f("id_soft_cap_radius", defaults9.id_soft_cap_radius),
+            deck_dropout=0.0,
+            use_critic_opp_hand=False,
+        )
     if arch == ARCH_V7_NAME or "v7" in arch:
         defaults = RetaimNetV7Config()
         return RetaimNetV7Config(
@@ -185,15 +225,21 @@ def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNe
 
 
 def _build_net(net_cfg: EvalNetConfig, device: torch.device) -> EvalNet:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        return RetaimNetV9(net_cfg).to(device)
     if isinstance(net_cfg, RetaimNetV7Config):
         return RetaimNetV7(net_cfg).to(device)
     return RetaimNet(net_cfg).to(device)
 
 
-def _load_ckpt(path: str | Path, net_cfg: EvalNetConfig, device: torch.device) -> dict[str, torch.Tensor]:
+def _load_ckpt(
+    path: str | Path, net_cfg: EvalNetConfig, device: torch.device
+) -> tuple[dict[str, torch.Tensor], dict[str, str]]:
+    if isinstance(net_cfg, RetaimNetV9Config):
+        return load_and_verify_safetensors_v9(path, net_cfg, device=device, strict_meta=True)
     if isinstance(net_cfg, RetaimNetV7Config):
-        return load_and_verify_safetensors_v7(path, net_cfg, device=device)
-    return load_and_verify_safetensors(path, net_cfg, device=device)
+        return load_and_verify_safetensors_v7(path, net_cfg, device=device), {}
+    return load_and_verify_safetensors(path, net_cfg, device=device), {}
 
 
 def _export_ckpt(
@@ -202,7 +248,9 @@ def _export_ckpt(
     net_cfg: EvalNetConfig,
     dtype: torch.dtype = torch.float32,
 ) -> None:
-    if isinstance(net_cfg, RetaimNetV7Config):
+    if isinstance(net_cfg, RetaimNetV9Config):
+        export_safetensors_v9(state_dict, path, net_cfg, dtype=dtype, bake_serving=True)
+    elif isinstance(net_cfg, RetaimNetV7Config):
         export_safetensors_v7(state_dict, path, net_cfg, dtype=dtype)
     else:
         export_safetensors(state_dict, path, net_cfg, dtype=dtype)
@@ -285,6 +333,7 @@ def alloc_search_io(max_batch: int, pin: bool) -> tuple[dict[str, torch.Tensor],
         "in_obs": torch.empty((max_batch, ACTOR_OBS_DIM), dtype=torch.float32, **kw),
         "in_tok": torch.empty((max_batch, NUM_ENTITY_TOKENS), dtype=torch.int32, **kw),
         "in_eq": torch.empty((max_batch, CHAR_EQUIP_SLOTS), dtype=torch.int32, **kw),
+        "in_my_deck": torch.empty((max_batch, MY_DECK_SLOTS), dtype=torch.int32, **kw),
         "in_mask": torch.empty((max_batch, ACTION_SPACE_SIZE), dtype=torch.float32, **kw),
         "out_root": torch.empty((max_batch, ROOT_BELIEF_STRIDE), dtype=torch.float32, **kw),
         "out_leaves": torch.empty((max_batch, LEAVES_STRIDE), dtype=torch.float32, **kw),
@@ -299,6 +348,7 @@ def alloc_search_io(max_batch: int, pin: bool) -> tuple[dict[str, torch.Tensor],
         bufs["out_root"].data_ptr(),
         bufs["out_leaves"].data_ptr(),
         bufs["out_anchor_act"].data_ptr(),
+        bufs["in_my_deck"].data_ptr(),
     )
     return bufs, ptrs
 
@@ -308,6 +358,7 @@ def alloc_step_out(num_envs: int) -> tuple[dict[str, torch.Tensor], native.Searc
         "obs": torch.empty((num_envs, ACTOR_OBS_DIM), dtype=torch.float32),
         "tok": torch.empty((num_envs, NUM_ENTITY_TOKENS), dtype=torch.int32),
         "eq": torch.empty((num_envs, CHAR_EQUIP_SLOTS), dtype=torch.int32),
+        "my_deck": torch.empty((num_envs, MY_DECK_SLOTS), dtype=torch.int32),
         "priv": torch.empty((num_envs, PRIVILEGED_DIM), dtype=torch.float32),
         "mask": torch.empty((num_envs, ACTION_SPACE_SIZE), dtype=torch.float32),
         "pi_exit": torch.empty((num_envs, ACTION_SPACE_SIZE), dtype=torch.float32),
@@ -337,6 +388,7 @@ def alloc_step_out(num_envs: int) -> tuple[dict[str, torch.Tensor], native.Searc
         bufs["dones"].data_ptr(),
         bufs["winners"].data_ptr(),
         bufs["rounds"].data_ptr(),
+        bufs["my_deck"].data_ptr(),
     )
     return bufs, ptrs
 
@@ -392,12 +444,20 @@ def _compute_exit_loss(
     cfg: BlindExitConfig,
     amp_dtype: torch.dtype | None,
     in_mc_weight: float = 1.0,
+    my_deck: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     use_amp = amp_dtype is not None and obs.is_cuda
+    is_v9 = isinstance(model, RetaimNetV9)
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        anchor_lp, _ = anchor_net.forward_policy(obs, tok, eq, mask)
+        if is_v9:
+            anchor_lp, _ = anchor_net.forward_policy(obs, tok, eq, mask, my_deck_ids=my_deck)  # type: ignore[call-arg]
+        else:
+            anchor_lp, _ = anchor_net.forward_policy(obs, tok, eq, mask)
     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-        out = model.forward_all(obs, tok, eq, priv, mask)
+        if is_v9:
+            out = model.forward_all(obs, tok, eq, priv, mask, my_deck_ids=my_deck)
+        else:
+            out = model.forward_all(obs, tok, eq, priv, mask)
 
     safe_lp = torch.where(mask > 0.5, out.log_probs.float(), torch.zeros_like(out.log_probs.float()))
     probs = torch.where(mask > 0.5, torch.exp(safe_lp), torch.zeros_like(safe_lp))
@@ -509,12 +569,27 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
 
     if cfg.init_from is not None:
         net_cfg = infer_config_from_safetensors(cfg.init_from, attn_backend=cfg.attn_backend)
-        sd = _load_ckpt(cfg.init_from, net_cfg, device=device)
+        sd, ckpt_meta = _load_ckpt(cfg.init_from, net_cfg, device=device)
     else:
         if not cfg.smoke:
             raise ValueError("--init-from is required unless --smoke is passed")
         smoke_attn = "math" if not use_cuda else cfg.attn_backend
-        if cfg.arch == "v7":
+        if cfg.arch == "v9":
+            net_cfg = RetaimNetV9Config(
+                d_model=cfg.d_model,
+                n_heads=cfg.n_heads,
+                n_layers=cfg.n_layers,
+                ffn_mult=2,
+                actor_h3_blocks=cfg.actor_h3_blocks,
+                critic_h3_blocks=cfg.critic_h3_blocks,
+                attn_backend=smoke_attn,
+                use_gts_ir_net=False,
+                use_block_attnres=False,
+                id_soft_cap_radius=1.5,
+                deck_dropout=0.0,
+                use_critic_opp_hand=False,
+            )
+        elif cfg.arch == "v7":
             net_cfg = RetaimNetV7Config.v7_locked(
                 d_model=cfg.d_model,
                 n_heads=cfg.n_heads,
@@ -537,13 +612,38 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                 attn_backend=smoke_attn,
                 use_critic_opp_hand=False,
             )
-        sd = None
+        sd, ckpt_meta = None, {}
 
+    is_v9 = isinstance(net_cfg, RetaimNetV9Config)
     model = _build_net(net_cfg, device)
     infer_net = _build_net(net_cfg, device).eval()
     anchor_net = _build_net(net_cfg, device).eval()
+    if is_v9 and getattr(model, "gts_encoder", None) is not None:
+        raise RuntimeError(
+            "blind_exit_v8 requires baked Arm-B v9 (use_gts_ir_net=False); refusing random gts_encoder"
+        )
     if sd is not None:
-        model.load_state_dict(sd, strict=True)
+        if is_v9:
+            incompat = model.load_state_dict(sd, strict=False)
+            bad_missing = [
+                k
+                for k in incompat.missing_keys
+                if not any(k.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES)
+            ]
+            if bad_missing or incompat.unexpected_keys:
+                raise RuntimeError(
+                    f"v9 load mismatch for {cfg.init_from}: missing={bad_missing}, unexpected={incompat.unexpected_keys}"
+                )
+            if ckpt_meta.get("id_emb_baked") == "true" and net_cfg.id_soft_cap_radius > 0.0:
+                with torch.no_grad():
+                    model.id_emb.weight.copy_(
+                        invert_radial_soft_cap(model.id_emb.weight, net_cfg.id_soft_cap_radius)
+                    )
+            model._id_emb_baked = False
+            infer_net._id_emb_baked = False
+            anchor_net._id_emb_baked = False
+        else:
+            model.load_state_dict(sd, strict=True)
     # Keep shadow nets (`infer_net`, `anchor_net`) strictly FP32 + `autocast(amp_dtype)` to avoid BF16 drift.
     copy_state_into_net_(infer_net, {k: v.detach() for k, v in model.named_parameters()})
     copy_state_into_net_(anchor_net, {k: v.detach() for k, v in model.named_parameters()})
@@ -560,19 +660,28 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
     if cfg.compile_mode == "default" and use_cuda:
         torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 32)
 
-    def _root_raw(o, t, e, m):
+    def _root_raw(o, t, e, m, md):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-            lp, val, bel = infer_net.forward_search_with_belief(o, t, e, m)
+            if is_v9:
+                lp, val, bel = infer_net.forward_search_with_belief(o, t, e, m, my_deck_ids=md)  # type: ignore[call-arg]
+            else:
+                lp, val, bel = infer_net.forward_search_with_belief(o, t, e, m)
             return torch.cat((lp.float(), val.float().unsqueeze(1), bel.float()), dim=1)
 
-    def _leaf_raw(o, t, e, m):
+    def _leaf_raw(o, t, e, m, md):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-            lp, val = infer_net.forward_search(o, t, e, m)
+            if is_v9:
+                lp, val = infer_net.forward_search(o, t, e, m, my_deck_ids=md)  # type: ignore[call-arg]
+            else:
+                lp, val = infer_net.forward_search(o, t, e, m)
             return torch.cat((lp.float(), val.float().unsqueeze(1)), dim=1)
 
-    def _anchor_raw(o, t, e, m):
+    def _anchor_raw(o, t, e, m, md):
         with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-            lp, _ = anchor_net.forward_policy(o, t, e, m)
+            if is_v9:
+                lp, _ = anchor_net.forward_policy(o, t, e, m, my_deck_ids=md)  # type: ignore[call-arg]
+            else:
+                lp, _ = anchor_net.forward_policy(o, t, e, m)
             return _sample_masked_action(lp, m)
 
     root_fn_t = torch.compile(_root_raw, mode="default") if (cfg.compile_mode == "default" and use_cuda) else _root_raw
@@ -623,12 +732,13 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                 return bk
         return max(max_batch, bsz)
 
-    def _pad_and_copy(bsz: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _pad_and_copy(bsz: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         bk = _bucket_size(bsz)
         if bk > bsz:
             io_bufs["in_obs"][bsz:bk].zero_()
             io_bufs["in_tok"][bsz:bk].zero_()
             io_bufs["in_eq"][bsz:bk].zero_()
+            io_bufs["in_my_deck"][bsz:bk].zero_()
             io_bufs["in_mask"][bsz:bk].zero_()
             io_bufs["in_mask"][bsz:bk, 0] = 1.0
         return (
@@ -636,21 +746,22 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             io_bufs["in_tok"][:bk].to(device, non_blocking=use_cuda),
             io_bufs["in_eq"][:bk].to(device, non_blocking=use_cuda),
             io_bufs["in_mask"][:bk].to(device, non_blocking=use_cuda),
+            io_bufs["in_my_deck"][:bk].to(device, non_blocking=use_cuda),
         )
 
     def eval_root_cb(bsz: int) -> None:
-        o, t, e, m = _pad_and_copy(bsz)
-        out = root_fn_t(o, t, e, m)[:bsz]
+        o, t, e, m, md = _pad_and_copy(bsz)
+        out = root_fn_t(o, t, e, m, md)[:bsz]
         io_bufs["out_root"][:bsz].copy_(out, non_blocking=False)
 
     def eval_leaves_cb(bsz: int) -> None:
-        o, t, e, m = _pad_and_copy(bsz)
-        out = leaf_fn_t(o, t, e, m)[:bsz]
+        o, t, e, m, md = _pad_and_copy(bsz)
+        out = leaf_fn_t(o, t, e, m, md)[:bsz]
         io_bufs["out_leaves"][:bsz].copy_(out, non_blocking=False)
 
     def eval_anchor_cb(bsz: int) -> None:
-        o, t, e, m = _pad_and_copy(bsz)
-        acts = anchor_fn_t(o, t, e, m)[:bsz]
+        o, t, e, m, md = _pad_and_copy(bsz)
+        acts = anchor_fn_t(o, t, e, m, md)[:bsz]
         io_bufs["out_anchor_act"][:bsz].copy_(acts, non_blocking=False)
 
     out_path = Path(cfg.out)
@@ -675,6 +786,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         h_obs = torch.empty((t_steps, n, ACTOR_OBS_DIM), dtype=torch.float32)
         h_tok = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32)
         h_eq = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        h_my_deck = torch.empty((t_steps, n, MY_DECK_SLOTS), dtype=torch.int32)
         h_priv = torch.empty((t_steps, n, PRIVILEGED_DIM), dtype=torch.float32)
         h_mask = torch.empty((t_steps, n, ACTION_SPACE_SIZE), dtype=torch.float32)
         h_pi = torch.empty((t_steps, n, ACTION_SPACE_SIZE), dtype=torch.float32)
@@ -701,6 +813,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             h_obs[t].copy_(step_bufs["obs"])
             h_tok[t].copy_(step_bufs["tok"])
             h_eq[t].copy_(step_bufs["eq"])
+            h_my_deck[t].copy_(step_bufs["my_deck"])
             h_priv[t].copy_(step_bufs["priv"])
             h_mask[t].copy_(step_bufs["mask"])
             h_pi[t].copy_(step_bufs["pi_exit"])
@@ -732,11 +845,13 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             h_dones,
             h_winners,
             valid_env_mask=h_sp,
+            my_deck=h_my_deck if is_v9 else None,
         )
         b_total = t_steps * n
         obs_f = h_obs.view(b_total, ACTOR_OBS_DIM)
         tok_f = h_tok.view(b_total, NUM_ENTITY_TOKENS)
         eq_f = h_eq.view(b_total, CHAR_EQUIP_SLOTS)
+        md_f = h_my_deck.view(b_total, MY_DECK_SLOTS)
         priv_f = h_priv.view(b_total, PRIVILEGED_DIM)
         mask_f = h_mask.view(b_total, ACTION_SPACE_SIZE)
         pi_f = h_pi.view(b_total, ACTION_SPACE_SIZE)
@@ -781,6 +896,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                     cfg,
                     amp_dtype,
                     in_mc_weight=in_w,
+                    my_deck=(md_f.index_select(0, idx).to(device, non_blocking=use_cuda) if is_v9 else None),
                 )
                 loss.backward()
                 if def_ready is not None and def_w > 0.0 and def_n > 0:
@@ -791,8 +907,18 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
                     d_eq = def_ready["eq"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
                     d_priv = def_ready["priv"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
                     d_z = def_ready["z_mc"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
+                    d_md = (
+                        def_ready["my_deck"].index_select(0, d_idx).to(device, non_blocking=use_cuda)
+                        if is_v9
+                        else None
+                    )
                     with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                        d_vl, d_ow_l, d_pw_l = model.forward_value_and_win_heads(d_obs, d_tok, d_eq, d_priv)
+                        if is_v9:
+                            d_vl, d_ow_l, d_pw_l = model.forward_value_and_win_heads(
+                                d_obs, d_tok, d_eq, d_priv, my_deck_ids=d_md
+                            )  # type: ignore[call-arg]
+                        else:
+                            d_vl, d_ow_l, d_pw_l = model.forward_value_and_win_heads(d_obs, d_tok, d_eq, d_priv)
                     d_v_tgt = (2.0 * d_z.float() - 1.0).clamp(HL_VMIN, HL_VMAX)
                     d_hl_tgt = hl_gauss_targets_torch(d_v_tgt)
                     d_hl_loss = -(d_hl_tgt * F.log_softmax(d_vl.float(), dim=1)).sum(dim=1).mean()
@@ -968,10 +1094,10 @@ def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
-    parser = argparse.ArgumentParser(description="Blind SoTree Expert Iteration for RetaimNet (v6/v8) & RetaimNetV7 (v7)")
+    parser = argparse.ArgumentParser(description="Blind SoTree Expert Iteration for RetaimNet (v6/v8), RetaimNetV7 (v7) & RetaimNetV9 (v9)")
     parser.add_argument("--init-from", type=str, default=None)
     parser.add_argument("--out", type=str, default="../checkpoints/pt_bw_d384_l6_v8_blind_exit")
-    parser.add_argument("--arch", choices=["v6", "v7"], default="v6")
+    parser.add_argument("--arch", choices=["v6", "v7", "v9"], default="v6")
     parser.add_argument("--decks", type=str, default="decks/universal_v6.toml")
     parser.add_argument("--blend-decks", type=str, default=None)
     parser.add_argument("--blend-ratio", type=float, default=0.0)

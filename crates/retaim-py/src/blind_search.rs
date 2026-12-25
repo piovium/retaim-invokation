@@ -135,11 +135,31 @@ pub struct SearchStepOutPtrs {
     pub winners_u8: usize,
     #[pyo3(get, set)]
     pub rounds_u16: usize,
+    #[pyo3(get, set)]
+    pub my_deck_i32: usize,
 }
 
 #[pymethods]
 impl SearchStepOutPtrs {
     #[new]
+    #[pyo3(signature = (
+        obs_f32,
+        tok_i32,
+        eq_i32,
+        priv_f32,
+        mask_f32,
+        pi_exit_f32,
+        v_mix_f32,
+        policy_valid_f32,
+        learner_mask_f32,
+        sp_mask_f32,
+        actors_u8,
+        actions_i32,
+        dones_u8,
+        winners_u8,
+        rounds_u16,
+        my_deck_i32 = 0,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         obs_f32: usize,
@@ -157,6 +177,7 @@ impl SearchStepOutPtrs {
         dones_u8: usize,
         winners_u8: usize,
         rounds_u16: usize,
+        my_deck_i32: usize,
     ) -> Self {
         Self {
             obs_f32,
@@ -174,6 +195,7 @@ impl SearchStepOutPtrs {
             dones_u8,
             winners_u8,
             rounds_u16,
+            my_deck_i32,
         }
     }
 }
@@ -851,6 +873,7 @@ struct EnvStepResult {
     obs: [f32; ACTOR_OBS_DIM],
     tok: [i32; NUM_ENTITY_TOKENS],
     eq: [i32; CHAR_EQUIP_SLOTS],
+    my_deck: [i32; MY_DECK_SLOTS],
     priv_v: [f32; PRIVILEGED_DIM],
     mask: [f32; ACTION_SPACE_SIZE],
     pi_exit: [f32; ACTION_SPACE_SIZE],
@@ -873,6 +896,7 @@ impl Default for EnvStepResult {
             obs: [0.0; ACTOR_OBS_DIM],
             tok: [0; NUM_ENTITY_TOKENS],
             eq: [0; CHAR_EQUIP_SLOTS],
+            my_deck: [0; MY_DECK_SLOTS],
             priv_v: [0.0; PRIVILEGED_DIM],
             mask: [0.0; ACTION_SPACE_SIZE],
             pi_exit: [0.0; ACTION_SPACE_SIZE],
@@ -1206,6 +1230,14 @@ impl PyBatchBlindSearch {
             unsafe { slice_mut_from_ptr::<u8>(out_ptrs.winners_u8, n, "winners_u8") }?;
         let out_rounds =
             unsafe { slice_mut_from_ptr::<u16>(out_ptrs.rounds_u16, n, "rounds_u16") }?;
+        let mut out_my_deck: Option<&mut [i32]> = if out_ptrs.my_deck_i32 != 0 {
+            let n_md = n
+                .checked_mul(MY_DECK_SLOTS)
+                .ok_or_else(|| PyValueError::new_err("num_envs * MY_DECK_SLOTS overflow"))?;
+            Some(unsafe { slice_mut_from_ptr::<i32>(out_ptrs.my_deck_i32, n_md, "my_deck_i32") }?)
+        } else {
+            None
+        };
 
         let t0 = Instant::now();
         let n_workers = self.num_workers.clamp(1, n);
@@ -1279,6 +1311,7 @@ impl PyBatchBlindSearch {
                             &mut res.priv_v,
                             &mut res.mask,
                         );
+                        encode_my_deck_ids(&env.game, &mut res.my_deck);
                         res.actor = actor;
                         res.sp_mask = sp_flag;
                         res.learner_mask = if is_anchor_turn { 0.0 } else { 1.0 };
@@ -1287,11 +1320,13 @@ impl PyBatchBlindSearch {
                             res.was_anchor = true;
                             res.v_mix = 0.0;
                             res.policy_valid = 0.0;
-                            let mut md_buf = [0i32; MY_DECK_SLOTS];
-                            encode_my_deck_ids(&env.game, &mut md_buf);
-                            let Some(a_raw) = broker_ref
-                                .submit_anchor(&res.obs, &res.tok, &res.eq, &md_buf, &res.mask)
-                            else {
+                            let Some(a_raw) = broker_ref.submit_anchor(
+                                &res.obs,
+                                &res.tok,
+                                &res.eq,
+                                &res.my_deck,
+                                &res.mask,
+                            ) else {
                                 break;
                             };
                             let cand = a_raw.max(0) as usize;
@@ -1592,6 +1627,9 @@ impl PyBatchBlindSearch {
             out_dones[i] = r.done;
             out_winners[i] = r.winner;
             out_rounds[i] = r.rounds;
+            if let Some(md_out) = out_my_deck.as_deref_mut() {
+                md_out[i * MY_DECK_SLOTS..(i + 1) * MY_DECK_SLOTS].copy_from_slice(&r.my_deck);
+            }
             if r.done != 0 {
                 completed_games += 1;
                 rounds_sum += r.rounds as usize;
