@@ -915,7 +915,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
              node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging\n\
              node ts/src/compiler/analyze_semantics.ts target/gts_ir.json target/gts_bus_tables_v7.bin target/v2_generated_staging/gts_bus.bin target/vocab_registry.json.staging\n\
-             node ts/src/compiler/emit_gts_ir_tokens.ts target/gts_ir.json target/v2_generated_staging/gts_ir_tokens.bin target/vocab_registry.json.staging\n\
+             node ts/src/compiler/emit_gts_ir_tokens.ts target/gts_ir.json schema/gts_ir_vocab.toml target/v2_generated_staging/gts_ir_tokens.bin target/vocab_registry.json.staging target/v2_generated_staging/static_sem.bin\n\
              # Swap staged generated files & vocab_registry.json atomically\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
@@ -1047,6 +1047,10 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             &vocab_staging_str,
         ],
     )?;
+    let grammar_path = root.join("schema/gts_ir_vocab.toml");
+    let grammar_str = grammar_path.to_string_lossy().to_string();
+    let staged_static_sem_path = staging_dir.join("static_sem.bin");
+    let staged_static_sem_str = staged_static_sem_path.to_string_lossy().to_string();
     let gts_ir_tokens_path = staging_dir.join("gts_ir_tokens.bin");
     let gts_ir_tokens_str = gts_ir_tokens_path.to_string_lossy().to_string();
     run_step(
@@ -1055,8 +1059,10 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
         &[
             "ts/src/compiler/emit_gts_ir_tokens.ts",
             &ir_str,
+            &grammar_str,
             &gts_ir_tokens_str,
             &vocab_staging_str,
+            &staged_static_sem_str,
         ],
     )?;
     for (label, path) in [

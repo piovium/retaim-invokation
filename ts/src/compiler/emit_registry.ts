@@ -3135,6 +3135,13 @@ export async function emitRegistryAndQueries(
       }
       flags |= 16;
     }
+    if (o.builtin === "hintChpeDamaged") {
+      const vid = varNameToId.get("chpeDamagedUsage");
+      if (vid !== undefined) {
+        usageVar = vid;
+      }
+      flags |= 16;
+    }
 
     const skKey = `${sk.mainId}.${sk.subId}`;
     if (pureRoModifySkillKeys.has(skKey)) {

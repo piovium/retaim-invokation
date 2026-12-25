@@ -2947,7 +2947,7 @@ fn filter_482(ctx: &FilterCtx<'_>) -> bool {
 }
 #[inline(never)]
 fn filter_483(ctx: &FilterCtx<'_>) -> bool {
-    ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(3i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(118, &[])); h_get_prop(ctx, &o, "length") }).as_i32() < ({ let o = { let o = HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)]))]); h_get_prop(ctx, &o, "config") }; h_get_prop(ctx, &o, "maxSummonsCount") }).as_i32()) } else { lv } }).is_truthy()
+    ({ let lv = HVal::Bool(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "health") }).as_i32() >= (HVal::Int(3i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::from_entity_list(&ctx.query(118, &[])); h_get_prop(ctx, &o, "length") }).as_i32() < ({ let o = { let o = HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)])), ("config", HVal::Obj(vec![("maxSummonsCount", HVal::Int(4)), ("maxSupportsCount", HVal::Int(4)), ("maxHandsCount", HVal::Int(10)), ("maxDiceCount", HVal::Int(16)), ("maxRoundsCount", HVal::Int(15)), ("initialDiceCount", HVal::Int(8)), ("initialHandsCount", HVal::Int(5))]))]); h_get_prop(ctx, &o, "config") }; h_get_prop(ctx, &o, "maxSummonsCount") }).as_i32()) } else { lv } }).is_truthy()
 }
 #[inline(never)]
 fn filter_484(ctx: &FilterCtx<'_>) -> bool {

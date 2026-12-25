@@ -52,7 +52,8 @@ export type AstNode =
   | AstBreakStatement
   | AstContinueStatement
   | AstTsWrapperExpression
-  | AstEmptyLikeStatement;
+  | AstEmptyLikeStatement
+  | AstFunctionDeclaration;
 
 export interface AstLiteral {
   readonly type: "Literal";
@@ -255,6 +256,11 @@ export interface AstTsWrapperExpression {
 
 export interface AstEmptyLikeStatement {
   readonly type: "TSTypeAliasDeclaration" | "EmptyStatement";
+}
+
+export interface AstFunctionDeclaration {
+  readonly type: "FunctionDeclaration";
+  readonly id?: { readonly name?: string } | null;
 }
 
 export type ReferencedSymbolValue =
@@ -1266,8 +1272,10 @@ class AstCompiler {
             return `HVal::Int((${arg}).as_i32())`;
           case "typeof":
             return `HVal::Str(match ${arg} { HVal::Null => "undefined", HVal::Bool(_) => "boolean", HVal::Int(_) | HVal::Def(_) => "number", HVal::Str(_) => "string", _ => "object" })`;
+          case "void":
+            return `{ let _ = ${arg}; HVal::Null }`;
           default:
-            return arg;
+            throw new Error(`Unhandled UnaryExpression operator: ${node.operator}`);
         }
       }
       case "BinaryExpression": {
@@ -1294,6 +1302,8 @@ class AstCompiler {
             return `HVal::Int((${l}).as_i32().saturating_sub((${r}).as_i32()))`;
           case "*":
             return `HVal::Int((${l}).as_i32().saturating_mul((${r}).as_i32()))`;
+          case "**":
+            return `{ let a = (${l}).as_i32(); let b = (${r}).as_i32(); HVal::Int(if b < 0 { 0 } else { a.saturating_pow(b as u32) }) }`;
           case "/":
             return `{ let a = (${l}).as_i32(); let b = (${r}).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }`;
           case "%":
@@ -1301,7 +1311,7 @@ class AstCompiler {
           case "in":
             return `HVal::Bool(h_in_op(&(${l}), &(${r})))`;
           default:
-            return "HVal::Bool(false)";
+            throw new Error(`Unhandled BinaryExpression operator: ${node.operator}`);
         }
       }
       case "LogicalExpression": {
@@ -1400,7 +1410,7 @@ class AstCompiler {
         return this.compileExpr(node.argument);
       }
       default:
-        return "HVal::Null";
+        throw new Error(`Unhandled AST expr: ${(node as { type?: string }).type}`);
     }
   }
 
@@ -1445,10 +1455,11 @@ class AstCompiler {
       case "callSnippet":
         return `HVal::Str("__callSnippet__")`;
       case "state":
+        return `HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)])), ("config", HVal::Obj(vec![("maxSummonsCount", HVal::Int(4)), ("maxSupportsCount", HVal::Int(4)), ("maxHandsCount", HVal::Int(10)), ("maxDiceCount", HVal::Int(16)), ("maxRoundsCount", HVal::Int(15)), ("initialDiceCount", HVal::Int(8)), ("initialHandsCount", HVal::Int(5))]))])`;
       case "data":
-        return `HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)]))])`;
+        return `HVal::Obj(vec![("entities", HVal::Str("__gts_data_entities__")), ("characters", HVal::Str("__gts_data_characters__")), ("skills", HVal::Str("__gts_data_skills__"))])`;
       default:
-        return "HVal::Null";
+        throw new Error(`Unhandled shortcut value: ${prop}`);
     }
   }
 
@@ -1479,7 +1490,7 @@ class AstCompiler {
         case "*=":
           return `HVal::Int((${curExpr}).as_i32() * (${rhs}).as_i32())`;
         default:
-          return rhs;
+          throw new Error(`Unhandled AssignmentExpression operator: ${node.operator}`);
       }
     };
     if (lhs?.type === "Identifier" && this.locals.has(lhs.name)) {
@@ -2629,12 +2640,20 @@ class AstCompiler {
               "canCharged" => ctx.state.players[w].can_charged = bv,
               _ => {}
             }
+          } else if m.get_obj_field("type").map(HVal::as_str) == Some("modifyEntityVar") {
+            if let (Some(uid), Some(vname), Some(val)) = (
+              m.get_obj_field("state").and_then(|v| v.to_uids().into_iter().next()),
+              m.get_obj_field("varName").map(HVal::as_str),
+              m.get_obj_field("value").map(HVal::as_i32),
+            ) {
+              ctx.mutate_entity_var_raw(uid, vname, val);
+            }
           }
           HVal::Null
         }`;
       }
       default:
-        return "HVal::Null";
+        throw new Error(`Unhandled shortcut call: ${name}`);
     }
   }
 
@@ -2841,8 +2860,13 @@ class AstCompiler {
       case "TSTypeAliasDeclaration":
       case "EmptyStatement":
         return "";
+      case "FunctionDeclaration":
+        if (node.id?.name === "costOfEquipment") {
+          return "";
+        }
+        throw new Error(`Unhandled FunctionDeclaration: ${node.id?.name}`);
       default:
-        return "";
+        throw new Error(`Unhandled AST stmt: ${(node as { type?: string }).type}`);
     }
   }
 }

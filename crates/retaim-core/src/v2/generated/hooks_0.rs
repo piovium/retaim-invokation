@@ -797,7 +797,7 @@ pub fn hook_616(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_624(ctx: &mut EngineCtx<'_>) {
-    let _ = HVal::Int(0i32);
+    let _ = { let _ = HVal::Int(0i32); HVal::Null };
     let _ = { let us = ({ let r = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") };  h_call_method(ctx, &r, "cast", &[]) }).to_uids(); for u in us { ctx.dispose(u, DisposeReason::Generic, false); } HVal::Null };
 }
 #[inline(never)]

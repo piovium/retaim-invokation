@@ -1655,6 +1655,22 @@ pub fn h_index_f(ctx: &FilterCtx<'_>, obj: &HVal, key: &HVal) -> HVal {
                 HVal::Null
             }
         }
+        (HVal::Str("__gts_data_entities__"), _) => {
+            let id = key.as_u32();
+            if ctx.reg.find_entity(id).is_some() {
+                HVal::DefObj(id, false)
+            } else {
+                HVal::Null
+            }
+        }
+        (HVal::Str("__gts_data_characters__"), _) => {
+            let id = key.as_u32();
+            if ctx.reg.find_char(id).is_some() {
+                HVal::DefObj(id, true)
+            } else {
+                HVal::Null
+            }
+        }
         _ => HVal::Null,
     }
 }
@@ -1717,6 +1733,22 @@ pub fn h_call_method_ro_f(ctx: &FilterCtx<'_>, recv: &HVal, method: &str, args: 
             }
             _ => HVal::Null,
         },
+        HVal::Str("__gts_data_entities__") if method == "get" => {
+            let id = args.first().map_or(0, HVal::as_u32);
+            if ctx.reg.find_entity(id).is_some() {
+                HVal::DefObj(id, false)
+            } else {
+                HVal::Null
+            }
+        }
+        HVal::Str("__gts_data_characters__") if method == "get" => {
+            let id = args.first().map_or(0, HVal::as_u32);
+            if ctx.reg.find_char(id).is_some() {
+                HVal::DefObj(id, true)
+            } else {
+                HVal::Null
+            }
+        }
         HVal::Def(def_id) | HVal::DefObj(def_id, _) => match method {
             "diceCost" | "originalPlayCost" => {
                 if let Some(didx) = ctx.reg.find_entity(*def_id) {
@@ -2294,6 +2326,22 @@ pub fn h_call_method(ctx: &mut EngineCtx<'_>, recv: &HVal, method: &str, args: &
             }
             _ => HVal::Null,
         },
+        HVal::Str("__gts_data_entities__") if method == "get" => {
+            let id = args.first().map_or(0, HVal::as_u32);
+            if ctx.reg.find_entity(id).is_some() {
+                HVal::DefObj(id, false)
+            } else {
+                HVal::Null
+            }
+        }
+        HVal::Str("__gts_data_characters__") if method == "get" => {
+            let id = args.first().map_or(0, HVal::as_u32);
+            if ctx.reg.find_char(id).is_some() {
+                HVal::DefObj(id, true)
+            } else {
+                HVal::Null
+            }
+        }
         HVal::Def(def_id) | HVal::DefObj(def_id, _) => match method {
             "diceCost" | "originalPlayCost" => {
                 if let Some(didx) = ctx.reg.find_entity(*def_id) {

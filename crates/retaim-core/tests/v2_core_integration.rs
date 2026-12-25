@@ -790,3 +790,340 @@ fn m2_1_deck_legal_constant_q_pk8_vocab_prefix_and_fast_op_nums() {
         "FastOpNums override must increase skill damage by +3 (base={base_dmg}, patched={patched_dmg})"
     );
 }
+
+fn start_action_game_v2(p0_chars: [u32; 3], p1_chars: [u32; 3], seed: u32) -> GameV2 {
+    let reg = &REGISTRY_V2;
+    let cards = [332001u32; 30];
+    let cfg = GameConfigV2 {
+        host_who: 0,
+        ..GameConfigV2::default()
+    };
+    let mut g = GameV2::new_game(reg, p0_chars, &cards, p1_chars, &cards, cfg, seed).expect("game");
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    g.step_rl(reg, Action::RerollPreset(0));
+    g.step_rl(reg, Action::RerollPreset(0));
+    g
+}
+
+fn fill_omni(g: &mut GameV2, who: usize, n: u8) {
+    g.state.players[who].dice = retaim_core::v2::state::DicePoolV2::EMPTY;
+    g.state.players[who]
+        .dice
+        .add(retaim_core::v2::types::DiceKind::OmniOrAligned, n);
+}
+
+#[test]
+fn wave_a1_125031_serpent_exp_damage_scales_by_pow2_stack() {
+    use retaim_core::v2::state::{CardInst, CoreActionV2};
+    use retaim_core::v2::types::{EntryStatusKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let block_def = reg.find_entity(124051).expect("BonecrunchersEnergyBlock");
+    let burst_slot = reg.characters[reg.find_char(2503).expect("Serpent") as usize]
+        .all_skills
+        .iter()
+        .position(|&si| reg.skills[usize::from(si)].official_id == 25033)
+        .expect("ScattershotVortex") as u8;
+
+    for (n_blocks, expected_dmg) in [(2usize, 4i32), (4usize, 8i32)] {
+        let mut g = start_action_game_v2([2503, 1103, 1501], [1201, 1401, 1601], 101);
+        g.state.players[0].hands.clear();
+        for _ in 0..n_blocks {
+            let uid = g.state.alloc_uid();
+            g.state.players[0].hands.push(CardInst {
+                uid,
+                def_idx: block_def,
+                entry_status: EntryStatusKind::Settled,
+                not_initial: true,
+                uninit_vars: false,
+                is_revealed: true,
+                vars: [0; 4],
+            });
+        }
+        g.state.players[0].characters[0].energy = 2;
+        g.state.players[1].characters[0].hp = 10;
+        fill_omni(&mut g, 0, 8);
+
+        g.step(
+            reg,
+            CoreActionV2::UseSkill {
+                skill_slot: burst_slot,
+                target_uid: Uid::NONE,
+                used_dice: None,
+            },
+        )
+        .expect("serpent burst");
+
+        let dealt = 10 - g.state.players[1].characters[0].hp;
+        assert_eq!(
+            dealt, expected_dmg,
+            "125031 must scale base 2 dmg by 2^(n_blocks/2) (blocks={n_blocks})"
+        );
+    }
+}
+
+#[test]
+fn wave_a1_222061_tulpa_flow_convergence_respects_max_summons() {
+    use retaim_core::v2::state::{CardInst, CoreActionV2, SummonInst};
+    use retaim_core::v2::types::{EntryStatusKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let flow_def = reg.find_entity(222061).expect("FlowConvergence");
+    let half_defs = [122061u32, 122062, 122063, 122064].map(|id| reg.find_entity(id).unwrap());
+
+    // Case A: < 4 summons -> declareEnd deals 2 piercing self-damage and summons HalfTulpa01.
+    let mut g_open = start_action_game_v2([2206, 1103, 1501], [1201, 1401, 1601], 102);
+    g_open.state.players[0].hands.clear();
+    let card_uid = g_open.state.alloc_uid();
+    g_open.state.players[0].hands.push(CardInst {
+        uid: card_uid,
+        def_idx: flow_def,
+        entry_status: EntryStatusKind::Settled,
+        not_initial: false,
+        uninit_vars: false,
+        is_revealed: true,
+        vars: [0; 4],
+    });
+    g_open.state.players[0].summons.clear();
+    g_open.state.players[0].characters[0].hp = 10;
+    fill_omni(&mut g_open, 0, 8);
+    let tulpa_uid = g_open.state.players[0].characters[0].uid;
+
+    g_open
+        .step(
+            reg,
+            CoreActionV2::PlayCard {
+                hand_idx: 0,
+                targets: [tulpa_uid, Uid::NONE],
+                target_len: 1,
+                used_dice: None,
+            },
+        )
+        .expect("play FlowConvergence");
+    g_open.step(reg, CoreActionV2::DeclareEnd).expect("p0 end");
+    assert_eq!(
+        g_open.state.players[0].characters[0].hp, 8,
+        "FlowConvergence must deal 2 piercing damage when summons < 4"
+    );
+    assert!(
+        g_open.state.players[0]
+            .summons
+            .iter()
+            .any(|s| reg.entities[s.def_idx as usize].official_id == 122061),
+        "FlowConvergence must summon HalfTulpa01 (122061) when summons < 4"
+    );
+
+    // Case B: 4 summons (== maxSummonsCount) -> must NOT trigger.
+    let mut g_full = start_action_game_v2([2206, 1103, 1501], [1201, 1401, 1601], 103);
+    g_full.state.players[0].hands.clear();
+    let card_uid2 = g_full.state.alloc_uid();
+    g_full.state.players[0].hands.push(CardInst {
+        uid: card_uid2,
+        def_idx: flow_def,
+        entry_status: EntryStatusKind::Settled,
+        not_initial: false,
+        uninit_vars: false,
+        is_revealed: true,
+        vars: [0; 4],
+    });
+    g_full.state.players[0].summons.clear();
+    for hd in half_defs {
+        let suid = g_full.state.alloc_uid();
+        g_full.state.players[0].summons.push(SummonInst {
+            uid: suid,
+            def_idx: hd,
+            entry_status: EntryStatusKind::Settled,
+            vars: [2, 2, 0, 0],
+        });
+    }
+    g_full.state.players[0].listen_dirty = true;
+    g_full.state.players[0].characters[0].hp = 10;
+    fill_omni(&mut g_full, 0, 8);
+    let tulpa_uid2 = g_full.state.players[0].characters[0].uid;
+
+    g_full
+        .step(
+            reg,
+            CoreActionV2::PlayCard {
+                hand_idx: 0,
+                targets: [tulpa_uid2, Uid::NONE],
+                target_len: 1,
+                used_dice: None,
+            },
+        )
+        .expect("play FlowConvergence full");
+    g_full.step(reg, CoreActionV2::DeclareEnd).expect("p0 end");
+    assert_eq!(
+        g_full.state.players[0].characters[0].hp, 10,
+        "FlowConvergence must NOT fire when summons == maxSummonsCount (4)"
+    );
+}
+
+#[test]
+fn wave_a1_301042_the_chasm_spawns_adventure_completed_and_omni() {
+    use retaim_core::v2::state::{CardInst, CombatStatusInst, CoreActionV2};
+    use retaim_core::v2::types::{DiceKind, EntryStatusKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let chasm_fx_def = reg.find_entity(301042).expect("TheChasmInEffect");
+    let card_def = reg.find_entity(332002).expect("card 332002");
+    let ps = reg.entities[card_def as usize].play_skill;
+    let card_cost = reg.skills[ps as usize]
+        .init_cfg
+        .expect("init_cfg")
+        .required_cost
+        .dice_total();
+
+    let mut g = start_action_game_v2([1103, 1301, 1501], [1201, 1401, 1601], 104);
+    let fx_uid = g.state.alloc_uid();
+    g.state.players[0].combat_statuses.push(CombatStatusInst {
+        uid: fx_uid,
+        def_idx: chasm_fx_def,
+        entry_status: EntryStatusKind::Settled,
+        vars: [0; 6],
+    });
+    g.state.players[0].listen_dirty = true;
+    g.state.players[0].hands.clear();
+    for _ in 0..2 {
+        let cu = g.state.alloc_uid();
+        g.state.players[0].hands.push(CardInst {
+            uid: cu,
+            def_idx: card_def,
+            entry_status: EntryStatusKind::Settled,
+            not_initial: true,
+            uninit_vars: false,
+            is_revealed: true,
+            vars: [0; 4],
+        });
+    }
+    fill_omni(&mut g, 0, 4);
+
+    for _ in 0..2 {
+        g.step(
+            reg,
+            CoreActionV2::PlayCard {
+                hand_idx: 0,
+                targets: [Uid::NONE; 2],
+                target_len: 0,
+                used_dice: None,
+            },
+        )
+        .expect("play non-initial card");
+    }
+
+    assert!(
+        g.state.players[0]
+            .combat_statuses
+            .iter()
+            .any(|cs| reg.entities[cs.def_idx as usize].official_id == 171),
+        "301042 must spawn AdventureCompleted (171) after 2 non-initial cards"
+    );
+    assert_eq!(
+        g.state.players[0].dice.count(DiceKind::OmniOrAligned),
+        4 - 2 * card_cost + 3,
+        "301042 must generate 3 Omni dice"
+    );
+}
+
+#[test]
+fn wave_a1_303247_plan_to_save_the_world_sets_both_actives_to_5_hp() {
+    use retaim_core::v2::state::{CombatStatusInst, CoreActionV2};
+    use retaim_core::v2::types::EntryStatusKind;
+
+    let reg = &REGISTRY_V2;
+    let plan_def = reg.find_entity(303247).expect("PlanToSaveTheWorldInEffect");
+    let mut g = start_action_game_v2([1201, 1401, 1601], [1301, 1103, 1501], 105);
+    let uid = g.state.alloc_uid();
+    g.state.players[0].combat_statuses.push(CombatStatusInst {
+        uid,
+        def_idx: plan_def,
+        entry_status: EntryStatusKind::Settled,
+        vars: [1, 0, 0, 0, 0, 0],
+    });
+    g.state.players[0].listen_dirty = true;
+    g.state.players[0].characters[0].hp = 9;
+    g.state.players[1].characters[0].hp = 2;
+
+    g.step(reg, CoreActionV2::DeclareEnd).expect("p0 end");
+    g.step(reg, CoreActionV2::DeclareEnd).expect("p1 end");
+
+    assert_eq!(g.state.players[0].characters[0].hp, 5);
+    assert_eq!(g.state.players[1].characters[0].hp, 5);
+}
+
+#[test]
+fn wave_a1_115082_bogglecat_box_absorbs_only_once() {
+    use retaim_core::v2::primitives::find_var_slot;
+    use retaim_core::v2::state::{CoreActionV2, SummonInst};
+    use retaim_core::v2::types::{DamageKind, EntryStatusKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let box_def = reg.find_entity(115082).expect("BogglecatBox");
+    let ed = &reg.entities[box_def as usize];
+    let chpe_vid = reg
+        .find_var_id("chpeDamagedUsage")
+        .expect("chpeDamagedUsage");
+    let hint_vid = reg.find_var_id("hintIcon").expect("hintIcon");
+    let chpe_slot = find_var_slot(ed.var_configs, chpe_vid).expect("chpe slot");
+    let hint_slot = find_var_slot(ed.var_configs, hint_vid).expect("hint slot");
+
+    let mut g = start_action_game_v2([1508, 1201, 1401], [1101, 1301, 1601], 106);
+    let box_uid = g.state.alloc_uid();
+    let mut vars = [0i32; 4];
+    for (slot, vc) in ed.var_configs.iter().enumerate() {
+        vars[slot] = vc.initial;
+    }
+    g.state.players[0].summons.push(SummonInst {
+        uid: box_uid,
+        def_idx: box_def,
+        entry_status: EntryStatusKind::Settled,
+        vars,
+    });
+    g.state.players[0].listen_dirty = true;
+    fill_omni(&mut g, 0, 8);
+    fill_omni(&mut g, 1, 8);
+
+    // P0 passes so P1 (1101 Cryo) hits P0 active with Cryo elemental skill (slot 1 = 11012).
+    g.step(reg, CoreActionV2::DeclareEnd).expect("p0 end");
+    g.step(
+        reg,
+        CoreActionV2::UseSkill {
+            skill_slot: 1,
+            target_uid: Uid::NONE,
+            used_dice: None,
+        },
+    )
+    .expect("1101 Cryo skill");
+    let s1 = &g.state.players[0].summons.as_slice()[0];
+    assert_eq!(s1.vars[hint_slot], DamageKind::Cryo as i32);
+    assert_eq!(s1.vars[chpe_slot], 0);
+
+    // Switch P1 to 1301 (Pyro, slot 1) and hit P0 active with Pyro elemental skill (slot 1 = 13012).
+    g.step(
+        reg,
+        CoreActionV2::SwitchActive {
+            slot: 1,
+            used_dice: None,
+        },
+    )
+    .expect("switch to Diluc");
+    g.step(
+        reg,
+        CoreActionV2::UseSkill {
+            skill_slot: 1,
+            target_uid: Uid::NONE,
+            used_dice: None,
+        },
+    )
+    .expect("1301 Pyro skill");
+    let s2 = &g.state.players[0].summons.as_slice()[0];
+    assert_eq!(
+        s2.vars[hint_slot],
+        DamageKind::Cryo as i32,
+        "115082 must NOT overwrite hintIcon after chpeDamagedUsage reaches 0"
+    );
+    assert_eq!(s2.vars[chpe_slot], 0);
+}

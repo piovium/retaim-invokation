@@ -879,6 +879,15 @@ impl<'a> EngineCtx<'a> {
         self.var_set(uid, var_id, cur.saturating_add(delta));
     }
 
+    /// Direct raw variable mutation (`applyMutation("modifyEntityVar")`: writes variable without
+    /// firing `ModifyChangeVariable` or `QueuedEventV2::ChangeVariable`).
+    #[inline]
+    pub fn mutate_entity_var_raw(&mut self, uid: Uid, var_name: &str, val: i32) {
+        if let Some(vid) = self.reg.find_var_id(var_name) {
+            let _ = write_var_raw(self.reg, self.state, uid, vid, val);
+        }
+    }
+
     /// Consume 1 usage (auto-disposes if `usage <= 0 && disposeWhenUsageIsZero`).
     pub fn consume_usage(&mut self, uid: Uid, amount: i32) {
         let cur = self.var_get(uid, VAR_USAGE);

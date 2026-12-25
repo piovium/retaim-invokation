@@ -1009,7 +1009,7 @@ pub fn hook_946(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_954(ctx: &mut EngineCtx<'_>) {
-    let _ = HVal::Int(0i32);
+    let _ = { let _ = HVal::Int(0i32); HVal::Null };
     if (HVal::Bool(!({ let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "declaredEnd") }).is_truthy())).is_truthy() {
 {
 let _ = { ctx.continue_next_turn(ctx.self_who); HVal::Null };

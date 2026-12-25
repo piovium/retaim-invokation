@@ -1713,7 +1713,7 @@ pub fn hook_1468(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1476(ctx: &mut EngineCtx<'_>) {
-    let _ = HVal::Int(0i32);
+    let _ = { let _ = HVal::Int(0i32); HVal::Null };
     let mut l_count = { let o = HVal::from_entity_list(&ctx.query(166, &[])); h_get_prop(ctx, &o, "length") };
     {
 let mut l_i = HVal::Int(0i32);
@@ -1787,6 +1787,14 @@ let _ = {
               "skipNextTurn" => ctx.state.players[w].skip_next_turn = bv,
               "canCharged" => ctx.state.players[w].can_charged = bv,
               _ => {}
+            }
+          } else if m.get_obj_field("type").map(HVal::as_str) == Some("modifyEntityVar") {
+            if let (Some(uid), Some(vname), Some(val)) = (
+              m.get_obj_field("state").and_then(|v| v.to_uids().into_iter().next()),
+              m.get_obj_field("varName").map(HVal::as_str),
+              m.get_obj_field("value").map(HVal::as_i32),
+            ) {
+              ctx.mutate_entity_var_raw(uid, vname, val);
             }
           }
           HVal::Null

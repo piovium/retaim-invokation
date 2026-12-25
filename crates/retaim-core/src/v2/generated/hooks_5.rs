@@ -1293,7 +1293,7 @@ let _ = { let r = { let l = ctx.query(181, &[]); l.as_slice().first().copied().m
 }
 #[inline(never)]
 pub fn hook_1189(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = HVal::Event; let _arg_0 = HVal::Bool(false); h_call_method(ctx, &r, "multiplyDamage", &[_arg_0]) };
+    let _ = { let r = HVal::Event; let _arg_0 = { let a = (HVal::Int(2i32)).as_i32(); let b = ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "stack") }).as_i32(); HVal::Int(if b < 0 { 0 } else { a.saturating_pow(b as u32) }) }; h_call_method(ctx, &r, "multiplyDamage", &[_arg_0]) };
 }
 #[inline(never)]
 pub fn hook_1197(ctx: &mut EngineCtx<'_>) {

@@ -392,7 +392,7 @@ pub fn hook_335(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_343(ctx: &mut EngineCtx<'_>) {
-    let _ = HVal::Int(0i32);
+    let _ = { let _ = HVal::Int(0i32); HVal::Null };
     let mut l_increaseDmg = { let lv = { let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "increaseDmg") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } };
     let _ = { let _dt = DamageKind::from_u8((HVal::Int(5i32)).as_i32() as u8); let _val = (HVal::Int((HVal::Int(4i32)).as_i32().saturating_add((l_increaseDmg.clone()).as_i32()))).as_i32(); ctx.damage_default(_dt, _val); HVal::Null };
     let _ = { let u_ent = (HVal::Uid(ctx.self_uid)).as_uid(); let nv = HVal::Int(0i32); if let Some(u) = u_ent { ctx.var_set(u, 69u8, nv.as_i32()); } nv };
@@ -1163,7 +1163,7 @@ pub fn hook_1071(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1079(ctx: &mut EngineCtx<'_>) {
-    let _ = HVal::Int(0i32);
+    let _ = { let _ = HVal::Int(0i32); HVal::Null };
     let mut l_nightsoul = { let r = { let l = ctx.query(31, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method(ctx, &r, "hasNightsoulsBlessing", &[]) };
     if (l_nightsoul.clone()).is_truthy() {
 {
@@ -1570,7 +1570,7 @@ let _ = {
           }
           HVal::Null
         };
-if ({ let o = { let o = HVal::Obj(vec![("players", HVal::List(vec![HVal::Player(0), HVal::Player(1)]))]); h_get_prop(ctx, &o, "entities") }; let k = HVal::Def(171u32); h_index(ctx, &o, &k) }).is_truthy() {
+if ({ let o = { let o = HVal::Obj(vec![("entities", HVal::Str("__gts_data_entities__")), ("characters", HVal::Str("__gts_data_characters__")), ("skills", HVal::Str("__gts_data_skills__"))]); h_get_prop(ctx, &o, "entities") }; let k = HVal::Def(171u32); h_index(ctx, &o, &k) }).is_truthy() {
 {
 let _ = {
           let ov = Vec::new();
@@ -1673,6 +1673,14 @@ pub fn hook_1431(ctx: &mut EngineCtx<'_>) {
               "canCharged" => ctx.state.players[w].can_charged = bv,
               _ => {}
             }
+          } else if m.get_obj_field("type").map(HVal::as_str) == Some("modifyEntityVar") {
+            if let (Some(uid), Some(vname), Some(val)) = (
+              m.get_obj_field("state").and_then(|v| v.to_uids().into_iter().next()),
+              m.get_obj_field("varName").map(HVal::as_str),
+              m.get_obj_field("value").map(HVal::as_i32),
+            ) {
+              ctx.mutate_entity_var_raw(uid, vname, val);
+            }
           }
           HVal::Null
         };
@@ -1688,6 +1696,14 @@ pub fn hook_1431(ctx: &mut EngineCtx<'_>) {
               "skipNextTurn" => ctx.state.players[w].skip_next_turn = bv,
               "canCharged" => ctx.state.players[w].can_charged = bv,
               _ => {}
+            }
+          } else if m.get_obj_field("type").map(HVal::as_str) == Some("modifyEntityVar") {
+            if let (Some(uid), Some(vname), Some(val)) = (
+              m.get_obj_field("state").and_then(|v| v.to_uids().into_iter().next()),
+              m.get_obj_field("varName").map(HVal::as_str),
+              m.get_obj_field("value").map(HVal::as_i32),
+            ) {
+              ctx.mutate_entity_var_raw(uid, vname, val);
             }
           }
           HVal::Null
