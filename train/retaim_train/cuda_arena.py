@@ -387,11 +387,14 @@ def run_cuda_arena_pool(
     amp_dtype: torch.dtype | None = torch.bfloat16,
     max_steps: int = 512,
     markout_sample: int = 0,
+    fast_op_patches: list[tuple[int, int]] | None = None,
 ) -> ArenaPoolResult:
     """Run paired-mirror 0-sim evaluation of `net_a` vs `net_b` on one TOML deck pool."""
     num_pairs = max(1, (num_games + 1) // 2)
     total_games = num_pairs * 2
     env = native.PyBatchEnv.paired_eval(total_games, seed, decks_path)
+    if fast_op_patches:
+        env.patch_fast_op_nums(fast_op_patches)
     buf, ptrs = _alloc_eval_host(total_games)
     env.encode_all_into_ptrs(ptrs)
 

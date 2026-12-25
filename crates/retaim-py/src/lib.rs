@@ -25,7 +25,8 @@ use retaim_core::v2::generated::hooks::{
     DEFAULT_FAST_OP_NUMS, FAST_OP_NUM_SLOTS, FAST_OP_NUMS_LEN,
 };
 use retaim_core::v2::generated::vocab::{
-    VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH, compute_vocab_prefix_hash,
+    CHAR_VOCAB_ID, ENTITY_VOCAB_ID, SKILL_VOCAB_ID, VOCAB_ACTIVE_LEN, VOCAB_HASH,
+    VOCAB_PREFIX_HASH, compute_vocab_prefix_hash,
 };
 use retaim_env::decks::{
     build_mutated_meta_pool, build_unseen_synergy_pool, resolve_deck_pool, resolve_focus_deck_pool,
@@ -1302,6 +1303,87 @@ fn fast_op_num_slots() -> Vec<(u32, u32, u8, u16, u8, &'static str, i32)> {
         .collect()
 }
 
+/// Return sorted, deduplicated mapping `official_id -> [vocab_id, ...]` across
+/// characters, entities, and skills on `REGISTRY_V2`.
+#[pyfunction]
+fn official_id_vocab_ids() -> std::collections::HashMap<u32, Vec<u16>> {
+    use retaim_core::REGISTRY_V2;
+    let mut map: std::collections::HashMap<u32, Vec<u16>> = std::collections::HashMap::new();
+    for (ci, ch) in REGISTRY_V2.characters.iter().enumerate() {
+        map.entry(ch.official_id)
+            .or_default()
+            .push(CHAR_VOCAB_ID[ci]);
+    }
+    for (ei, ed) in REGISTRY_V2.entities.iter().enumerate() {
+        map.entry(ed.official_id)
+            .or_default()
+            .push(ENTITY_VOCAB_ID[ei]);
+    }
+    for (si, sk) in REGISTRY_V2.skills.iter().enumerate() {
+        map.entry(sk.official_id)
+            .or_default()
+            .push(SKILL_VOCAB_ID[si]);
+    }
+    for vids in map.values_mut() {
+        vids.sort_unstable();
+        vids.dedup();
+    }
+    map
+}
+
+/// Return obtainable playable character catalog entries:
+/// `(char_official_id, element_u8, char_vocab_id, skill_official_ids, talent_card_official_ids)`.
+#[pyfunction]
+fn playable_char_catalog() -> Vec<(u32, u8, u16, Vec<u32>, Vec<u32>)> {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::deck_pool::{is_obtainable_action_card, talent_required_char_id};
+    use retaim_core::v2::types::tag_bit;
+
+    let mut talents_by_char: std::collections::HashMap<u32, Vec<u32>> =
+        std::collections::HashMap::new();
+    for ed in REGISTRY_V2.entities {
+        if !is_obtainable_action_card(ed) {
+            continue;
+        }
+        if let Some(req_char) = talent_required_char_id(ed) {
+            talents_by_char
+                .entry(req_char)
+                .or_default()
+                .push(ed.official_id);
+        }
+    }
+    for tlist in talents_by_char.values_mut() {
+        tlist.sort_unstable();
+        tlist.dedup();
+    }
+
+    let mut out = Vec::new();
+    for (ci, ch) in REGISTRY_V2.characters.iter().enumerate() {
+        if !ch.obtainable
+            || retaim_core::generated_share_ids::official_to_share_id(ch.official_id).is_none()
+        {
+            continue;
+        }
+        let mut sk_ids: Vec<u32> = ch
+            .all_skills
+            .iter()
+            .map(|&si| REGISTRY_V2.skills[si as usize].official_id)
+            .collect();
+        sk_ids.sort_unstable();
+        sk_ids.dedup();
+        let talents = talents_by_char.remove(&ch.official_id).unwrap_or_default();
+        out.push((
+            ch.official_id,
+            tag_bit::element_from_tags(ch.tags) as u8,
+            CHAR_VOCAB_ID[ci],
+            sk_ids,
+            talents,
+        ));
+    }
+    out.sort_by_key(|row| row.0);
+    out
+}
+
 #[pymodule(gil_used = true)]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
@@ -1385,5 +1467,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vocab_prefix_hash, m)?)?;
     m.add_function(wrap_pyfunction!(default_fast_op_nums, m)?)?;
     m.add_function(wrap_pyfunction!(fast_op_num_slots, m)?)?;
+    m.add_function(wrap_pyfunction!(official_id_vocab_ids, m)?)?;
+    m.add_function(wrap_pyfunction!(playable_char_catalog, m)?)?;
     Ok(())
 }
