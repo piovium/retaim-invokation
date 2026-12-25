@@ -235,6 +235,8 @@ def preflight_ratio_probe(
     *,
     amp_dtype: object | None = None,
     use_cuda: bool = False,
+    my_deck_ids: object | None = None,
+    use_live_encoder: bool = False,
 ) -> dict[str, float]:
     """Converged-weight zero-step probe comparing `model.train()` vs `infer_net.eval()` ratios.
 
@@ -250,8 +252,15 @@ def preflight_ratio_probe(
     try:
         with torch.no_grad():
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None):
-                old_lp_all, _ = infer_net.forward_policy(obs, tok, eq, mask)  # type: ignore[attr-defined]
-                new_lp_all, _ = model.forward_policy(obs, tok, eq, mask)  # type: ignore[attr-defined]
+                infer_kwargs: dict[str, object] = {}
+                model_kwargs: dict[str, object] = {}
+                if my_deck_ids is not None:
+                    infer_kwargs["my_deck_ids"] = my_deck_ids
+                    model_kwargs["my_deck_ids"] = my_deck_ids
+                if use_live_encoder:
+                    model_kwargs["use_live_encoder"] = True
+                old_lp_all, _ = infer_net.forward_policy(obs, tok, eq, mask, **infer_kwargs)  # type: ignore[attr-defined]
+                new_lp_all, _ = model.forward_policy(obs, tok, eq, mask, **model_kwargs)  # type: ignore[attr-defined]
             idx = acts.long().unsqueeze(1)  # type: ignore[attr-defined]
             old_lp = old_lp_all.float().gather(1, idx).squeeze(1)
             new_lp = new_lp_all.float().gather(1, idx).squeeze(1)

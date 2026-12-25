@@ -30,6 +30,8 @@ from typing import Any
 import numpy as np
 import torch
 
+from retaim_train.model_v9 import RetaimNetV9
+
 
 def solve_2x2_zero_sum(m: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
     """Exact value & optimal mixed strategies of a 2x2 zero-sum game (row maximizes)."""
@@ -760,8 +762,16 @@ def eval_matchup_matrix(
                 tok_t = buf["tok"].index_select(0, idx_t).to(device)
                 eq_t = buf["eq"].index_select(0, idx_t).to(device)
                 msk_t = buf["mask"].index_select(0, idx_t).to(device)
+                md_t = (
+                    buf["my_deck"].index_select(0, idx_t).to(device)
+                    if isinstance(getattr(net, "_orig_mod", net), RetaimNetV9)
+                    else None
+                )
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda"):
-                    lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t)
+                    if md_t is not None:
+                        lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                    else:
+                        lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t)
                 preds = lp_t.argmax(dim=-1).cpu().tolist()
                 for gi, act in zip(active_idx, preds):
                     chosen[gi] = int(act)

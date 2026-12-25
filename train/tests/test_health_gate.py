@@ -233,6 +233,73 @@ class TestHealthGate(unittest.TestCase):
         self.assertGreater(noisy["mean_abs_lr"], 0.05)
         self.assertGreater(noisy["approx_kl"], 0.01)
 
+    def test_preflight_ratio_probe_forwards_my_deck_ids(self) -> None:
+        from retaim_train.health_gate import preflight_ratio_probe
+
+        seen: list[torch.Tensor | None] = []
+
+        class _DeckNet(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.lin = torch.nn.Linear(4, 4, bias=False)
+                torch.nn.init.eye_(self.lin.weight)
+
+            def forward_policy(self, obs, tok, eq, mask, *, my_deck_ids=None):
+                seen.append(my_deck_ids)
+                if my_deck_ids is None:
+                    raise ValueError("my_deck_ids required")
+                return torch.log_softmax(self.lin(obs), dim=-1), None
+
+        obs = torch.randn(8, 4)
+        tok = torch.zeros(8, 1, dtype=torch.long)
+        eq = torch.zeros(8, 1, dtype=torch.long)
+        mask = torch.ones(8, 4)
+        acts = torch.zeros(8, dtype=torch.long)
+        md = torch.ones(8, 30, dtype=torch.int32)
+
+        res = preflight_ratio_probe(_DeckNet(), _DeckNet(), obs, tok, eq, mask, acts, my_deck_ids=md)
+        self.assertEqual(len(seen), 2)
+        self.assertIs(seen[0], md)
+        self.assertIs(seen[1], md)
+        self.assertLess(res["mean_abs_lr"], 1e-6)
+
+    def test_preflight_ratio_probe_v9_live_encoder_and_training_restore(self) -> None:
+        from retaim_train import _retaim_native as native
+        from retaim_train.health_gate import preflight_ratio_probe
+        from retaim_train.model_v9 import MY_DECK_SLOTS, RetaimNetV9, RetaimNetV9Config
+
+        torch.manual_seed(31)
+        cfg = RetaimNetV9Config.v9_base(
+            d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=True
+        )
+        model = RetaimNetV9(cfg).train()
+        infer_net = RetaimNetV9(cfg).eval()
+        infer_net.load_state_dict(model.state_dict(), strict=True)
+        model.refresh_baked_gts_sem_()
+        infer_net.refresh_baked_gts_sem_()
+
+        obs = torch.zeros((4, native.ACTOR_OBS_DIM), dtype=torch.float32)
+        tok = torch.zeros((4, native.NUM_ENTITY_TOKENS), dtype=torch.int32)
+        eq = torch.zeros((4, native.CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        mask = torch.ones((4, native.ACTION_SPACE_SIZE), dtype=torch.float32)
+        acts = torch.zeros((4,), dtype=torch.long)
+        md = torch.full((4, MY_DECK_SLOTS), 201, dtype=torch.int32)
+
+        res = preflight_ratio_probe(
+            model,
+            infer_net,
+            obs,
+            tok,
+            eq,
+            mask,
+            acts,
+            my_deck_ids=md,
+            use_live_encoder=True,
+        )
+        self.assertLess(res["mean_abs_lr"], 1e-5)
+        self.assertTrue(model.training)
+        self.assertFalse(infer_net.training)
+
 
 if __name__ == "__main__":
     unittest.main()

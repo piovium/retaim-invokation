@@ -425,6 +425,247 @@ class TestModelV9(unittest.TestCase):
             self.assertTrue(torch.allclose(sem_new[target_vid], sem_mut[target_vid], atol=1e-6))
             self.assertTrue(torch.equal(sem_old[target_vid + 1], sem_new[target_vid + 1]))
 
+    def test_v9_my_deck_ids_fail_closed_and_allow_empty_deck(self) -> None:
+        torch.manual_seed(17)
+        batch = _sample_real_v9_batch(2)
+        cfg = RetaimNetV9Config.v9_base(
+            d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=False
+        )
+        model = RetaimNetV9(cfg).eval()
+        with torch.no_grad():
+            with self.assertRaises(ValueError):
+                model.forward_search(
+                    batch["actor_obs"],
+                    batch["token_ids"],
+                    batch["char_equip_ids"],
+                    batch["action_mask_f32"],
+                )
+            with self.assertRaises(ValueError):
+                model.forward_r0_aux(batch["token_ids"], None)
+            with self.assertRaises(ValueError):
+                model.compile_matchup_from_dense(batch["token_ids"][:, :6])
+            with self.assertRaises(ValueError):
+                model.compile_matchup(model.remap_dense_ids(batch["token_ids"][:, :6]), None)
+            emp_cache = model.compile_matchup_from_dense(batch["token_ids"][:, :6], allow_empty_deck=True)
+            lp_c, val_c = model.forward_search(
+                batch["actor_obs"],
+                batch["token_ids"],
+                batch["char_equip_ids"],
+                batch["action_mask_f32"],
+                matchup_cache=emp_cache,
+            )
+            self.assertTrue(bool(torch.isfinite(lp_c).all().item()))
+            self.assertTrue(bool(torch.isfinite(val_c).all().item()))
+            lp, val = model.forward_search(
+                batch["actor_obs"],
+                batch["token_ids"],
+                batch["char_equip_ids"],
+                batch["action_mask_f32"],
+                allow_empty_deck=True,
+            )
+            self.assertTrue(bool(torch.isfinite(lp).all().item()))
+            self.assertTrue(bool(torch.isfinite(val).all().item()))
+            r0_s, r0_k, r0_d = model.forward_r0_aux(
+                batch["token_ids"], None, use_live_encoder=False, allow_empty_deck=True
+            )
+            self.assertTrue(bool(torch.isfinite(r0_s).all().item()))
+            self.assertTrue(bool(torch.isfinite(r0_k).all().item()))
+            self.assertTrue(bool(torch.isfinite(r0_d).all().item()))
+
+    def test_rebake_noop_zero_drift_mode_mismatch_and_tampered_prefix_hash(self) -> None:
+        torch.manual_seed(77)
+        with tempfile.TemporaryDirectory() as td:
+            # Arm A (use_gts_ir_net=True): no-op rebake must have exact 0.0 drift
+            cfg_a = RetaimNetV9Config.v9_base(
+                d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=True
+            )
+            model_a = RetaimNetV9(cfg_a).eval()
+            ckpt_a = Path(td) / "arm_a.safetensors"
+            sidecar_a = Path(td) / "arm_a.gts_encoder.safetensors"
+            out_a = Path(td) / "arm_a_noop.safetensors"
+            export_safetensors_v9(model_a, ckpt_a, cfg_a, bake_serving=True, sidecar_path=sidecar_a)
+
+            stats_a = rebake_checkpoint(ckpt_a, sidecar_a, out_a)
+            self.assertEqual(stats_a["reset_changed_rows"], 0)
+            self.assertEqual(stats_a["reset_new_rows"], 0)
+            active_len = stats_a["vocab_active_len"]
+            with safe_open(str(ckpt_a), framework="pt", device="cpu") as f_old, safe_open(
+                str(out_a), framework="pt", device="cpu"
+            ) as f_new:
+                emb_old_a = f_old.get_tensor("id_emb.weight")
+                emb_new_a = f_new.get_tensor("id_emb.weight")
+                self.assertEqual(
+                    float((f_new.get_tensor("gts_sem.weight") - f_old.get_tensor("gts_sem.weight")).abs().max().item()),
+                    0.0,
+                )
+                self.assertEqual(
+                    float((emb_new_a[:active_len] - emb_old_a[:active_len]).abs().max().item()),
+                    0.0,
+                )
+                self.assertEqual(float(emb_new_a[active_len:].abs().max().item()), 0.0)
+
+            # Mode mismatch: --static-sem-only must reject Arm A (use_gts_ir_net=True)
+            with self.assertRaises(ValueError):
+                rebake_checkpoint(ckpt_a, None, Path(td) / "bad_a.safetensors")
+
+            # Arm B (use_gts_ir_net=False): no-op rebake must have exact 0.0 drift
+            cfg_b = RetaimNetV9Config.v9_base(
+                d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=False
+            )
+            model_b = RetaimNetV9(cfg_b).eval()
+            ckpt_b = Path(td) / "arm_b.safetensors"
+            out_b = Path(td) / "arm_b_noop.safetensors"
+            export_safetensors_v9(model_b, ckpt_b, cfg_b, bake_serving=True, sidecar_path=None)
+
+            stats_b = rebake_checkpoint(ckpt_b, None, out_b)
+            self.assertEqual(stats_b["reset_changed_rows"], 0)
+            self.assertEqual(stats_b["reset_new_rows"], 0)
+            with safe_open(str(ckpt_b), framework="pt", device="cpu") as f_old, safe_open(
+                str(out_b), framework="pt", device="cpu"
+            ) as f_new:
+                emb_old_b = f_old.get_tensor("id_emb.weight")
+                emb_new_b = f_new.get_tensor("id_emb.weight")
+                self.assertEqual(
+                    float((f_new.get_tensor("gts_sem.weight") - f_old.get_tensor("gts_sem.weight")).abs().max().item()),
+                    0.0,
+                )
+                self.assertEqual(
+                    float((emb_new_b[:active_len] - emb_old_b[:active_len]).abs().max().item()),
+                    0.0,
+                )
+                self.assertEqual(float(emb_new_b[active_len:].abs().max().item()), 0.0)
+
+            # Mode mismatch: --sidecar must reject Arm B (use_gts_ir_net=False)
+            with self.assertRaises(ValueError):
+                rebake_checkpoint(ckpt_b, sidecar_a, Path(td) / "bad_b.safetensors")
+
+            # External --gts-ir-bin with tampered vocab_prefix_hash (header byte offset 40) must fail closed
+            raw = bytearray(bytes(native.gts_ir_tokens_bytes()))
+            old_ph = struct.unpack_from("<Q", raw, 40)[0]
+            struct.pack_into("<Q", raw, 40, old_ph ^ 0x5A5A5A5A)
+            bad_ph_bin = Path(td) / "bad_ph.bin"
+            bad_ph_bin.write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                rebake_checkpoint(ckpt_b, None, Path(td) / "bad_ph_out.safetensors", gts_ir_bin_path=bad_ph_bin)
+
+    def test_rebake_sidecar_agreement_and_append_only_growth(self) -> None:
+        import json
+
+        from rebake_gts_ir import _fnv1a64_vocab_registry_hashes
+        from safetensors.torch import save_file as st_save_file
+
+        torch.manual_seed(88)
+        with tempfile.TemporaryDirectory() as td:
+            # 1. --sidecar must reject ckpt_meta vs sidecar_meta mismatch on vocab_prefix_hash / vocab_active_len
+            cfg_a = RetaimNetV9Config.v9_base(
+                d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=True
+            )
+            model_a = RetaimNetV9(cfg_a).eval()
+            ckpt_a = Path(td) / "arm_a.safetensors"
+            sidecar_a = Path(td) / "arm_a.gts_encoder.safetensors"
+            export_safetensors_v9(model_a, ckpt_a, cfg_a, bake_serving=True, sidecar_path=sidecar_a)
+            with safe_open(str(ckpt_a), framework="pt", device="cpu") as f:
+                meta_a = dict(f.metadata() or {})
+                tens_a = {k: f.get_tensor(k).clone() for k in f.keys()}  # noqa: SIM118
+
+            for bad_k, bad_v in (("vocab_prefix_hash", "0xdeadbeefcafebabe"), ("vocab_active_len", "1234")):
+                tampered_p = Path(td) / f"tampered_{bad_k}.safetensors"
+                m_bad = dict(meta_a)
+                m_bad[bad_k] = bad_v
+                st_save_file(tens_a, str(tampered_p), metadata=m_bad)
+                with self.assertRaises(ValueError):
+                    rebake_checkpoint(tampered_p, sidecar_a, Path(td) / f"out_{bad_k}.safetensors")
+
+            # 2. Native append-only growth: old_active_len=4890 -> new=4898
+            cfg_b = RetaimNetV9Config.v9_base(
+                d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=False
+            )
+            model_b = RetaimNetV9(cfg_b).eval()
+            ckpt_b = Path(td) / "arm_b.safetensors"
+            export_safetensors_v9(model_b, ckpt_b, cfg_b, bake_serving=True, sidecar_path=None)
+            with safe_open(str(ckpt_b), framework="pt", device="cpu") as f:
+                meta_b = dict(f.metadata() or {})
+                tens_b = {k: f.get_tensor(k).clone() for k in f.keys()}  # noqa: SIM118
+
+            old_len = 4890
+            old_ph = f"{int(native.vocab_prefix_hash(old_len - 1)):#018x}"
+            old_tb = f"{int(native.compute_threat_bucket_prefix_hash_py(old_len - 1)):#018x}"
+            meta_old = dict(meta_b)
+            meta_old["vocab_active_len"] = str(old_len)
+            meta_old["vocab_prefix_hash"] = old_ph
+            meta_old["threat_bucket_prefix_hash"] = old_tb
+            ckpt_old = Path(td) / "arm_b_4890.safetensors"
+            st_save_file(tens_b, str(ckpt_old), metadata=meta_old)
+
+            out_grow = Path(td) / "arm_b_4898.safetensors"
+            stats_g = rebake_checkpoint(ckpt_old, None, out_grow)
+            self.assertEqual(stats_g["reset_new_rows"], 8)
+            self.assertEqual(stats_g["vocab_active_len"], 4898)
+            with safe_open(str(ckpt_old), framework="pt", device="cpu") as fo, safe_open(
+                str(out_grow), framework="pt", device="cpu"
+            ) as fn:
+                eo = fo.get_tensor("id_emb.weight")
+                en = fn.get_tensor("id_emb.weight")
+                self.assertEqual(float((en[1:old_len] - eo[1:old_len]).abs().max().item()), 0.0)
+                self.assertEqual(float(en[old_len:].abs().max().item()), 0.0)
+
+            # 3. External v7.4.0 append-only growth (4898 -> 4899)
+            reg_src = REPO_ROOT / "vocab_registry.json"
+            reg = json.loads(reg_src.read_text(encoding="utf-8"))
+            reg["entries"]["e:999999"] = 4898
+            reg["next_id"] = 4899
+            ext_reg = Path(td) / "v74_vocab.json"
+            ext_reg.write_text(json.dumps(reg), encoding="utf-8")
+            ext_full, _, ext_new_ph = _fnv1a64_vocab_registry_hashes(reg["entries"], 4897, 4898)
+
+            raw = bytearray(bytes(native.gts_ir_tokens_bytes()))
+            struct.pack_into("<I", raw, 16, 4899)
+            struct.pack_into("<Q", raw, 40, int(ext_new_ph, 16))
+            struct.pack_into("<Q", raw, 48, int(ext_full, 16))
+            ext_bin = Path(td) / "v74_gts_ir.bin"
+            ext_bin.write_bytes(bytes(raw))
+
+            new_tb_hex = "0x1111222233334444"
+            new_bus_hex = "0x5555666677778888"
+
+            # Must fail closed without explicit updated hashes (never leave stale v7.3.0 hashes)
+            with self.assertRaises(ValueError):
+                rebake_checkpoint(
+                    ckpt_b, None, Path(td) / "ext_stale.safetensors",
+                    gts_ir_bin_path=ext_bin, vocab_registry_path=ext_reg,
+                )
+
+            # Must fail closed on tampered header vocab_prefix_hash even with explicit hashes
+            bad_ext = bytearray(raw)
+            struct.pack_into("<Q", bad_ext, 40, int(ext_new_ph, 16) ^ 0x1234)
+            bad_ext_bin = Path(td) / "v74_bad_ph.bin"
+            bad_ext_bin.write_bytes(bytes(bad_ext))
+            with self.assertRaises(ValueError):
+                rebake_checkpoint(
+                    ckpt_b, None, Path(td) / "ext_bad_ph.safetensors",
+                    gts_ir_bin_path=bad_ext_bin, vocab_registry_path=ext_reg,
+                    threat_bucket_prefix_hash=new_tb_hex, gts_bus_prefix_hash=new_bus_hex,
+                )
+
+            # Succeeds with matching vocab_registry.json and explicit updated hashes
+            ext_out = Path(td) / "ext_ok.safetensors"
+            stats_ext = rebake_checkpoint(
+                ckpt_b, None, ext_out,
+                gts_ir_bin_path=ext_bin, vocab_registry_path=ext_reg,
+                threat_bucket_prefix_hash=new_tb_hex, gts_bus_prefix_hash=new_bus_hex,
+            )
+            self.assertEqual(stats_ext["reset_new_rows"], 1)
+            self.assertEqual(stats_ext["vocab_active_len"], 4899)
+            with safe_open(str(ext_out), framework="pt", device="cpu") as fext:
+                mext = dict(fext.metadata() or {})
+                en_ext = fext.get_tensor("id_emb.weight")
+            self.assertEqual(mext["vocab_active_len"], "4899")
+            self.assertEqual(mext["vocab_hash"], ext_full)
+            self.assertEqual(mext["vocab_prefix_hash"], ext_new_ph)
+            self.assertEqual(mext["threat_bucket_prefix_hash"], new_tb_hex)
+            self.assertEqual(mext["gts_bus_prefix_hash"], new_bus_hex)
+            self.assertEqual(float(en_ext[4898:].abs().max().item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

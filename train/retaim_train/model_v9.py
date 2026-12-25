@@ -876,6 +876,7 @@ class RetaimNetV9(nn.Module):
         *,
         use_live_encoder: bool = False,
         ir_slot_dropout: float = 0.0,
+        allow_empty_deck: bool = False,
     ) -> MatchupCacheV9:
         bsz = char_vocab_ids.shape[0]
         w_dtype = _compute_dtype(self.token_fc.weight, self.token_fc.weight)
@@ -886,6 +887,11 @@ class RetaimNetV9(nn.Module):
                 z_matchup=torch.zeros((bsz, d), device=char_vocab_ids.device, dtype=w_dtype),
                 z_deck=torch.zeros((bsz, d), device=char_vocab_ids.device, dtype=w_dtype),
                 z_speed=torch.zeros((bsz, R0_SPEED_DIM), device=char_vocab_ids.device, dtype=w_dtype),
+            )
+        if my_deck_vocab_ids is None and not allow_empty_deck:
+            raise ValueError(
+                "RetaimNetV9.compile_matchup requires `my_deck_vocab_ids` when `r0_compiler` is enabled "
+                "(pass `allow_empty_deck=True` to explicitly run without deck context)"
             )
         sem_table, _ = self._active_sem_table(
             use_live_encoder=use_live_encoder, ir_slot_dropout=ir_slot_dropout
@@ -915,9 +921,13 @@ class RetaimNetV9(nn.Module):
         self,
         char_dense_ids: torch.Tensor,
         my_deck_dense_ids: torch.Tensor | None = None,
+        *,
+        allow_empty_deck: bool = False,
     ) -> MatchupCacheV9:
         deck_v = self.remap_dense_ids(my_deck_dense_ids) if my_deck_dense_ids is not None else None
-        return self.compile_matchup(self.remap_dense_ids(char_dense_ids), deck_v)
+        return self.compile_matchup(
+            self.remap_dense_ids(char_dense_ids), deck_v, allow_empty_deck=allow_empty_deck
+        )
 
     def _compute_belief_static(
         self,
@@ -951,6 +961,7 @@ class RetaimNetV9(nn.Module):
         ppg_char_id_dropout: float = 0.0,
         apply_deck_dropout: bool = False,
         drop_seed: int | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor | None,
@@ -1051,6 +1062,11 @@ class RetaimNetV9(nn.Module):
                     z_deck = z_deck.expand(bsz, -1)
                     z_speed = z_speed.expand(bsz, -1)
             else:
+                if my_deck_ids is None and not allow_empty_deck:
+                    raise ValueError(
+                        "RetaimNetV9 requires `my_deck_ids` or `matchup_cache` when `r0_compiler` is enabled "
+                        "(pass `allow_empty_deck=True` to explicitly run without deck context)"
+                    )
                 deck_v = self.remap_dense_ids(my_deck_ids) if my_deck_ids is not None else None
                 if deck_v is not None:
                     d_id = self._embed_ids(deck_v, w_dtype)
@@ -1313,6 +1329,7 @@ class RetaimNetV9(nn.Module):
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         use_live_encoder: bool = False,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, *_ = self.encode_backbone(
             actor_obs,
@@ -1322,6 +1339,7 @@ class RetaimNetV9(nn.Module):
             my_deck_ids=my_deck_ids,
             matchup_cache=matchup_cache,
             use_live_encoder=use_live_encoder,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         return self.policy_from_backbone(self._apply_actor_h3(ctx), core, ptr_ctx, hb, action_mask), ctx
@@ -1336,9 +1354,16 @@ class RetaimNetV9(nn.Module):
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         opp_hand_ids: torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, _, _, _, _, _, _, _, sem_table, _ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, False, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            False,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         v_h = self._apply_critic_opp_hand(self._oracle_critic_hidden(ctx, critic_priv), opp_hand_ids, sem_table)
         v_logits = self.critic_hl(v_h).float()
@@ -1354,6 +1379,7 @@ class RetaimNetV9(nn.Module):
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         use_live_encoder: bool = False,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, *_ = self.encode_backbone(
             actor_obs,
@@ -1363,6 +1389,7 @@ class RetaimNetV9(nn.Module):
             my_deck_ids=my_deck_ids,
             matchup_cache=matchup_cache,
             use_live_encoder=use_live_encoder,
+            allow_empty_deck=allow_empty_deck,
         )
         v_h = self._oracle_critic_hidden(ctx, critic_priv)
         return self.critic_win(v_h).squeeze(-1).float(), self._pwin_logit(self._apply_actor_h3(ctx))
@@ -1378,6 +1405,7 @@ class RetaimNetV9(nn.Module):
         opp_hand_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         use_live_encoder: bool = True,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Deferred exact-MC win heads with live `GTS-IR-Net` & opponent-hand IAAC grounding."""
         ctx, _, _, _, _, _, _, _, sem_table, _ = self.encode_backbone(
@@ -1388,6 +1416,7 @@ class RetaimNetV9(nn.Module):
             my_deck_ids=my_deck_ids,
             matchup_cache=matchup_cache,
             use_live_encoder=use_live_encoder,
+            allow_empty_deck=allow_empty_deck,
         )
         v_h = self._oracle_critic_hidden(ctx, critic_priv)
         v_h_iaac = self._apply_critic_opp_hand(v_h, opp_hand_ids, sem_table)
@@ -1407,6 +1436,7 @@ class RetaimNetV9(nn.Module):
         ppg_id_dropout: float = 0.0,
         ppg_char_id_dropout: float = 0.0,
         drop_seed: int | torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Lightweight R0-only aux forward skipping the 8-layer Transformer trunk."""
         sem_table, _ = self._active_sem_table(
@@ -1416,6 +1446,11 @@ class RetaimNetV9(nn.Module):
         bsz = token_ids.shape[0]
         w_dtype = _compute_dtype(self.static_sem, self.token_fc.weight)
         char_vocab_ids = self.remap_dense_ids(token_ids[:, :TOTAL_CHARS_LEN])
+        if self.r0_compiler is not None and my_deck_ids is None and not allow_empty_deck:
+            raise ValueError(
+                "RetaimNetV9.forward_r0_aux requires `my_deck_ids` when `r0_compiler` is enabled "
+                "(pass `allow_empty_deck=True` to explicitly run without deck context)"
+            )
         deck_v = self.remap_dense_ids(my_deck_ids) if my_deck_ids is not None else None
         do_drop = self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0)
         salt = self._make_drop_salt(drop_seed, char_vocab_ids.device) if do_drop else 0
@@ -1463,9 +1498,16 @@ class RetaimNetV9(nn.Module):
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         opp_hand_ids: torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ctx, _, _, _, _, _, _, _, sem_table, _ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, False, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            False,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         v_h = self._oracle_critic_hidden(ctx, critic_priv)
         v_h_hl = self._apply_critic_opp_hand(v_h, opp_hand_ids, sem_table)
@@ -1486,9 +1528,16 @@ class RetaimNetV9(nn.Module):
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
         opp_hand_ids: torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, _, _, _, _, sem_table, _ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, True, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)
@@ -1505,9 +1554,16 @@ class RetaimNetV9(nn.Module):
         *,
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, *_ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, True, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)
@@ -1522,9 +1578,16 @@ class RetaimNetV9(nn.Module):
         *,
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, *_ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, True, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)
@@ -1544,9 +1607,16 @@ class RetaimNetV9(nn.Module):
         *,
         my_deck_ids: torch.Tensor | None = None,
         matchup_cache: MatchupCacheV9 | None = None,
+        allow_empty_deck: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         ctx, core, ptr_ctx, hb, *_ = self.encode_backbone(
-            actor_obs, token_ids, char_equip_ids, True, my_deck_ids=my_deck_ids, matchup_cache=matchup_cache
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)
@@ -1572,6 +1642,7 @@ class RetaimNetV9(nn.Module):
         ppg_char_id_dropout: float = 0.0,
         apply_deck_dropout: bool = False,
         drop_seed: int | torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
     ) -> ForwardAllV9Out:
         shared_salt: int | torch.Tensor | None = (
             self._make_drop_salt(drop_seed, token_ids.device)
@@ -1602,6 +1673,7 @@ class RetaimNetV9(nn.Module):
             ppg_char_id_dropout=ppg_char_id_dropout,
             apply_deck_dropout=apply_deck_dropout,
             drop_seed=shared_salt,
+            allow_empty_deck=allow_empty_deck,
         )
         assert core is not None and ptr_ctx is not None and hb is not None
         ctx_h3 = self._apply_actor_h3(ctx)

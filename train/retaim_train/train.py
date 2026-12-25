@@ -49,7 +49,7 @@ from .eval import (
     evaluate_pool_detailed,
 )
 from .gts_ir_net import GtsIrNet, load_gts_encoder_sidecar
-from .health_gate import HealthGateConfig, HealthGateState
+from .health_gate import HealthGateConfig, HealthGateState, preflight_ratio_probe
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -1690,7 +1690,7 @@ def maybe_enable_fp8_(model: AnyNet, cfg: TrainConfig, device: torch.device) -> 
         if not isinstance(mod, nn.Linear) or not fqn.startswith("blocks."):
             return False
         # Guard ReLU^2 FFN down-projections against dynamic-range outlier quantization
-        if cfg.use_relu_sq and fqn.endswith(".ffn_down"):
+        if cfg.use_relu_sq and fqn.endswith((".relu_fc2", ".ffn_down")):
             return False
         return (
             mod.in_features >= 256
@@ -4487,6 +4487,54 @@ def run_training(cfg: TrainConfig) -> None:
                 if "opp_hand" in def_ready_batch:
                     d_oh_g = def_ready_batch["opp_hand"].to(device, non_blocking=use_cuda)
             zg_check_step = 1 if (cfg.use_critic_opp_hand and (train_n // eff_mb) >= 2) else 0
+            if update == start_update + 1:
+                probe_n = min(512, train_n)
+                if compact_idx is not None:
+                    probe_idx = compact_idx[:probe_n]
+                    p_obs = all_obs.index_select(0, probe_idx)
+                    p_tok = all_tok.index_select(0, probe_idx)
+                    p_eq = all_eq.index_select(0, probe_idx)
+                    p_mask = all_mask.index_select(0, probe_idx)
+                    p_act = all_act.index_select(0, probe_idx)
+                    p_md = all_md.index_select(0, probe_idx) if all_md is not None else None
+                else:
+                    p_obs = all_obs[:probe_n]
+                    p_tok = all_tok[:probe_n]
+                    p_eq = all_eq[:probe_n]
+                    p_mask = all_mask[:probe_n]
+                    p_act = all_act[:probe_n]
+                    p_md = all_md[:probe_n] if all_md is not None else None
+                probe = preflight_ratio_probe(
+                    raw_model,
+                    infer_net,
+                    p_obs,
+                    p_tok,
+                    p_eq,
+                    p_mask,
+                    p_act,
+                    amp_dtype=amp_dtype,
+                    use_cuda=use_cuda,
+                    my_deck_ids=p_md,
+                    use_live_encoder=isinstance(raw_model, RetaimNetV9),
+                )
+                if not all(math.isfinite(v) for v in probe.values()):
+                    raise RuntimeError(f"[preflight] non-finite ratio probe at upd={update}: {probe}")
+                print(
+                    f"[preflight] ratio_probe (upd={update}, n={probe_n}): "
+                    f"mean_abs_lr={probe['mean_abs_lr']:.6f} approx_kl={probe['approx_kl']:.6f} "
+                    f"clip_frac={probe['clip_frac']:.4f} jensen_pg={probe['jensen_pg_loss']:.6f}"
+                )
+                if cfg.id_dropout == 0.0 and cfg.peg_beta == 0.0:
+                    if probe["mean_abs_lr"] > 0.10 or probe["approx_kl"] > 0.02:
+                        raise RuntimeError(
+                            f"[preflight] catastrophic ratio divergence at upd={update}: {probe}"
+                        )
+                    warn_thresh = 0.025 if use_infer_amp else 0.002
+                    if probe["mean_abs_lr"] > warn_thresh:
+                        print(
+                            f"[preflight] WARN (upd={update}): mean_abs_lr={probe['mean_abs_lr']:.6f} "
+                            f"> {warn_thresh:.4f} (amp={use_infer_amp})"
+                        )
             nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
             for epoch in range(cfg.ppo_epochs):
                 epochs_run = epoch + 1
@@ -4623,6 +4671,8 @@ def run_training(cfg: TrainConfig) -> None:
                             for opt in optimizers:
                                 zero_sync_scaler.step(opt)
                             zero_sync_scaler.update()
+                            if zero_sync_scaler._scale is not None:
+                                zero_sync_scaler._scale.fill_(1.0)
                             gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
                             opt_step_count += 1
                             ep_opt_steps += 1
@@ -4697,6 +4747,8 @@ def run_training(cfg: TrainConfig) -> None:
                     for opt in optimizers:
                         zero_sync_scaler.step(opt)
                     zero_sync_scaler.update()
+                    if zero_sync_scaler._scale is not None:
+                        zero_sync_scaler._scale.fill_(1.0)
                 elif bool(torch.isfinite(gn_bc).item()):
                     for opt in optimizers:
                         opt.step()
@@ -4803,6 +4855,8 @@ def run_training(cfg: TrainConfig) -> None:
                             for opt in optimizers:
                                 zero_sync_scaler.step(opt)
                             zero_sync_scaler.update()
+                            if zero_sync_scaler._scale is not None:
+                                zero_sync_scaler._scale.fill_(1.0)
                         elif bool(torch.isfinite(gn_p).item()):
                             for opt in optimizers:
                                 opt.step()
@@ -4846,14 +4900,16 @@ def run_training(cfg: TrainConfig) -> None:
                             for opt in optimizers:
                                 zero_sync_scaler.step(opt)
                             zero_sync_scaler.update()
+                            if zero_sync_scaler._scale is not None:
+                                zero_sync_scaler._scale.fill_(1.0)
                         elif bool(torch.isfinite(gn_r0).item()):
                             for opt in optimizers:
                                 opt.step()
                         else:
                             for opt in optimizers:
                                 opt.zero_grad(set_to_none=True)
-                if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
-                    zero_sync_scaler._scale.fill_(1.0)
+            if zero_sync_scaler is not None and zero_sync_scaler._scale is not None:
+                zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0

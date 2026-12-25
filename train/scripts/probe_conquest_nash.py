@@ -24,6 +24,7 @@ import torch
 from retaim_train import _retaim_native as native
 from retaim_train.eval import _alloc_eval_host
 from retaim_train.model import RetaimNet, RetaimNetConfig
+from retaim_train.model_v9 import RetaimNetV9
 from retaim_train.train import load_and_verify_safetensors
 
 
@@ -200,7 +201,15 @@ def eval_matchup_matrix(
                 tok_t = buf["tok"].index_select(0, idx_t).to(device)
                 eq_t = buf["eq"].index_select(0, idx_t).to(device)
                 msk_t = buf["mask"].index_select(0, idx_t).to(device)
-                lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                md_t = (
+                    buf["my_deck"].index_select(0, idx_t).to(device)
+                    if isinstance(getattr(net, "_orig_mod", net), RetaimNetV9)
+                    else None
+                )
+                if md_t is not None:
+                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                else:
+                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
                 preds = lp_t.argmax(dim=-1).cpu().tolist()
                 for gi, act in zip(active_idx, preds):
                     chosen[gi] = act

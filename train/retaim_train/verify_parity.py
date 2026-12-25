@@ -546,16 +546,21 @@ def collect_diverse_states_v9(batch_size: int = 8, num_synthetic: int = 4) -> di
     return {k: torch.cat((real[k], syn[k]), dim=0).contiguous() for k in real}
 
 
-def _check_exported_metadata_v9(ckpt_path: Path, cfg: RetaimNetV9Config) -> None:
+def _check_exported_metadata_v9(
+    ckpt_path: Path, cfg: RetaimNetV9Config, *, id_emb_baked: bool = True
+) -> None:
     with safe_open(str(ckpt_path), framework="pt", device="cpu") as f:
         meta = f.metadata() or {}
-    expected = cfg.metadata_dict(id_emb_baked=True)
+    expected = cfg.metadata_dict(id_emb_baked=id_emb_baked)
     for key in (
         "arch",
         "vocab_hash",
         "vocab_prefix_hash",
         "vocab_active_len",
         "gts_ir_schema_hash",
+        "schema_hash",
+        "threat_bucket_prefix_hash",
+        "gts_bus_prefix_hash",
         "dims",
         "d_model",
         "n_heads",
@@ -596,10 +601,13 @@ def export_golden_v9(
     ffn_mult: int,
     actor_h3_blocks: int,
     critic_h3_blocks: int,
+    use_gts_ir_net: bool = True,
+    use_block_attnres: bool = True,
+    bake_serving: bool = True,
     seed: int,
     states: dict[str, torch.Tensor],
 ) -> tuple[Path, Path]:
-    """Export a baked serving `RetaimNetV9` checkpoint + golden input/output safetensors."""
+    """Export a baked or unbaked `RetaimNetV9` checkpoint + golden input/output safetensors."""
     from dataclasses import replace
 
     torch.manual_seed(seed)
@@ -611,6 +619,8 @@ def export_golden_v9(
         "ffn_mult": ffn_mult,
         "actor_h3_blocks": actor_h3_blocks,
         "critic_h3_blocks": critic_h3_blocks,
+        "use_gts_ir_net": use_gts_ir_net,
+        "use_block_attnres": use_block_attnres,
         "attn_backend": "math",
     }
     cfg = RetaimNetV9Config.v9_deep(**overrides) if variant == "deep" else RetaimNetV9Config.v9_base(**overrides)
@@ -618,6 +628,28 @@ def export_golden_v9(
     my_deck = states["my_deck_ids"]
 
     with torch.no_grad():
+        # Verify fail-closed my_deck_ids guard + explicit allow_empty_deck=True finiteness.
+        try:
+            model.forward_search(
+                states["actor_obs"],
+                states["token_ids"],
+                states["char_equip_ids"],
+                states["action_mask"],
+            )
+            raise AssertionError("RetaimNetV9.forward_search should fail closed when my_deck_ids is None")
+        except ValueError:
+            pass
+        emp_lp, emp_val = model.forward_search(
+            states["actor_obs"],
+            states["token_ids"],
+            states["char_equip_ids"],
+            states["action_mask"],
+            allow_empty_deck=True,
+        )
+        assert bool(torch.isfinite(emp_lp).all().item()) and bool(torch.isfinite(emp_val).all().item()), (
+            "RetaimNetV9 allow_empty_deck=True produced non-finite output"
+        )
+
         lp, val, bel = model.forward_search_with_belief(
             states["actor_obs"],
             states["token_ids"],
@@ -680,17 +712,19 @@ def export_golden_v9(
     ckpt_path = out_dir / "model_v9.safetensors"
     golden_path = out_dir / "golden_v9.safetensors"
     sidecar_path = out_dir / "model_v9.gts_encoder.safetensors"
+    if not bake_serving:
+        model.refresh_baked_gts_sem_()
     export_safetensors_v9(
         model,
         ckpt_path,
         cfg,
         dtype=torch.float32,
-        bake_serving=True,
-        sidecar_path=sidecar_path,
+        bake_serving=bake_serving,
+        sidecar_path=(sidecar_path if (bake_serving and use_gts_ir_net) else None),
     )
-    _check_exported_metadata_v9(ckpt_path, cfg)
+    _check_exported_metadata_v9(ckpt_path, cfg, id_emb_baked=bake_serving)
 
-    # Verify baked serving reload matches live .eval() model within < 1e-5
+    # Verify serving reload matches live .eval() model within < 1e-5
     serving_cfg = replace(cfg, use_gts_ir_net=False, use_critic_opp_hand=False)
     reloaded_sd, reloaded_meta = load_and_verify_safetensors_v9(
         ckpt_path, cfg, device="cpu", dtype=torch.float32, strict_meta=True
@@ -700,8 +734,13 @@ def export_golden_v9(
     bad_missing = [
         k for k in incompat.missing_keys if not any(k.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES)
     ]
-    assert not bad_missing and not incompat.unexpected_keys, (
-        f"v9 serving reload mismatch: missing={bad_missing}, unexpected={incompat.unexpected_keys}"
+    bad_unexpected = [
+        k
+        for k in incompat.unexpected_keys
+        if bake_serving or not any(k.startswith(pref) for pref in _TRAIN_ONLY_EXPORT_PREFIXES)
+    ]
+    assert not bad_missing and not bad_unexpected, (
+        f"v9 serving reload mismatch: missing={bad_missing}, unexpected={bad_unexpected}"
     )
     serving_model._id_emb_baked = reloaded_meta.get("id_emb_baked") == "true"
     with torch.no_grad():
@@ -716,10 +755,13 @@ def export_golden_v9(
     max_val_d = (s_val - val).abs().max().item()
     max_bel_d = (s_bel - bel).abs().max().item()
     assert max(max_lp_d, max_val_d, max_bel_d) < 1e-5, (
-        f"v9 baked serving self-parity failed: lp={max_lp_d:.2e} val={max_val_d:.2e} bel={max_bel_d:.2e}"
+        f"v9 serving self-parity failed: lp={max_lp_d:.2e} val={max_val_d:.2e} bel={max_bel_d:.2e}"
+    )
+    mode_tag = (
+        f"ir={int(use_gts_ir_net)},ar={int(use_block_attnres)},baked={int(bake_serving)}"
     )
     print(
-        f"[parity-v9-{variant}] self-parity OK (lp={max_lp_d:.2e}, val={max_val_d:.2e}, "
+        f"[parity-v9-{variant} {mode_tag}] self-parity OK (lp={max_lp_d:.2e}, val={max_val_d:.2e}, "
         f"bel={max_bel_d:.2e}, cache_diff={(c_lp - lp).abs().max().item():.2e})"
     )
 
@@ -756,6 +798,9 @@ def verify_one_v9(
     ffn_mult: int,
     actor_h3_blocks: int,
     critic_h3_blocks: int,
+    use_gts_ir_net: bool = True,
+    use_block_attnres: bool = True,
+    bake_serving: bool = True,
     tol: float,
     seed: int,
     states: dict[str, torch.Tensor],
@@ -771,6 +816,9 @@ def verify_one_v9(
             ffn_mult=ffn_mult,
             actor_h3_blocks=actor_h3_blocks,
             critic_h3_blocks=critic_h3_blocks,
+            use_gts_ir_net=use_gts_ir_net,
+            use_block_attnres=use_block_attnres,
+            bake_serving=bake_serving,
             seed=seed,
             states=states,
         )
@@ -795,9 +843,12 @@ def main() -> None:
     parser.add_argument("--retaim-ai", type=Path, default=Path("../target/release/retaim-ai"))
     parser.add_argument("--arch", choices=["v6", "v7", "v9"], default="v6")
     parser.add_argument("--v9-variant", choices=["base", "deep"], default="deep")
+    parser.add_argument("--no-gts-ir-net", action="store_true")
+    parser.add_argument("--no-block-attnres", action="store_true")
+    parser.add_argument("--unbaked-id-emb", action="store_true")
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
-    parser.add_argument("--layers", type=int, default=6)
+    parser.add_argument("--layers", type=int, default=None)
     parser.add_argument("--tol", type=float, default=1e-4)
     args = parser.parse_args()
     if not os.path.exists(args.retaim_ai):
@@ -805,23 +856,47 @@ def main() -> None:
 
     if args.arch == "v9":
         states_v9 = collect_diverse_states_v9(8, num_synthetic=4)
-        eff_layers = 8 if args.v9_variant == "deep" else 6
-        verify_one_v9(
-            args.retaim_ai,
-            variant=args.v9_variant,
-            use_relu_sq=True,
-            d_model=args.d_model,
-            n_heads=args.heads,
-            n_layers=eff_layers,
-            ffn_mult=2,
-            actor_h3_blocks=0,
-            critic_h3_blocks=1,
-            tol=args.tol,
-            seed=42,
-            states=states_v9,
+        eff_layers = (
+            args.layers
+            if args.layers is not None
+            else (8 if args.v9_variant == "deep" else 6)
         )
+        if args.no_gts_ir_net or args.no_block_attnres or args.unbaked_id_emb:
+            cases = [
+                (
+                    not args.no_gts_ir_net,
+                    not args.no_block_attnres,
+                    not args.unbaked_id_emb,
+                    42,
+                )
+            ]
+        else:
+            cases = [
+                (False, False, True, 42),   # Locked production Arm B baked
+                (True, True, True, 43),     # Full Arm A baked
+                (False, False, False, 44),  # Unbaked Arm B (runtime radial soft-cap)
+            ]
+        for use_ir, use_ar, bake, seed in cases:
+            verify_one_v9(
+                args.retaim_ai,
+                variant=args.v9_variant,
+                use_relu_sq=True,
+                d_model=args.d_model,
+                n_heads=args.heads,
+                n_layers=eff_layers,
+                ffn_mult=2,
+                actor_h3_blocks=0,
+                critic_h3_blocks=1,
+                use_gts_ir_net=use_ir,
+                use_block_attnres=use_ar,
+                bake_serving=bake,
+                tol=args.tol,
+                seed=seed,
+                states=states_v9,
+            )
         return
 
+    v67_layers = args.layers if args.layers is not None else 6
     states = collect_diverse_states(8, num_synthetic=4)
     if args.arch == "v7":
         # 1. `blackwell-v7` locked default: ReLU², ffn_mult=2, actor_h3=0, critic_h3=1
@@ -830,7 +905,7 @@ def main() -> None:
             use_relu_sq=True,
             d_model=args.d_model,
             n_heads=args.heads,
-            n_layers=args.layers,
+            n_layers=v67_layers,
             ffn_mult=2,
             actor_h3_blocks=0,
             critic_h3_blocks=1,
@@ -844,7 +919,7 @@ def main() -> None:
             use_relu_sq=False,
             d_model=args.d_model,
             n_heads=args.heads,
-            n_layers=args.layers,
+            n_layers=v67_layers,
             ffn_mult=2,
             actor_h3_blocks=0,
             critic_h3_blocks=1,
@@ -860,7 +935,7 @@ def main() -> None:
         use_relu_sq=True,
         d_model=args.d_model,
         n_heads=args.heads,
-        n_layers=args.layers,
+        n_layers=v67_layers,
         ffn_mult=2,
         actor_h3_blocks=0,
         critic_h3_blocks=1,
@@ -874,7 +949,7 @@ def main() -> None:
         use_relu_sq=True,
         d_model=args.d_model,
         n_heads=args.heads,
-        n_layers=args.layers,
+        n_layers=v67_layers,
         ffn_mult=3,
         actor_h3_blocks=1,
         critic_h3_blocks=1,
@@ -888,7 +963,7 @@ def main() -> None:
         use_relu_sq=False,
         d_model=args.d_model,
         n_heads=args.heads,
-        n_layers=args.layers,
+        n_layers=v67_layers,
         ffn_mult=2,
         actor_h3_blocks=0,
         critic_h3_blocks=1,
