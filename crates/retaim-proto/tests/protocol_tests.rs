@@ -7061,6 +7061,169 @@ fn v6_final_regression_plunging_uninit_overflow_round_first_and_steal_swap() {
 }
 
 #[test]
+fn hidden_support_usage_is_per_instance_and_waits_for_play_resolution() {
+    use retaim_core::v2::generated::meta::VAR_USAGE;
+    use retaim_proto::pb::exposed_mutation::Mutation;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.player[0].support = [322005, 322005, 322016]
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition_id)| pb::EntityState {
+            id: 700 + i as i32,
+            definition_id,
+            has_usage_per_round: true,
+            ..Default::default()
+        })
+        .collect();
+    let mut session = ShadowSession::new(1, None);
+    let send = |session: &mut ShadowSession, events: Vec<Mutation>| {
+        session.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: events
+                    .into_iter()
+                    .map(|m| pb::ExposedMutation { mutation: Some(m) })
+                    .collect(),
+            },
+            1,
+        );
+    };
+    let event = |name: &str, is_close| {
+        Mutation::HandleEvent(pb::HandleEventEm {
+            event_name: name.into(),
+            is_close,
+        })
+    };
+    let skill = |id, definition, trigger: &str| {
+        Mutation::SkillUsed(pb::SkillUsedEm {
+            who: 0,
+            caller_id: id,
+            caller_definition_id: definition,
+            skill_definition_id: definition,
+            skill_type: pb::SkillType::Triggered as i32,
+            triggered_on: Some(trigger.into()),
+        })
+    };
+    let usage = |s: &ShadowSession, id| {
+        s.tracked_entity_vars(id)
+            .unwrap()
+            .iter()
+            .find(|(k, _)| *k == VAR_USAGE)
+            .map(|&(_, v)| v)
+    };
+    send(&mut session, vec![]);
+    send(
+        &mut session,
+        vec![
+            skill(702, 322016, "modifyAction2"),
+            event("onPlayCard", false),
+            skill(700, 322005, "onPlayCard"),
+            skill(700, 322005, "onPlayCard"),
+            event("onPlayCard", false),
+            skill(702, 322016, "onPlayCard"),
+            event("onPlayCard", true),
+        ],
+    );
+    assert_eq!(usage(&session, 700), None);
+    assert_eq!(usage(&session, 702), Some(0));
+    send(
+        &mut session,
+        vec![
+            event("onPlayCard", true),
+            event("onRoundEnd", false),
+            event("onRoundEnd", true),
+        ],
+    );
+    assert_eq!(usage(&session, 700), Some(0));
+    assert_eq!(usage(&session, 701), None);
+    assert_eq!(usage(&session, 702), Some(0));
+    send(
+        &mut session,
+        vec![
+            event("onPlayCard", false),
+            skill(701, 322005, "onPlayCard"),
+            Mutation::ModifyEntityVar(pb::ModifyEntityVarEm {
+                entity_id: 701,
+                entity_definition_id: 322005,
+                variable_name: "usage".into(),
+                variable_value: 1,
+                ..Default::default()
+            }),
+            event("onPlayCard", true),
+        ],
+    );
+    assert_eq!(usage(&session, 701), Some(1));
+    send(
+        &mut session,
+        vec![Mutation::MoveEntity(pb::MoveEntityEm {
+            entity: Some(st.player[0].support[0].clone()),
+            from_where: pb::EntityArea::Support as i32,
+            to_where: pb::EntityArea::Hand as i32,
+            reason: pb::MoveEntityReason::Unsupport as i32,
+            ..Default::default()
+        })],
+    );
+    assert_eq!(usage(&session, 700), None);
+}
+
+#[test]
+fn adventure_stages_are_derived_only_on_action_rpcs() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_proto::session::ShadowSession;
+    let session = ShadowSession::new(0, None);
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(Default::default())),
+    };
+    for (id, name, threshold) in [
+        (321032, "stage1", 2),
+        (321032, "stage2", 4),
+        (321032, "stage3", 8),
+        (321033, "stage5", 5),
+        (321033, "stage12", 12),
+        (321034, "stage1", 2),
+        (321034, "stage2", 4),
+        (321034, "stage3", 6),
+        (321040, "stage3", 10),
+    ] {
+        let def = &REGISTRY_V2.entities[REGISTRY_V2.find_entity(id).unwrap() as usize];
+        let slot = def
+            .var_configs
+            .iter()
+            .position(|vc| REGISTRY_V2.var_names[vc.var_id as usize] == name)
+            .unwrap();
+        for (exp, expected) in [(threshold - 1, 1), (threshold, 0)] {
+            st.player[1].support = vec![pb::EntityState {
+                id: -701,
+                definition_id: id as i32,
+                variable_name: Some("exp".into()),
+                variable_value: Some(exp),
+                ..Default::default()
+            }];
+            let project = |request| {
+                session
+                    .build_shadow_game(&st, 0, request, None, true)
+                    .unwrap()
+                    .state
+                    .players[1]
+                    .supports
+                    .as_slice()[0]
+                    .vars[slot]
+            };
+            assert_eq!(project(Some(&req)), expected, "{id}.{name} exp={exp}");
+            assert_eq!(
+                project(None),
+                1,
+                "snapshot alone is not a stable action boundary"
+            );
+        }
+    }
+}
+
+#[test]
 fn auto_dec_usage_per_round_tracks_hidden_var_dedups_and_resets() {
     use retaim_core::REGISTRY_V2;
     use retaim_core::v2::generated::meta::VAR_USAGEPERROUND;

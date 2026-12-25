@@ -7,12 +7,47 @@
 // 3) `has_usage_per_round == false` and `hint_icon` invariants, and
 // 4) `description_dictionary` reverse token extractors (`[GCG_TOKEN_*]`).
 
-use retaim_core::v2::defs::{CharDefV2, RegistryV2};
-use retaim_core::v2::generated::meta::{VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2};
+use retaim_core::v2::defs::{CharDefV2, EntityDefV2, RegistryV2};
+use retaim_core::v2::generated::meta::{
+    VAR_EXP, VAR_STAGE1, VAR_STAGE2, VAR_STAGE3, VAR_STAGE5, VAR_STAGE12, VAR_USAGEPERROUND,
+    VAR_USAGEPERROUND1, VAR_USAGEPERROUND2,
+};
 use retaim_core::v2::primitives::{compute_inserted_vars, is_core_char_var_id};
 use retaim_core::v2::types::DefIdx;
 
 use crate::pb;
+
+/// `cards/support/adventure.gts`: the wire exposes progress, not the one-shot
+/// stage counters. Only project these after the adventure chain has resolved.
+pub(crate) fn reconcile_adventure_stages(
+    def: &EntityDefV2,
+    support: &pb::EntityState,
+    tracked: &[(u8, i32)],
+    vars: &mut [i32; 4],
+) {
+    let thresholds: &[(u8, i32)] = match def.official_id {
+        321032 => &[(VAR_STAGE1, 2), (VAR_STAGE2, 4), (VAR_STAGE3, 8)],
+        321033 => &[(VAR_STAGE5, 5), (VAR_STAGE12, 12)],
+        321034 => &[(VAR_STAGE1, 2), (VAR_STAGE2, 4), (VAR_STAGE3, 6)],
+        321040 => &[(VAR_STAGE3, 10)],
+        _ => return,
+    };
+    let Some(exp) = support.variable_value else {
+        return;
+    };
+    if def.visible_var != VAR_EXP || support.variable_name.as_deref() != Some("exp") {
+        return;
+    }
+    for (vc, value) in def.var_configs.iter().zip(vars) {
+        if thresholds
+            .iter()
+            .any(|&(id, n)| vc.var_id == id && exp >= n)
+            && !tracked.iter().any(|&(id, _)| id == vc.var_id)
+        {
+            *value = 0;
+        }
+    }
+}
 
 /// Reconcile a character's non-core `CharInst::extra_vars` (up to 4 slots) from tracked
 /// `EntityLedger` mutations + authoritative `pb::CharacterState.special_energy_name`/`energy`.
