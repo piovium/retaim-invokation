@@ -500,6 +500,7 @@ class TrainConfig:
     rollout_steps: int = 64
     total_updates: int = 100
     minibatch_size: int = 16384
+    grad_accum: int = 1
     ppo_epochs: int = 2
     ppg_every: int = 0
     ppg_beta_kl: float = 1.0
@@ -663,6 +664,8 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
             f"num_envs ({cfg.num_envs}), rollout_steps ({cfg.rollout_steps}), and "
             f"minibatch_size ({cfg.minibatch_size}) must be positive"
         )
+    if cfg.grad_accum < 1:
+        raise ValueError(f"grad_accum must be >= 1, got {cfg.grad_accum}")
     if cfg.total_updates < 1:
         raise ValueError(f"total_updates must be >= 1, got {cfg.total_updates}")
     if cfg.target_updates is not None and cfg.target_updates < 1:
@@ -1021,7 +1024,8 @@ def preset_config(preset: str) -> TrainConfig:
             num_envs=2048,
             rollout_steps=128,
             total_updates=800 if is_fast else 7630,
-            minibatch_size=16384,
+            minibatch_size=8192 if is_deep else 16384,
+            grad_accum=2 if is_deep else 1,
             ppo_epochs=1,
             ppg_every=4,
             ppg_beta_kl=1.0,
@@ -3208,6 +3212,8 @@ def run_training(cfg: TrainConfig) -> None:
     in_mc_weight_t = torch.ones((), device=device, dtype=torch.float32)
     def_mc_weight_t = torch.zeros((), device=device, dtype=torch.float32)
     d_mb_static = max(1, cfg.minibatch_size // 4)
+    ga = max(1, int(cfg.grad_accum))
+    inv_ga = 1.0 / float(ga)
 
     # Compiled step closures
     def _rollout_infer_raw(obs_h, tok_h, eq_h, priv_h, msk_h, oh_h=None, md_h=None):
@@ -3467,7 +3473,7 @@ def run_training(cfg: TrainConfig) -> None:
         if d_iaac_l is not None:
             d_base = d_base + V9_IAAC_WIN_COEF * F.binary_cross_entropy_with_logits(d_iaac_l, d_z)
         d_loss = d_base * cfg.vf_coef * def_w
-        d_loss.backward()
+        (d_loss * inv_ga).backward()
         return d_loss.detach()
 
     def_val_bwd_step = (
@@ -3494,7 +3500,7 @@ def run_training(cfg: TrainConfig) -> None:
             in_mc_weight=in_mc_weight_t,
             my_deck=md_m,
         )
-        loss.backward()
+        (loss * inv_ga).backward()
         return metrics.clone()
 
     fwd_bwd_step = _maybe_compile(_fwd_bwd_raw, cfg.compile_mode, device)
@@ -3532,7 +3538,7 @@ def run_training(cfg: TrainConfig) -> None:
             nrs_aux_coef=cfg.nrs_aux_coef,
             gts_ir_aux_coef=cfg.gts_ir_aux_coef,
         )
-        aux_loss.backward()
+        (aux_loss * inv_ga).backward()
         return aux_loss.detach()
 
     raw_model = model._orig_mod if hasattr(model, "_orig_mod") else model
@@ -3622,7 +3628,7 @@ def run_training(cfg: TrainConfig) -> None:
         f"fp8={cfg.fp8} relu_sq={cfg.use_relu_sq} "
         f"ffn_mult={cfg.ffn_mult} a_h3={cfg.actor_h3_blocks} c_h3={cfg.critic_h3_blocks} id_drop={cfg.id_dropout} "
         f"pingpong={use_ping_pong} | "
-        f"envs={n} T={t_steps} mb={cfg.minibatch_size} d={cfg.d_model} h={cfg.n_heads} L={cfg.n_layers} | "
+        f"envs={n} T={t_steps} mb={cfg.minibatch_size}x{ga} d={cfg.d_model} h={cfg.n_heads} L={cfg.n_layers} | "
         f"decks={env.deck_source()} ({env.num_decks()}){blend_note}"
     )
 
@@ -4404,6 +4410,7 @@ def run_training(cfg: TrainConfig) -> None:
             metrics_acc = torch.zeros((14,), device=device, dtype=torch.float32)
             gnorm_acc = torch.zeros((), device=device, dtype=torch.float32)
             mb_count = 0
+            opt_step_count = 0
             upd_nan_skips = 0
             epochs_run = 0
             early_stopped = False
@@ -4430,7 +4437,8 @@ def run_training(cfg: TrainConfig) -> None:
             else:
                 all_base_lp = all_old_lp if cfg.imex_rnad else None
             mb = cfg.minibatch_size
-            compact_idx = compact_lm_indices(all_tgt[:, 5], mb) if pfsp_envs_total > 0 else None
+            eff_mb = mb * ga
+            compact_idx = compact_lm_indices(all_tgt[:, 5], eff_mb) if pfsp_envs_total > 0 else None
             train_n = int(compact_idx.numel()) if compact_idx is not None else batch_total
             # Pre-stage deferred exact-MC batch on GPU with 100% static minibatch shape `d_mb_static`
             # and fold its backward directly into each PPO step (convex gradient mix, zero extra
@@ -4457,7 +4465,7 @@ def run_training(cfg: TrainConfig) -> None:
                     d_md_g = def_ready_batch["my_deck"].to(device, non_blocking=use_cuda)
                 if "opp_hand" in def_ready_batch:
                     d_oh_g = def_ready_batch["opp_hand"].to(device, non_blocking=use_cuda)
-            zg_check_mb = 1 if (cfg.use_critic_opp_hand and (train_n // mb) >= 2) else 0
+            zg_check_step = 1 if (cfg.use_critic_opp_hand and (train_n // eff_mb) >= 2) else 0
             nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
             for epoch in range(cfg.ppo_epochs):
                 epochs_run = epoch + 1
@@ -4466,10 +4474,15 @@ def run_training(cfg: TrainConfig) -> None:
                     perm = compact_idx.index_select(0, perm)
                 ep_akl = torch.zeros((), device=device, dtype=torch.float32)
                 ep_mbs = 0
+                micro_idx = 0
+                ep_opt_steps = 0
                 for start in range(0, train_n, mb):
                     idx = perm[start : start + mb]
-                    for opt in optimizers:
-                        opt.zero_grad(set_to_none=True)
+                    is_first_micro = (micro_idx % ga) == 0
+                    is_last_micro = ((micro_idx + 1) % ga == 0) or (start + mb >= train_n)
+                    if is_first_micro:
+                        for opt in optimizers:
+                            opt.zero_grad(set_to_none=True)
                     mark_step()
                     reg_slice = gpu_reg_lp.index_select(0, idx) if gpu_reg_lp is not None else None
                     base_slice = all_base_lp.index_select(0, idx) if all_base_lp is not None else None
@@ -4519,14 +4532,6 @@ def run_training(cfg: TrainConfig) -> None:
                             d_md_g.index_select(0, d_idx) if d_md_g is not None else None,
                             d_oh_g.index_select(0, d_idx) if d_oh_g is not None else None,
                         )
-                    gn = _clip_grads_v9_or_default(model, raw_model, cfg)
-                    if not health_gate.zero_grad_checked and update == start_update + 1 and mb_count == zg_check_mb:
-                        dead_params = health_gate.check_zero_grad(model.named_parameters())
-                        if dead_params:
-                            print(
-                                f"[health_gate] WARN: {len(dead_params)} active parameter(s) have zero grad on upd={update}: "
-                                f"{dead_params[:8]}"
-                            )
                     if (
                         not health_gate.lp_consistency_checked
                         and update == start_update + 1
@@ -4575,44 +4580,54 @@ def run_training(cfg: TrainConfig) -> None:
                                     print(f"  [CKPT] Saved abort snapshot to {abort_stem}.*")
                                 raise RuntimeError(f"[health_gate] {_msg_p}")
                             print(f"[health_gate] WARN (id_dropout={cfg.id_dropout}): {_msg_p}")
-                    if zero_sync_scaler is not None:
-                        # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
-                        is_fin = torch.isfinite(gn)
-                        nan_count_gpu.add_((~is_fin).to(torch.int32))
-                        for opt in optimizers:
-                            zero_sync_scaler.step(opt)
-                        zero_sync_scaler.update()
-                        metrics_acc.add_(m_vec)
-                        gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
-                        ep_akl.add_(m_vec[7])
-                        mb_count += 1
-                        ep_mbs += 1
-                    else:
-                        if not bool(torch.isfinite(gn).item()):
-                            upd_nan_skips += 1
-                            for opt in optimizers:
-                                opt.zero_grad(set_to_none=True)
-                            print(
-                                f"[warn] upd={update} epoch={epochs_run} non-finite grad_norm={gn.item()} "
-                                f"(skip {upd_nan_skips}/5 in this update)"
-                            )
-                            if upd_nan_skips >= 5:
-                                raise RuntimeError(
-                                    f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                    metrics_acc.add_(m_vec)
+                    ep_akl.add_(m_vec[7])
+                    mb_count += 1
+                    ep_mbs += 1
+                    micro_idx += 1
+                    if is_last_micro:
+                        gn = _clip_grads_v9_or_default(model, raw_model, cfg)
+                        if not health_gate.zero_grad_checked and update == start_update + 1 and opt_step_count == zg_check_step:
+                            dead_params = health_gate.check_zero_grad(model.named_parameters())
+                            if dead_params:
+                                print(
+                                    f"[health_gate] WARN: {len(dead_params)} active parameter(s) have zero grad on upd={update}: "
+                                    f"{dead_params[:8]}"
                                 )
-                            continue
-                        for opt in optimizers:
-                            opt.step()
-                        metrics_acc.add_(m_vec)
-                        gnorm_acc.add_(gn.detach())
-                        ep_akl.add_(m_vec[7])
-                        mb_count += 1
-                        ep_mbs += 1
-                    # Enforce intra-epoch PPO_TARGET_KL guard every 4 minibatches across BOTH
-                    # `zero_sync_scaler` and standard paths (covers `ppo_epochs == 1` + `SlicedSOAP`).
-                    if (ep_mbs % 4 == 0) and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
-                        early_stopped = True
-                        break
+                        if zero_sync_scaler is not None:
+                            # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
+                            is_fin = torch.isfinite(gn)
+                            nan_count_gpu.add_((~is_fin).to(torch.int32))
+                            for opt in optimizers:
+                                zero_sync_scaler.step(opt)
+                            zero_sync_scaler.update()
+                            gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
+                            opt_step_count += 1
+                            ep_opt_steps += 1
+                        else:
+                            if not bool(torch.isfinite(gn).item()):
+                                upd_nan_skips += 1
+                                for opt in optimizers:
+                                    opt.zero_grad(set_to_none=True)
+                                print(
+                                    f"[warn] upd={update} epoch={epochs_run} non-finite grad_norm={gn.item()} "
+                                    f"(skip {upd_nan_skips}/5 in this update)"
+                                )
+                                if upd_nan_skips >= 5:
+                                    raise RuntimeError(
+                                        f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                                    )
+                                continue
+                            for opt in optimizers:
+                                opt.step()
+                            gnorm_acc.add_(gn.detach())
+                            opt_step_count += 1
+                            ep_opt_steps += 1
+                        # Enforce intra-epoch PPO_TARGET_KL guard every 4 optimizer steps across BOTH
+                        # `zero_sync_scaler` and standard paths (covers `ppo_epochs == 1` + `SlicedSOAP`).
+                        if (ep_opt_steps % 4 == 0) and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
+                            early_stopped = True
+                            break
                 if early_stopped:
                     break
                 if epoch + 1 < cfg.ppo_epochs and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
@@ -4704,10 +4719,14 @@ def run_training(cfg: TrainConfig) -> None:
                 finally:
                     raw_model.train(prev_training)
                 assert ppg_aux_step is not None
+                p_micro = 0
                 for p0 in range(0, train_n, mb):
                     p_idx = ppg_perm[p0 : p0 + mb]
-                    for opt in optimizers:
-                        opt.zero_grad(set_to_none=True)
+                    p_first = (p_micro % ga) == 0
+                    p_last = ((p_micro + 1) % ga == 0) or (p0 + mb >= train_n)
+                    if p_first:
+                        for opt in optimizers:
+                            opt.zero_grad(set_to_none=True)
                     mark_step()
                     ds_p = all_downside.index_select(0, p_idx) if all_downside is not None else None
                     oh_p = all_oh.index_select(0, p_idx) if all_oh is not None else None
@@ -4755,27 +4774,29 @@ def run_training(cfg: TrainConfig) -> None:
                             d_md_g.index_select(0, d_idx_p) if d_md_g is not None else None,
                             d_oh_g.index_select(0, d_idx_p) if d_oh_g is not None else None,
                         )
-                    gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
-                    if zero_sync_scaler is not None:
-                        for opt in optimizers:
-                            zero_sync_scaler.step(opt)
-                        zero_sync_scaler.update()
-                    elif bool(torch.isfinite(gn_p).item()):
-                        for opt in optimizers:
-                            opt.step()
-                    else:
-                        upd_nan_skips += 1
-                        for opt in optimizers:
-                            opt.zero_grad(set_to_none=True)
-                        print(
-                            f"[warn] upd={update} ppg non-finite grad_norm={gn_p.item()} "
-                            f"(skip {upd_nan_skips}/5 in this update)"
-                        )
-                        if upd_nan_skips >= 5:
-                            raise RuntimeError(
-                                f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                    p_micro += 1
+                    if p_last:
+                        gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
+                        if zero_sync_scaler is not None:
+                            for opt in optimizers:
+                                zero_sync_scaler.step(opt)
+                            zero_sync_scaler.update()
+                        elif bool(torch.isfinite(gn_p).item()):
+                            for opt in optimizers:
+                                opt.step()
+                        else:
+                            upd_nan_skips += 1
+                            for opt in optimizers:
+                                opt.zero_grad(set_to_none=True)
+                            print(
+                                f"[warn] upd={update} ppg non-finite grad_norm={gn_p.item()} "
+                                f"(skip {upd_nan_skips}/5 in this update)"
                             )
-                        continue
+                            if upd_nan_skips >= 5:
+                                raise RuntimeError(
+                                    f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
+                                )
+                            continue
                 # R0EpisodeBuffer Speed / First-KO / DuelOracle aux step (`0.10` coef)
                 if r0_buf is not None and len(r0_buf) > 0 and cfg.r0_aux_coef > 0.0:
                     r0_batch = r0_buf.sample_batch(256, device, py_rng)
@@ -4866,7 +4887,7 @@ def run_training(cfg: TrainConfig) -> None:
             should_log = (done_upd % max(1, cfg.log_every) == 0) or done_upd == start_update + 1 or done_upd == total_target_updates
             if should_log:
                 m = (metrics_acc / max(1, mb_count)).cpu().tolist()
-                gn_val = (gnorm_acc / max(1, mb_count)).item()
+                gn_val = (gnorm_acc / max(1, opt_step_count)).item()
                 avg_r = (ep_rounds_sum / ep_done_cnt) if ep_done_cnt > 0 else 0.0
                 focus_wr = (ep_focus_wins / ep_focus_cnt) if ep_focus_cnt > 0 else None
                 sp_s0_wr = (ep_sp_s0_wins / ep_sp_s0_done) if ep_sp_s0_done > 0 else None
@@ -5284,6 +5305,7 @@ def main() -> None:
     parser.add_argument("--champ-eval-every", type=int, help="Interval (updates) for inline --champ-ckpt cuda_arena")
     parser.add_argument("--champ-eval-games", type=int, help="Games per pool for inline --champ-ckpt cuda_arena (default 512)")
     parser.add_argument("--minibatch", type=int)
+    parser.add_argument("--grad-accum", type=int, help="Accumulate N microbatches per optimizer step (eff_mb = minibatch * grad_accum)")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--ppg-every", type=int)
     parser.add_argument("--ppg-beta-kl", type=float)
@@ -5400,6 +5422,7 @@ def main() -> None:
         ("champ_eval_every", "champ_eval_every"),
         ("champ_eval_games", "champ_eval_games"),
         ("minibatch_size", "minibatch"),
+        ("grad_accum", "grad_accum"),
         ("ppo_epochs", "epochs"),
         ("ppg_every", "ppg_every"),
         ("ppg_beta_kl", "ppg_beta_kl"),

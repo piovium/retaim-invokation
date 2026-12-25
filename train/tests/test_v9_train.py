@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import torch
@@ -20,6 +21,7 @@ from retaim_train.model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
     CHAR_EQUIP_SLOTS,
+    HL_NUM_BINS,
     NUM_ENTITY_TOKENS,
     PRIVILEGED_DIM,
 )
@@ -34,6 +36,7 @@ from retaim_train.sliced_muon import build_sliced_muon_param_groups
 from retaim_train.train import (
     TrainConfig,
     _compute_next_round_nrs_targets,
+    _compute_ppo_loss,
     alloc_step_host_buf,
     build_optimizers,
     preset_config,
@@ -59,6 +62,9 @@ class TestV9Train(unittest.TestCase):
         self.assertEqual((p_fast.arch, p_fast.d_model, p_fast.n_layers, p_fast.total_updates), ("v9", 256, 4, 800))
         self.assertEqual((p_base.arch, p_base.d_model, p_base.n_layers, p_base.use_block_attnres), ("v9", 384, 6, False))
         self.assertEqual((p_deep.arch, p_deep.d_model, p_deep.n_layers, p_deep.use_block_attnres), ("v9", 384, 8, True))
+        self.assertEqual((p_fast.minibatch_size, p_fast.grad_accum), (16384, 1))
+        self.assertEqual((p_base.minibatch_size, p_base.grad_accum), (16384, 1))
+        self.assertEqual((p_deep.minibatch_size, p_deep.grad_accum), (8192, 2))
         for p in (p_fast, p_base, p_deep):
             self.assertEqual(p.optimizer, "sliced-soap")
             self.assertEqual(p.soap_freq, 20)
@@ -569,6 +575,97 @@ class TestV9Train(unittest.TestCase):
         for idx in range(2 * k):
             if int(dones[idx].item()) == 0:
                 self.assertTrue(bool((c_buf["my_deck"][idx] >= 0).all()))
+
+    def test_v9_grad_accum_equivalence_and_cpu_smoke(self) -> None:
+        torch.manual_seed(123)
+        cfg_net = RetaimNetV9Config.v9_deep(d_model=64, n_heads=4, n_layers=2, attnres_groups=2)
+        net = RetaimNetV9(cfg_net).train()
+        bsz = 8
+        obs = torch.randn((bsz, ACTOR_OBS_DIM))
+        tok = torch.zeros((bsz, NUM_ENTITY_TOKENS), dtype=torch.int32)
+        eq = torch.zeros((bsz, CHAR_EQUIP_SLOTS), dtype=torch.int32)
+        priv = torch.randn((bsz, PRIVILEGED_DIM))
+        mask = torch.ones((bsz, ACTION_SPACE_SIZE))
+        act = torch.randint(0, ACTION_SPACE_SIZE, (bsz,), dtype=torch.int32)
+        tgt = torch.zeros((bsz, 9), dtype=torch.float32)
+        tgt[:, 0] = -4.0  # old_lp
+        tgt[:, 2] = torch.randn((bsz,))  # adv
+        tgt[:, 4] = torch.randint(0, 2, (bsz,)).float()  # z_t
+        tgt[:, 5] = 1.0  # lm
+        tgt[:, 6] = 1.0  # sp
+        tgt[:, 7] = 1.0  # aux_valid
+        tgt[:, 8] = torch.randn((bsz,))  # aux_hp
+        hl = torch.softmax(torch.randn((bsz, HL_NUM_BINS)), dim=-1)
+        ko = torch.randint(0, 2, (bsz, 2)).float()
+        surv = torch.randint(0, 2, (bsz, 6)).float()
+        md = torch.zeros((bsz, MY_DECK_SLOTS), dtype=torch.int32)
+        oh = torch.zeros((bsz, 10), dtype=torch.int32)
+        belief_col_w = torch.ones((32,), dtype=torch.float32)
+        hl_centers = torch.linspace(-1.0, 1.0, HL_NUM_BINS)
+
+        with unittest.mock.patch("retaim_train.train.V9_ADT_ENT_COEF", 0.0):
+            net.zero_grad(set_to_none=True)
+            loss_full, _ = _compute_ppo_loss(
+                net, obs, tok, eq, priv, mask, act, tgt, hl, ko, surv, None,
+                belief_col_w, hl_centers, 0.2, 0.18, 0.25, 0.015, 0.0, None,
+                sp_only_value_loss=True, opp_hand=oh, my_deck=md,
+            )
+            loss_full.backward()
+            full_grads = {n: p.grad.detach().clone() for n, p in net.named_parameters() if p.grad is not None}
+            self.assertGreater(len(full_grads), 0)
+
+            net.zero_grad(set_to_none=True)
+            for s0 in (0, 4):
+                sl = slice(s0, s0 + 4)
+                loss_m, _ = _compute_ppo_loss(
+                    net, obs[sl], tok[sl], eq[sl], priv[sl], mask[sl], act[sl], tgt[sl],
+                    hl[sl], ko[sl], surv[sl], None,
+                    belief_col_w, hl_centers, 0.2, 0.18, 0.25, 0.015, 0.0, None,
+                    sp_only_value_loss=True, opp_hand=oh[sl], my_deck=md[sl],
+                )
+                (loss_m * 0.5).backward()
+        for n, p in net.named_parameters():
+            if n in full_grads and p.grad is not None:
+                self.assertTrue(
+                    torch.allclose(p.grad, full_grads[n], rtol=1e-4, atol=1e-5),
+                    f"grad mismatch on {n}: max_abs={float((p.grad - full_grads[n]).abs().max().item())}",
+                )
+
+        with tempfile.TemporaryDirectory(prefix="retaim_v9_ga_") as td:
+            stem = str(Path(td) / "v9_ga")
+            tcfg = TrainConfig(
+                preset="cpu",
+                arch="v9",
+                num_envs=8,
+                rollout_steps=8,
+                total_updates=2,
+                minibatch_size=16,
+                grad_accum=2,
+                ppo_epochs=1,
+                ppg_every=1,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                use_block_attnres=True,
+                attnres_groups=2,
+                compile_mode="none",
+                precision="f32",
+                optimizer="sliced-soap",
+                soap_freq=20,
+                use_critic_opp_hand=True,
+                deferred_mc_value=True,
+                pfsp_pool_size=0,
+                eval_every=0,
+                save_every=2,
+                log_every=1,
+                save_path=stem,
+                decks_path=str(META_TOML),
+                seed=23,
+            )
+            run_training(tcfg)
+            self.assertTrue(Path(f"{stem}.safetensors").exists())
+            st = json.loads(Path(f"{stem}.state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["update"], 2)
 
 
 if __name__ == "__main__":
