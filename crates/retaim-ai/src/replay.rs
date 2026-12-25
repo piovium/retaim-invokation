@@ -35,7 +35,7 @@ use retaim_core::v2::types::{
     VarConfig, tag_bit,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
-use retaim_search::{SearchEvaluator, find_forced_lethal_line};
+use retaim_search::{SearchEvaluator, find_forced_lethal_line, find_forced_lethal_line_with_sub};
 use serde_json::{Value, json};
 
 use crate::Device;
@@ -1226,6 +1226,7 @@ pub fn infer_played_action(
         o_after.characters[1].aura as u8,
         o_after.characters[2].aura as u8,
     ];
+    let has_multi = before.has_multi_rl_target_action(reg, who as u8);
     let mut bits = before.legal_action_bits(reg);
     let mut matched: Option<usize> = None;
     let mut match_count = 0usize;
@@ -1235,48 +1236,63 @@ pub fn infer_played_action(
         let Some(act) = Action::from_index(idx, false) else {
             continue;
         };
-        let mut g = *before;
-        let _ = g.step_rl(reg, act);
-        let p = &g.state.players[who];
-        let o = &g.state.players[opp];
-        if p.declared_end != p_after.declared_end {
-            continue;
+        let mut subs = [0u8; 4];
+        let n_subs = if has_multi {
+            before.legal_sub_targets_for_rl_action(reg, who as u8, idx, &mut subs)
+        } else {
+            0
+        };
+        let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+        let mut idx_matched = false;
+        for &sub in sub_slice {
+            let mut g = *before;
+            let _ = g.step_rl_sub(reg, act, sub);
+            let p = &g.state.players[who];
+            let o = &g.state.players[opp];
+            if p.declared_end != p_after.declared_end {
+                continue;
+            }
+            if p.active_slot().map(|s| p.characters[s].def_idx) != target_active_def
+                || o.active_slot().map(|s| o.characters[s].def_idx) != target_opp_active_def
+            {
+                continue;
+            }
+            if p.dice != p_after.dice {
+                continue;
+            }
+            if [p.characters[0].hp, p.characters[1].hp, p.characters[2].hp] != target_my_hp
+                || [
+                    p.characters[0].energy,
+                    p.characters[1].energy,
+                    p.characters[2].energy,
+                ] != target_my_en
+                || [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] != target_opp_hp
+                || [
+                    o.characters[0].aura as u8,
+                    o.characters[1].aura as u8,
+                    o.characters[2].aura as u8,
+                ] != target_opp_aura
+            {
+                continue;
+            }
+            if p.summons.len() != p_after.summons.len()
+                || p.supports.len() != p_after.supports.len()
+                || p.combat_statuses.len() != p_after.combat_statuses.len()
+                || p.hands.len() != p_after.hands.len()
+                || p.removed_entities.len() != p_after.removed_entities.len()
+            {
+                continue;
+            }
+            let mut cand_hand_defs: Vec<DefIdx> =
+                p.hands.as_slice().iter().map(|c| c.def_idx).collect();
+            cand_hand_defs.sort_unstable();
+            if cand_hand_defs != target_hand_defs {
+                continue;
+            }
+            idx_matched = true;
+            break;
         }
-        if p.active_slot().map(|s| p.characters[s].def_idx) != target_active_def
-            || o.active_slot().map(|s| o.characters[s].def_idx) != target_opp_active_def
-        {
-            continue;
-        }
-        if p.dice != p_after.dice {
-            continue;
-        }
-        if [p.characters[0].hp, p.characters[1].hp, p.characters[2].hp] != target_my_hp
-            || [
-                p.characters[0].energy,
-                p.characters[1].energy,
-                p.characters[2].energy,
-            ] != target_my_en
-            || [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] != target_opp_hp
-            || [
-                o.characters[0].aura as u8,
-                o.characters[1].aura as u8,
-                o.characters[2].aura as u8,
-            ] != target_opp_aura
-        {
-            continue;
-        }
-        if p.summons.len() != p_after.summons.len()
-            || p.supports.len() != p_after.supports.len()
-            || p.combat_statuses.len() != p_after.combat_statuses.len()
-            || p.hands.len() != p_after.hands.len()
-            || p.removed_entities.len() != p_after.removed_entities.len()
-        {
-            continue;
-        }
-        let mut cand_hand_defs: Vec<DefIdx> =
-            p.hands.as_slice().iter().map(|c| c.def_idx).collect();
-        cand_hand_defs.sort_unstable();
-        if cand_hand_defs != target_hand_defs {
+        if !idx_matched {
             continue;
         }
         match_count += 1;
@@ -1894,12 +1910,12 @@ fn replay_pv_steps_chs(
     reg: &RegistryV2,
     game: &GameV2,
     actor: u8,
-    pv: &[usize],
+    pv: &[(usize, u8)],
     names: &HashMap<u32, String>,
 ) -> Vec<String> {
     let mut sim = *game;
     let mut steps = Vec::with_capacity(pv.len());
-    for &act_idx in pv {
+    for &(act_idx, sub_target) in pv {
         let is_choose = matches!(sim.state.waiting, WaitingV2::ChooseActive { .. });
         let cur_who = match sim.state.waiting {
             WaitingV2::Action { who }
@@ -1919,7 +1935,7 @@ fn replay_pv_steps_chs(
         if matches!(sim.state.waiting, WaitingV2::GameOver) {
             break;
         }
-        let outcome = sim.step_rl(reg, act);
+        let outcome = sim.step_rl_sub(reg, act, sub_target);
         if outcome.terminal {
             break;
         }
@@ -2320,9 +2336,14 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
         scanned_files += 1;
         hydrated_turns += replay.turns.len();
         for turn in &replay.turns {
-            let Some((plies, pv)) =
-                find_forced_lethal_line(&REGISTRY_V2, &turn.game, turn.actor, max_plies, 1024, 15)
-            else {
+            let Some((plies, pv)) = find_forced_lethal_line_with_sub(
+                &REGISTRY_V2,
+                &turn.game,
+                turn.actor,
+                max_plies,
+                1024,
+                15,
+            ) else {
                 continue;
             };
             if plies < min_plies {
@@ -2359,10 +2380,10 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
                 round: turn.round,
                 actor: turn.actor,
                 plies,
-                solution_names: pv.iter().map(|&a| action_label(a)).collect(),
+                solution_names: pv.iter().map(|&(a, _)| action_label(a)).collect(),
                 solution_steps_chs,
                 opp_declared_end: p_opp.declared_end,
-                solution_actions: pv,
+                solution_actions: pv.iter().map(|&(a, _)| a).collect(),
                 missed_in_game,
                 chars_me,
                 chars_opp,
@@ -3032,7 +3053,8 @@ mod tests {
         });
 
         let pv = vec![Action::UseSkill(1).to_index().unwrap(), IDX_DECLARE_END];
-        let steps = replay_pv_steps_chs(&REGISTRY_V2, &game, 0, &pv, &names);
+        let pv_sub: Vec<(usize, u8)> = pv.iter().map(|&a| (a, 0)).collect();
+        let steps = replay_pv_steps_chs(&REGISTRY_V2, &game, 0, &pv_sub, &names);
         assert_eq!(steps.len(), 2);
         let row = PuzzleRow {
             puzzle_id: "0123456789abcdef".to_string(),

@@ -385,6 +385,7 @@ const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 12;
 const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
 pub const MAX_PARTICLES: usize = 32;
+const MAX_SEMANTIC_EDGES: usize = 160;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
 
 // Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
@@ -587,6 +588,13 @@ impl SemanticMoveKey {
         self.0 & !((0xFu64 << 32) | (0xFu64 << 36))
     }
 
+    /// Mask off ONLY `run_occ` (bits 36..40), preserving `sub_target` (bits 32..36).
+    /// Used by `sibling_tie_early_stop` so distinct `sub_target`s are never treated as ties.
+    #[inline]
+    const fn run_occ_group_key(self) -> u64 {
+        self.0 & !(0xFu64 << 36)
+    }
+
     #[inline]
     fn hand_card_vars_sig(vars: &[i32; 4]) -> u16 {
         if vars[0] == 0 && vars[1] == 0 && vars[2] == 0 && vars[3] == 0 {
@@ -690,12 +698,24 @@ impl SemanticMoveKey {
         Self::from_state_action_with_order(reg, state, action_idx, false)
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_state_action_with_order(
         reg: &RegistryV2,
         state: &GameStateV2,
         action_idx: usize,
         include_run_occ: bool,
+    ) -> Self {
+        Self::from_state_action_with_order_and_sub(reg, state, action_idx, include_run_occ, 0)
+    }
+
+    #[inline]
+    fn from_state_action_with_order_and_sub(
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        action_idx: usize,
+        include_run_occ: bool,
+        sub_target: u8,
     ) -> Self {
         let actor = state.current_actor().unwrap_or(0) as usize & 1;
         let p = &state.players[actor];
@@ -708,7 +728,7 @@ impl SemanticMoveKey {
             IDX_SKILL_BASE..IDX_PLAY_BASE => {
                 let slot = action_idx - IDX_SKILL_BASE;
                 let sidx = Self::visible_skill_idx(reg, p, slot);
-                Self::pack(1, sidx, slot as u8, 0)
+                Self::pack_full(1, sidx, slot as u8, 0, sub_target, 0, false, false, 0)
             }
             IDX_TECHNIQUE => {
                 let mut tech_sidx = INVALID_SKILL;
@@ -723,7 +743,7 @@ impl SemanticMoveKey {
                         }
                     }
                 }
-                Self::pack(2, tech_sidx, 0, 0)
+                Self::pack_full(2, tech_sidx, 0, 0, sub_target, 0, false, false, 0)
             }
             IDX_PLAY_BASE..IDX_TUNE_BASE => {
                 let rel = action_idx - IDX_PLAY_BASE;
@@ -742,7 +762,7 @@ impl SemanticMoveKey {
                         hc.def_idx,
                         target_slot,
                         att_sig,
-                        0,
+                        sub_target,
                         run_occ,
                         hc.not_initial,
                         hc.is_revealed,
@@ -891,6 +911,7 @@ fn has_visible_hand_order_effect(
     false
 }
 
+#[cfg(test)]
 #[inline]
 fn semantic_move_key_for_node(
     reg: &RegistryV2,
@@ -899,14 +920,27 @@ fn semantic_move_key_for_node(
     is_opp_node: bool,
     hand_order_live: bool,
 ) -> SemanticMoveKey {
+    semantic_move_key_for_node_sub(reg, state, action_idx, is_opp_node, hand_order_live, 0)
+}
+
+#[inline]
+fn semantic_move_key_for_node_sub(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    action_idx: usize,
+    is_opp_node: bool,
+    hand_order_live: bool,
+    sub_target: u8,
+) -> SemanticMoveKey {
     if is_opp_node && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&action_idx) {
         OPP_TUNE_COLLAPSED_KEY
     } else {
-        SemanticMoveKey::from_state_action_with_order(
+        SemanticMoveKey::from_state_action_with_order_and_sub(
             reg,
             state,
             action_idx,
             !is_opp_node && hand_order_live,
+            sub_target,
         )
     }
 }
@@ -961,6 +995,7 @@ struct SoChild {
 struct SoEdge {
     key: SemanticMoveKey,
     action_idx: u8, // Representative legal action index (highest-prior for collapsed opp tuning, else lowest)
+    sub_target: u8, // `1..=4` for `MULTI_RL_TARGET` actions; `0` otherwise
     prior: f32,
     prior_count: u16,
     visits: u32,
@@ -1015,13 +1050,15 @@ struct SoTree {
 /// all `ElementalTuning` bits (`57..67`) into a single `OPP_TUNE_COLLAPSED_KEY` edge keeping
 /// the highest-prior legal tuning action index; elsewhere keeps the lowest legal `action_idx`.
 #[inline]
-fn build_semantic_groups(
+#[allow(clippy::too_many_arguments)]
+fn build_semantic_groups_game(
     reg: &RegistryV2,
+    game: Option<&GameV2>,
     state: &GameStateV2,
     bits: u128,
     log_probs_row: &[f32],
     is_opp_node: bool,
-    out: &mut [(SemanticMoveKey, u8, f32); ACTION_SPACE_SIZE],
+    out: &mut [(SemanticMoveKey, u8, u8, f32); MAX_SEMANTIC_EDGES],
 ) -> usize {
     let mut max_lp = f32::NEG_INFINITY;
     let mut scan = bits;
@@ -1044,15 +1081,15 @@ fn build_semantic_groups(
         }
     }
     let total_bits = bits.count_ones() as usize;
-    let hand_order_live = !is_opp_node
-        && has_visible_hand_order_effect(reg, state, state.current_actor().unwrap_or(0), true);
+    let actor = state.current_actor().unwrap_or(0);
+    let hand_order_live = !is_opp_node && has_visible_hand_order_effect(reg, state, actor, true);
+    let has_multi = game.is_some_and(|g| g.has_multi_rl_target_action(reg, actor));
     let mut n_groups = 0usize;
     let mut best_tune_p = f32::NEG_INFINITY;
     let mut scan = bits;
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = semantic_move_key_for_node(reg, state, a, is_opp_node, hand_order_live);
         let lp = log_probs_row[a];
         let p = if sum.is_finite() && sum > 0.0 && lp.is_finite() && max_lp.is_finite() {
             (lp - max_lp).exp() / sum
@@ -1061,24 +1098,103 @@ fn build_semantic_groups(
         } else {
             0.0
         };
+        let mut subs = [0u8; 4];
+        let n_subs = if has_multi {
+            game.map_or(0, |g| {
+                g.legal_sub_targets_for_rl_action(reg, actor, a, &mut subs)
+            })
+        } else {
+            0
+        };
+        if n_subs >= 1 {
+            let p_split = p / (n_subs as f32);
+            for &sub in &subs[..n_subs] {
+                let key = semantic_move_key_for_node_sub(
+                    reg,
+                    state,
+                    a,
+                    is_opp_node,
+                    hand_order_live,
+                    sub,
+                );
+                if let Some(existing) = out[..n_groups].iter_mut().find(|g| g.0 == key) {
+                    existing.3 += p_split;
+                } else if n_groups < MAX_SEMANTIC_EDGES {
+                    out[n_groups] = (key, a as u8, sub, p_split);
+                    n_groups += 1;
+                }
+            }
+            continue;
+        }
+        let key = semantic_move_key_for_node_sub(reg, state, a, is_opp_node, hand_order_live, 0);
         if let Some(existing) = out[..n_groups].iter_mut().find(|g| g.0 == key) {
-            existing.2 += p;
+            existing.3 += p;
             if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY && p > best_tune_p {
                 best_tune_p = p;
                 existing.1 = a as u8;
             }
-        } else if n_groups < ACTION_SPACE_SIZE {
+        } else if n_groups < MAX_SEMANTIC_EDGES {
             if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY {
                 best_tune_p = p;
             }
-            out[n_groups] = (key, a as u8, p);
+            out[n_groups] = (key, a as u8, 0, p);
             n_groups += 1;
         }
     }
     n_groups
 }
 
-/// Zero-alloc lookup table mapping each legal semantic key in `state` to its lowest legal `action_idx`.
+/// Zero-alloc lookup table mapping each legal semantic key in `game` to `(action_idx, sub_target)`.
+#[inline]
+fn build_legal_semantic_reps_game(
+    reg: &RegistryV2,
+    game: &GameV2,
+    bits: u128,
+    is_opp_node: bool,
+    out: &mut [(SemanticMoveKey, u8, u8); MAX_SEMANTIC_EDGES],
+) -> usize {
+    let state = &game.state;
+    let actor = state.current_actor().unwrap_or(0);
+    let hand_order_live = !is_opp_node && has_visible_hand_order_effect(reg, state, actor, true);
+    let has_multi = game.has_multi_rl_target_action(reg, actor);
+    let mut n = 0usize;
+    let mut scan = bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        let mut subs = [0u8; 4];
+        let n_subs = if has_multi {
+            game.legal_sub_targets_for_rl_action(reg, actor, a, &mut subs)
+        } else {
+            0
+        };
+        if n_subs >= 1 {
+            for &sub in &subs[..n_subs] {
+                let key = semantic_move_key_for_node_sub(
+                    reg,
+                    state,
+                    a,
+                    is_opp_node,
+                    hand_order_live,
+                    sub,
+                );
+                if !out[..n].iter().any(|&(k, _, _)| k == key) && n < MAX_SEMANTIC_EDGES {
+                    out[n] = (key, a as u8, sub);
+                    n += 1;
+                }
+            }
+            continue;
+        }
+        let key = semantic_move_key_for_node_sub(reg, state, a, is_opp_node, hand_order_live, 0);
+        if !out[..n].iter().any(|&(k, _, _)| k == key) && n < MAX_SEMANTIC_EDGES {
+            out[n] = (key, a as u8, 0);
+            n += 1;
+        }
+    }
+    n
+}
+
+#[cfg(test)]
 #[inline]
 fn build_legal_semantic_reps(
     reg: &RegistryV2,
@@ -1094,7 +1210,7 @@ fn build_legal_semantic_reps(
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = semantic_move_key_for_node(reg, state, a, is_opp_node, hand_order_live);
+        let key = semantic_move_key_for_node_sub(reg, state, a, is_opp_node, hand_order_live, 0);
         if !out[..n].iter().any(|&(k, _)| k == key) && n < ACTION_SPACE_SIZE {
             out[n] = (key, a as u8);
             n += 1;
@@ -1131,9 +1247,9 @@ impl SoTree {
     fn compute_na_st_mpc_deltas(
         &self,
         node_idx: usize,
-        legal_reps: &[(SemanticMoveKey, u8)],
+        legal_reps: &[(SemanticMoveKey, u8, u8)],
         rho: f32,
-        out_deltas: &mut [f32; ACTION_SPACE_SIZE],
+        out_deltas: &mut [f32; MAX_SEMANTIC_EDGES],
     ) -> bool {
         let n_reps = legal_reps.len();
         if !rho.is_finite() || rho <= 0.0 || n_reps < 2 {
@@ -1172,15 +1288,15 @@ impl SoTree {
             return false;
         }
 
-        let mut pi_bar = [0.0f32; ACTION_SPACE_SIZE];
-        let mut pi_cur = [0.0f32; ACTION_SPACE_SIZE];
+        let mut pi_bar = [0.0f32; MAX_SEMANTIC_EDGES];
+        let mut pi_cur = [0.0f32; MAX_SEMANTIC_EDGES];
         let inv_n_reps = 1.0 / (n_reps as f32);
         for (pid, &tot_v) in pid_visits.iter().enumerate() {
             if tot_v < 3 && pid != cur_pid {
                 continue;
             }
-            let mut n_a = [0u32; ACTION_SPACE_SIZE];
-            let mut p_a = [0.0f32; ACTION_SPACE_SIZE];
+            let mut n_a = [0u32; MAX_SEMANTIC_EDGES];
+            let mut p_a = [0.0f32; MAX_SEMANTIC_EDGES];
             let mut n_tot = 0u32;
             let mut p_tot = 0.0f32;
             for &ni in group {
@@ -1191,7 +1307,7 @@ impl SoTree {
                 let mut ei = nd.first_edge;
                 while ei >= 0 {
                     let e = &self.edges[ei as usize];
-                    if let Some(r) = legal_reps.iter().position(|&(k, _)| k == e.key) {
+                    if let Some(r) = legal_reps.iter().position(|&(k, _, _)| k == e.key) {
                         n_a[r] = n_a[r].saturating_add(e.visits);
                         n_tot = n_tot.saturating_add(e.visits);
                         if e.prior.is_finite() && e.prior > 0.0 {
@@ -1296,12 +1412,60 @@ impl SoTree {
         false
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn expand_node(
         &mut self,
         node_idx: usize,
         actor: u8,
         reg: &RegistryV2,
+        state: &GameStateV2,
+        log_probs_row: &[f32],
+        bits: u128,
+        eval_value: f32,
+    ) {
+        self.expand_node_inner(
+            node_idx,
+            actor,
+            reg,
+            None,
+            state,
+            log_probs_row,
+            bits,
+            eval_value,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_node_game(
+        &mut self,
+        node_idx: usize,
+        actor: u8,
+        reg: &RegistryV2,
+        game: &GameV2,
+        log_probs_row: &[f32],
+        bits: u128,
+        eval_value: f32,
+    ) {
+        self.expand_node_inner(
+            node_idx,
+            actor,
+            reg,
+            Some(game),
+            &game.state,
+            log_probs_row,
+            bits,
+            eval_value,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_node_inner(
+        &mut self,
+        node_idx: usize,
+        actor: u8,
+        reg: &RegistryV2,
+        game: Option<&GameV2>,
         state: &GameStateV2,
         log_probs_row: &[f32],
         bits: u128,
@@ -1314,12 +1478,19 @@ impl SoTree {
             self.nodes[node_idx].in_flight_expand = false;
             return;
         }
-        let mut groups = [(SemanticMoveKey(0), 0u8, 0.0f32); ACTION_SPACE_SIZE];
-        let n_groups =
-            build_semantic_groups(reg, state, bits, log_probs_row, is_opp_node, &mut groups);
+        let mut groups = [(SemanticMoveKey(0), 0u8, 0u8, 0.0f32); MAX_SEMANTIC_EDGES];
+        let n_groups = build_semantic_groups_game(
+            reg,
+            game,
+            state,
+            bits,
+            log_probs_row,
+            is_opp_node,
+            &mut groups,
+        );
         let mut head = self.nodes[node_idx].first_edge;
         let mut added = false;
-        for &(key, rep_a, prior_sum) in &groups[..n_groups] {
+        for &(key, rep_a, sub_target, prior_sum) in &groups[..n_groups] {
             if was_expanded && self.has_edge_key(node_idx, key) {
                 continue;
             }
@@ -1327,6 +1498,7 @@ impl SoTree {
             self.edges.push(SoEdge {
                 key,
                 action_idx: rep_a,
+                sub_target,
                 prior: prior_sum,
                 prior_count: 1,
                 visits: 0,
@@ -1437,6 +1609,7 @@ impl SoTree {
         path.clear();
         let root_actor = self.nodes[0].actor;
         let root_act_idx = self.edges[root_edge_idx].action_idx as usize;
+        let root_sub_target = self.edges[root_edge_idx].sub_target;
         self.edges[root_edge_idx].avail_count += 1;
         path.push((0, root_edge_idx));
 
@@ -1449,7 +1622,7 @@ impl SoTree {
         if let Some(act) =
             Action::from_index(root_act_idx, det_game.state.waiting.is_choose_active())
         {
-            det_game.step_rl(reg, act);
+            det_game.step_rl_sub(reg, act, root_sub_target);
         }
         let mut cur_bits = advance_interior_forced_and_reroll(reg, det_game);
         let root_step_stoch = det_game.state.rng != pre_rng
@@ -1489,8 +1662,8 @@ impl SoTree {
         }
 
         let na_active = na_st_mpc_rho.is_finite() && na_st_mpc_rho > 0.0;
-        let mut na_deltas = [0.0f32; ACTION_SPACE_SIZE];
-        let mut legal_reps = [(SemanticMoveKey(0), 0u8); ACTION_SPACE_SIZE];
+        let mut na_deltas = [0.0f32; MAX_SEMANTIC_EDGES];
+        let mut legal_reps = [(SemanticMoveKey(0), 0u8, 0u8); MAX_SEMANTIC_EDGES];
         // Depth >= 1: SO-ISMCTS availability-weighted PUCT over semantic edges legal in THIS world
         for _ in 0..48 {
             let cur_actor = det_game.state.current_actor().unwrap_or(0);
@@ -1517,16 +1690,16 @@ impl SoTree {
                 return Some((None, cur_actor, Some(0.0), 0));
             }
             let is_opp_node = cur_actor != root_actor;
-            let n_reps = build_legal_semantic_reps(
+            let n_reps = build_legal_semantic_reps_game(
                 reg,
-                &det_game.state,
+                det_game,
                 cur_bits,
                 is_opp_node,
                 &mut legal_reps,
             );
             // Single-pass edge walk to match legal semantic moves, bump `avail_count`, and
             // lazily append any unseen keys (should stay 0 on deterministic coherent particles).
-            let mut matched = [-1i32; ACTION_SPACE_SIZE];
+            let mut matched = [-1i32; MAX_SEMANTIC_EDGES];
             let mut legal_avail_total = 0u32;
             let mut existing_legal_prior_sum = 0.0f32;
             let mut n_existing_legal = 0u32;
@@ -1536,7 +1709,7 @@ impl SoTree {
                 let edge = &mut self.edges[ei];
                 if let Some(r) = legal_reps[..n_reps]
                     .iter()
-                    .position(|&(k, _)| k == edge.key)
+                    .position(|&(k, _, _)| k == edge.key)
                 {
                     matched[r] = ei as i32;
                     edge.avail_count += 1;
@@ -1576,7 +1749,7 @@ impl SoTree {
             let mut legal_prior_sum = existing_legal_prior_sum;
             let mut head = self.nodes[cur].first_edge;
             let mut appended = false;
-            for (r, &(key, rep_a)) in legal_reps[..n_reps].iter().enumerate() {
+            for (r, &(key, rep_a, rep_sub)) in legal_reps[..n_reps].iter().enumerate() {
                 if matched[r] < 0 {
                     let edge_unseen_prior = if is_opp_node {
                         if key == OPP_TUNE_COLLAPSED_KEY
@@ -1593,6 +1766,7 @@ impl SoTree {
                     self.edges.push(SoEdge {
                         key,
                         action_idx: rep_a,
+                        sub_target: rep_sub,
                         prior: edge_unseen_prior,
                         prior_count: 0,
                         visits: 0,
@@ -1631,15 +1805,15 @@ impl SoTree {
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
             let sqrt_n = ((legal_avail_total + 1) as f32).sqrt();
 
-            let mut best_edge: Option<(usize, usize)> = None; // (edge_idx, representative legal action_idx)
+            let mut best_edge: Option<(usize, usize, u8)> = None; // (edge_idx, action_idx, sub_target)
             let mut best_score = f32::NEG_INFINITY;
             let mut rpo_used = false;
             if rpo_mcts && n_reps >= 2 {
-                let mut q_arr = [0.0f32; ACTION_SPACE_SIZE];
-                let mut p_arr = [0.0f32; ACTION_SPACE_SIZE];
-                let mut pi_star = [0.0f32; ACTION_SPACE_SIZE];
-                let mut eff_arr = [0u32; ACTION_SPACE_SIZE];
-                let mut avail_arr = [1.0f32; ACTION_SPACE_SIZE];
+                let mut q_arr = [0.0f32; MAX_SEMANTIC_EDGES];
+                let mut p_arr = [0.0f32; MAX_SEMANTIC_EDGES];
+                let mut pi_star = [0.0f32; MAX_SEMANTIC_EDGES];
+                let mut eff_arr = [0u32; MAX_SEMANTIC_EDGES];
+                let mut avail_arr = [1.0f32; MAX_SEMANTIC_EDGES];
                 let mut total_eff: u32 = 0;
                 for r in 0..n_reps {
                     let edge = &self.edges[matched[r] as usize];
@@ -1675,7 +1849,7 @@ impl SoTree {
                 ) {
                     rpo_used = true;
                     let denom = 1.0 + total_eff as f32;
-                    for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
+                    for (r, &(_, rep_act, rep_sub)) in legal_reps[..n_reps].iter().enumerate() {
                         let ei = matched[r] as usize;
                         let edge = &self.edges[ei];
                         let score = pi_star[r] * avail_arr[r] - (eff_arr[r] as f32) / denom;
@@ -1691,13 +1865,13 @@ impl SoTree {
                             } else {
                                 rep_act as usize
                             };
-                            best_edge = Some((ei, chosen_act));
+                            best_edge = Some((ei, chosen_act, rep_sub));
                         }
                     }
                 }
             }
             if !rpo_used {
-                for (r, &(_, rep_act)) in legal_reps[..n_reps].iter().enumerate() {
+                for (r, &(_, rep_act, rep_sub)) in legal_reps[..n_reps].iter().enumerate() {
                     let ei = matched[r] as usize;
                     let edge = &self.edges[ei];
                     let eff_visits = edge.visits + u32::from(edge.in_flight);
@@ -1733,12 +1907,12 @@ impl SoTree {
                         } else {
                             rep_act as usize
                         };
-                        best_edge = Some((ei, chosen_act));
+                        best_edge = Some((ei, chosen_act, rep_sub));
                     }
                 }
             }
 
-            let Some((chosen_edge, act_idx)) = best_edge else {
+            let Some((chosen_edge, act_idx, chosen_sub)) = best_edge else {
                 return Some((None, cur_actor, None, cur_bits));
             };
 
@@ -1748,7 +1922,7 @@ impl SoTree {
             if let Some(act) =
                 Action::from_index(act_idx, det_game.state.waiting.is_choose_active())
             {
-                det_game.step_rl(reg, act);
+                det_game.step_rl_sub(reg, act, chosen_sub);
             }
             cur_bits = advance_interior_forced_and_reroll(reg, det_game);
             let inner_step_stoch = det_game.state.rng != inner_pre_rng
@@ -3023,9 +3197,30 @@ fn action_root_nucleus_keep(
 /// Sibling-aware Action-root nucleus pruning: sums softmax probabilities across split
 /// `base_group_key()` siblings before evaluating the `0.005` floor so splitting a card
 /// by `run_occ` or `sub_target` never drops it below the pruning threshold.
+#[cfg(test)]
 fn action_root_nucleus_keep_grouped(
     candidates: &mut Vec<(usize, usize)>,
     root_lp: &[f32; ACTION_SPACE_SIZE],
+    tree: &SoTree,
+    max_considered_actions: usize,
+    root_min_keep: usize,
+) {
+    let mut edge_lp = vec![f32::NEG_INFINITY; tree.edges.len()];
+    for &(a, ei) in candidates.iter() {
+        edge_lp[ei] = root_lp[a];
+    }
+    action_root_nucleus_keep_grouped_edge(
+        candidates,
+        &edge_lp,
+        tree,
+        max_considered_actions,
+        root_min_keep,
+    );
+}
+
+fn action_root_nucleus_keep_grouped_edge(
+    candidates: &mut Vec<(usize, usize)>,
+    edge_root_lp: &[f32],
     tree: &SoTree,
     max_considered_actions: usize,
     root_min_keep: usize,
@@ -3035,20 +3230,23 @@ fn action_root_nucleus_keep_grouped(
     let min_keep = root_min_keep.max(2).min(max_m);
     let max_lp = candidates
         .iter()
-        .map(|&(a, _)| root_lp[a])
+        .map(|&(_, ei)| edge_root_lp[ei])
         .filter(|v| v.is_finite())
         .fold(f32::NEG_INFINITY, f32::max);
     let sum_exp: f32 = candidates
         .iter()
-        .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
-        .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+        .filter(|&&(_, ei)| edge_root_lp[ei].is_finite() && max_lp.is_finite())
+        .map(|&(_, ei)| (edge_root_lp[ei] - max_lp).exp())
         .sum();
     let probs: Vec<f32> = candidates
         .iter()
-        .map(|&(a, _)| {
-            if sum_exp.is_finite() && sum_exp > 0.0 && root_lp[a].is_finite() && max_lp.is_finite()
+        .map(|&(_, ei)| {
+            if sum_exp.is_finite()
+                && sum_exp > 0.0
+                && edge_root_lp[ei].is_finite()
+                && max_lp.is_finite()
             {
-                (root_lp[a] - max_lp).exp() / sum_exp
+                (edge_root_lp[ei] - max_lp).exp() / sum_exp
             } else {
                 0.0
             }
@@ -3078,7 +3276,7 @@ fn action_root_nucleus_keep_grouped(
     *candidates = kept;
 }
 
-/// Allow early stop when top-2 share the same `base_group_key()` with nearly identical Q
+/// Allow early stop when top-2 share the same `run_occ_group_key()` with nearly identical Q
 /// (`|q0 - q1| < 0.01`), neither is `def_penalized`, all non-siblings lag by `> req_gap`
 /// with `>= req_visits` (128 / 0.25 if `top_prior_action` is in group, else 256 / 0.40),
 /// and paired-CRN variance against the best non-sibling is not high under `adaptive_budget`.
@@ -3105,8 +3303,8 @@ fn sibling_tie_early_stop(
     {
         return false;
     }
-    let gk = tree.edges[best_ei].key.base_group_key();
-    if gk != tree.edges[second_ei].key.base_group_key() || (best_q - second_q).abs() >= 0.01 {
+    let gk = tree.edges[best_ei].key.run_occ_group_key();
+    if gk != tree.edges[second_ei].key.run_occ_group_key() || (best_q - second_q).abs() >= 0.01 {
         return false;
     }
     if adaptive_budget && non_sib_paired_q_std.is_some_and(|s| s > 0.28) {
@@ -3114,7 +3312,7 @@ fn sibling_tie_early_stop(
     }
     let top_prior_in_group = candidates
         .iter()
-        .any(|&(a, ei)| a == top_prior_action && tree.edges[ei].key.base_group_key() == gk);
+        .any(|&(a, ei)| a == top_prior_action && tree.edges[ei].key.run_occ_group_key() == gk);
     let (req_visits, req_gap) = if top_prior_in_group {
         (128u32, 0.25f32)
     } else {
@@ -3124,7 +3322,7 @@ fn sibling_tie_early_stop(
         return false;
     }
     for &(_, ei) in candidates {
-        if tree.edges[ei].key.base_group_key() == gk {
+        if tree.edges[ei].key.run_occ_group_key() == gk {
             continue;
         }
         let e = &tree.edges[ei];
@@ -3150,10 +3348,10 @@ pub(crate) fn solve_chi2_rpo_policy(q: &[f32], p: &[f32], lambda: f32, out: &mut
     if n == 0 || p.len() != n || out.len() != n || !lambda.is_finite() || lambda <= 0.0 {
         return false;
     }
-    if n > ACTION_SPACE_SIZE {
+    if n > MAX_SEMANTIC_EDGES {
         return false;
     }
-    let mut active_idx = [0usize; ACTION_SPACE_SIZE];
+    let mut active_idx = [0usize; MAX_SEMANTIC_EDGES];
     let mut n_act = 0usize;
     let mut p_sum = 0.0f32;
     for i in 0..n {
@@ -3294,11 +3492,11 @@ pub(crate) fn select_quantal_eps_pool_action(
     if !quantal_eps_pool.is_finite() || quantal_eps_pool <= 0.0 || finalists.len() < 2 {
         return None;
     }
-    let mut visited: [(usize, f32); ACTION_SPACE_SIZE] = [(0, 0.0); ACTION_SPACE_SIZE];
+    let mut visited: [(usize, f32); MAX_SEMANTIC_EDGES] = [(0, 0.0); MAX_SEMANTIC_EDGES];
     let mut n_vis = 0usize;
     let mut best_q = f32::NEG_INFINITY;
     for &(a, q, v) in finalists {
-        if v > 0 && q.is_finite() && n_vis < ACTION_SPACE_SIZE {
+        if v > 0 && q.is_finite() && n_vis < MAX_SEMANTIC_EDGES {
             visited[n_vis] = (a, q);
             n_vis += 1;
             if q > best_q {
@@ -3310,7 +3508,7 @@ pub(crate) fn select_quantal_eps_pool_action(
         return None;
     }
     let threshold = best_q - quantal_eps_pool;
-    let mut pool: [(usize, f32); ACTION_SPACE_SIZE] = [(0, 0.0); ACTION_SPACE_SIZE];
+    let mut pool: [(usize, f32); MAX_SEMANTIC_EDGES] = [(0, 0.0); MAX_SEMANTIC_EDGES];
     let mut n_pool = 0usize;
     for &(a, q) in &visited[..n_vis] {
         if q >= threshold {
@@ -3323,7 +3521,7 @@ pub(crate) fn select_quantal_eps_pool_action(
     }
     pool[..n_pool].sort_unstable_by_key(|&(a, _)| a);
     let temp = (quantal_eps_pool * 0.5).max(1e-6);
-    let mut weights = [0.0f64; ACTION_SPACE_SIZE];
+    let mut weights = [0.0f64; MAX_SEMANTIC_EDGES];
     let mut w_sum = 0.0f64;
     for i in 0..n_pool {
         let w = f64::from(((pool[i].1 - best_q) / temp).exp());
@@ -4286,10 +4484,12 @@ struct LethalSolverCtx<'a> {
 /// Re-verify a single-ply RNG-advancing terminal win across 24 independent RNG seeds
 /// (probability of a 2/3 gamble passing all 24 seeds is `5.9e-5`), strictly requiring zero
 /// pile-length change on every seed so hidden draw piles are never peeked.
+#[allow(clippy::too_many_arguments)]
 fn verify_rng_invariant_1ply_win(
     reg: &RegistryV2,
     base: &GameV2,
     act: Action,
+    sub_target: u8,
     observer: u8,
     p0_pile: usize,
     p1_pile: usize,
@@ -4306,7 +4506,7 @@ fn verify_rng_invariant_1ply_win(
         let seed = ((mixed >> 32) ^ mixed) as u32;
         base.clone_into(&mut probe);
         probe.state.rng = RngV2::new_exact(seed.max(1));
-        probe.step_rl(reg, act);
+        probe.step_rl_sub(reg, act, sub_target);
         if probe.state.players[0].pile.len() != p0_pile
             || probe.state.players[1].pile.len() != p1_pile
             || !probe.state.is_terminal()
@@ -4409,6 +4609,7 @@ impl<'a> LethalSolverCtx<'a> {
                             self.reg,
                             self.get_game(cur_sp),
                             ca,
+                            0,
                             self.observer,
                             p0_pile,
                             p1_pile,
@@ -4475,7 +4676,7 @@ impl<'a> LethalSolverCtx<'a> {
         rem_depth: usize,
         is_root: bool,
         prev_pure_tune: Option<(DefIdx, u16)>,
-    ) -> Option<usize> {
+    ) -> Option<(usize, u8)> {
         if rem_depth == 0 {
             self.hit_depth_limit = true;
             return None;
@@ -4521,6 +4722,7 @@ impl<'a> LethalSolverCtx<'a> {
             is_choose,
             board_has_tune_listener,
             hand_order_live,
+            has_multi_target,
         ) = {
             let cur = self.get_game(cur_sp);
             (
@@ -4536,13 +4738,14 @@ impl<'a> LethalSolverCtx<'a> {
                 cur.state.waiting.is_choose_active(),
                 has_tune_side_effect_listener(self.reg, &cur.state, self.observer),
                 has_visible_hand_order_effect(self.reg, &cur.state, self.observer, false),
+                cur.has_multi_rl_target_action(self.reg, self.observer),
             )
         };
 
-        // Per-action tuple: (action_idx, sort_key, pure_tune_card_opt)
-        type LethalActEntry = (usize, (u8, u16, u16), Option<(DefIdx, u16)>);
-        let mut acts: [LethalActEntry; ACTION_SPACE_SIZE] =
-            [(0, (0, 0, 0), None); ACTION_SPACE_SIZE];
+        // Per-action tuple: (action_idx, sub_target, sort_key, pure_tune_card_opt)
+        type LethalActEntry = (usize, u8, (u8, u16, u16), Option<(DefIdx, u16)>);
+        let mut acts: [LethalActEntry; MAX_SEMANTIC_EDGES] =
+            [(0, 0, (0, 0, 0), None); MAX_SEMANTIC_EDGES];
         let mut n_acts = 0usize;
         // Deduplicate identical unattached hand-card defs at the same node (contiguous run only when `hand_order_live`).
         let mut seen_unatt: [(u8, u8, DefIdx, bool, bool, u8, [i32; 4]); ACTION_SPACE_SIZE] =
@@ -4629,8 +4832,30 @@ impl<'a> LethalSolverCtx<'a> {
                     }
                 }
 
-                acts[n_acts] = (idx, sort_key, None);
-                n_acts += 1;
+                if has_multi_target
+                    && ((IDX_SKILL_BASE..IDX_TUNE_BASE).contains(&idx) || idx == IDX_TECHNIQUE)
+                {
+                    let mut subs = [0u8; 4];
+                    let n_subs = self.get_game(cur_sp).legal_sub_targets_for_rl_action(
+                        self.reg,
+                        self.observer,
+                        idx,
+                        &mut subs,
+                    );
+                    if n_subs >= 1 {
+                        for &st in &subs[..n_subs] {
+                            if n_acts < MAX_SEMANTIC_EDGES {
+                                acts[n_acts] = (idx, st, sort_key, None);
+                                n_acts += 1;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if n_acts < MAX_SEMANTIC_EDGES {
+                    acts[n_acts] = (idx, 0, sort_key, None);
+                    n_acts += 1;
+                }
             }
 
             tune_cands[..n_tune_cands].sort_unstable_by_key(|&(_, d, u, _)| (d, u));
@@ -4693,18 +4918,20 @@ impl<'a> LethalSolverCtx<'a> {
                     sort_key = (prio, def_idx, uid_raw);
                     pure_tune_meta = Some((def_idx, uid_raw));
                 }
-                acts[n_acts] = (idx, sort_key, pure_tune_meta);
-                n_acts += 1;
+                if n_acts < MAX_SEMANTIC_EDGES {
+                    acts[n_acts] = (idx, 0, sort_key, pure_tune_meta);
+                    n_acts += 1;
+                }
             }
         }
-        acts[..n_acts].sort_unstable_by_key(|&(_, sk, _)| sk);
+        acts[..n_acts].sort_unstable_by_key(|&(_, st, sk, _)| (sk, st));
 
         let aborted_before = self.aborted;
         let depth_hit_before = self.hit_depth_limit;
         let mut sub_aborted = false;
         let mut sub_hit_depth_limit = local_hit_depth_limit;
 
-        for &(idx, _, pure_tune_meta) in &acts[..n_acts] {
+        for &(idx, sub_target, _, pure_tune_meta) in &acts[..n_acts] {
             if self.nodes_left == 0 || Instant::now() >= self.time_cap {
                 self.aborted = true;
                 return None;
@@ -4714,7 +4941,7 @@ impl<'a> LethalSolverCtx<'a> {
             };
             self.nodes_left -= 1;
             let next_sp = self.clone_into_next(cur_sp);
-            let _ = self.scratch[next_sp].step_rl(self.reg, act);
+            let _ = self.scratch[next_sp].step_rl_sub(self.reg, act, sub_target);
             let (np0, np1, nrng, is_term, winner, waiting) = {
                 let n = &self.scratch[next_sp];
                 (
@@ -4736,6 +4963,7 @@ impl<'a> LethalSolverCtx<'a> {
                             self.reg,
                             self.get_game(cur_sp),
                             act,
+                            sub_target,
                             self.observer,
                             p0_pile,
                             p1_pile,
@@ -4744,7 +4972,7 @@ impl<'a> LethalSolverCtx<'a> {
                 {
                     self.aborted = aborted_before;
                     self.hit_depth_limit = depth_hit_before;
-                    return Some(idx);
+                    return Some((idx, sub_target));
                 }
                 continue;
             }
@@ -4797,7 +5025,7 @@ impl<'a> LethalSolverCtx<'a> {
             if wins {
                 self.aborted = aborted_before;
                 self.hit_depth_limit = depth_hit_before;
-                return Some(idx);
+                return Some((idx, sub_target));
             }
         }
 
@@ -4898,20 +5126,29 @@ fn expected_dice_from_belief(
 }
 
 /// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
-/// runs exact 6-ply Lethal DFS first, then `min_known_dice`-only endgame `def_guard`
-/// over the top-4 policy candidates before falling back to raw argmax.
-pub fn choose_raw_tactical_action(
+/// runs exact Lethal DFS first (preserving `sub_target`), then `min_known_dice`-only endgame
+/// `def_guard` over the top-4 policy candidates before falling back to raw argmax.
+pub fn choose_raw_tactical_action_with_sub(
     reg: &RegistryV2,
     game: &GameV2,
     actor: u8,
     mask_bits: u128,
     log_probs: &[f32],
-) -> (usize, bool) {
-    if mask_bits.count_ones() <= 1 {
-        return (mask_bits.trailing_zeros() as usize, false);
+) -> (usize, u8, bool) {
+    if mask_bits.count_ones() <= 1 && !game.has_multi_rl_target_action(reg, actor) {
+        return (mask_bits.trailing_zeros() as usize, 0, false);
     }
-    if let Some(lethal_idx) = iterative_deepening_lethal_dfs(reg, game, actor, mask_bits, None) {
-        return (lethal_idx, true);
+    if let Some((lethal_idx, lethal_sub)) = iterative_deepening_lethal_dfs_bounded_sub(
+        reg,
+        game,
+        actor,
+        mask_bits,
+        None,
+        LETHAL_DFS_MAX_DEPTH,
+        LETHAL_DFS_MAX_NODES,
+        LETHAL_DFS_TIME_CAP_MS,
+    ) {
+        return (lethal_idx, lethal_sub, true);
     }
     let mut ranked: Vec<(usize, f32)> = Vec::new();
     let mut b = mask_bits;
@@ -4925,7 +5162,7 @@ pub fn choose_raw_tactical_action(
     }
     ranked.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
     if ranked.is_empty() {
-        return (IDX_DECLARE_END, false);
+        return (IDX_DECLARE_END, 0, false);
     }
     let top_idx = ranked[0].0;
     if matches!(game.state.waiting, WaitingV2::Action { who } if who == actor) && ranked.len() > 1 {
@@ -4945,16 +5182,30 @@ pub fn choose_raw_tactical_action(
                 .iter()
                 .position(|&v| v != DefGuardVerdict::OppLethal)
         {
-            return (top4[safe_pos].0, true);
+            return (top4[safe_pos].0, 0, true);
         }
     }
-    (top_idx, false)
+    (top_idx, 0, false)
+}
+
+/// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
+/// delegates to [`choose_raw_tactical_action_with_sub`] and drops `sub_target`.
+pub fn choose_raw_tactical_action(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor: u8,
+    mask_bits: u128,
+    log_probs: &[f32],
+) -> (usize, bool) {
+    let (a, _, used) = choose_raw_tactical_action_with_sub(reg, game, actor, mask_bits, log_probs);
+    (a, used)
 }
 
 /// Bounded iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, max 1024 nodes, hard 10 ms cap).
 /// Supports `ElementalTuning`/`Switch` reachability, `DeclareEnd` end-phase summon kills when
 /// `opp.declared_end == true`, and universal quantification (`∀` alive opponent standbys) on
 /// `WaitingV2::ChooseActive`. Zero RNG/draw/hidden-info peeking.
+#[cfg_attr(not(test), allow(dead_code))]
 fn iterative_deepening_lethal_dfs(
     reg: &RegistryV2,
     game: &GameV2,
@@ -4985,6 +5236,30 @@ pub fn iterative_deepening_lethal_dfs_bounded(
     max_nodes: usize,
     time_cap_ms: u64,
 ) -> Option<usize> {
+    iterative_deepening_lethal_dfs_bounded_sub(
+        reg,
+        game,
+        observer,
+        root_bits,
+        deadline,
+        max_depth,
+        max_nodes,
+        time_cap_ms,
+    )
+    .map(|(a, _)| a)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn iterative_deepening_lethal_dfs_bounded_sub(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    root_bits: u128,
+    deadline: Option<Instant>,
+    max_depth: usize,
+    max_nodes: usize,
+    time_cap_ms: u64,
+) -> Option<(usize, u8)> {
     if !matches!(game.state.waiting, WaitingV2::Action { who } if who == observer) {
         return None;
     }
@@ -5016,8 +5291,8 @@ pub fn iterative_deepening_lethal_dfs_bounded(
     while depth <= max_depth {
         ctx.aborted = false;
         ctx.hit_depth_limit = false;
-        if let Some(action_idx) = ctx.solve_action(None, depth, true, None) {
-            return Some(action_idx);
+        if let Some(pair) = ctx.solve_action(None, depth, true, None) {
+            return Some(pair);
         }
         if !ctx.hit_depth_limit
             || ctx.aborted
@@ -5048,6 +5323,19 @@ pub fn find_forced_lethal_line(
     max_nodes: usize,
     time_cap_ms: u64,
 ) -> Option<(usize, Vec<usize>)> {
+    find_forced_lethal_line_with_sub(reg, game, observer, max_depth, max_nodes, time_cap_ms)
+        .map(|(d, pv)| (d, pv.into_iter().map(|(a, _)| a).collect()))
+}
+
+/// Sub-target-preserving variant of [`find_forced_lethal_line`] returning `(proven_depth, Vec<(action_idx, sub_target)>)`.
+pub fn find_forced_lethal_line_with_sub(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
+    max_depth: usize,
+    max_nodes: usize,
+    time_cap_ms: u64,
+) -> Option<(usize, Vec<(usize, u8)>)> {
     if max_depth == 0 || time_cap_ms == 0 {
         return None;
     }
@@ -5066,7 +5354,7 @@ pub fn find_forced_lethal_line(
         if Instant::now() >= shared_deadline {
             break;
         }
-        if let Some(act) = iterative_deepening_lethal_dfs_bounded(
+        if let Some(pair) = iterative_deepening_lethal_dfs_bounded_sub(
             reg,
             game,
             observer,
@@ -5077,19 +5365,19 @@ pub fn find_forced_lethal_line(
             time_cap_ms,
         ) {
             proven_depth = Some(d);
-            first_action = Some(act);
+            first_action = Some(pair);
             break;
         }
     }
     let d_found = proven_depth?;
     let mut pv = Vec::with_capacity(d_found);
     let mut cur = *game;
-    let mut cur_act = first_action?;
+    let (mut cur_act, mut cur_sub) = first_action?;
     let mut rem_depth = d_found;
     loop {
-        pv.push(cur_act);
+        pv.push((cur_act, cur_sub));
         let action = Action::from_index(cur_act, cur.state.waiting.is_choose_active())?;
-        let _ = cur.step_rl(reg, action);
+        let _ = cur.step_rl_sub(reg, action, cur_sub);
         if cur.state.winner == observer {
             break;
         }
@@ -5104,7 +5392,7 @@ pub fn find_forced_lethal_line(
         if next_bits == 0 {
             break;
         }
-        match iterative_deepening_lethal_dfs_bounded(
+        match iterative_deepening_lethal_dfs_bounded_sub(
             reg,
             &cur,
             observer,
@@ -5114,7 +5402,10 @@ pub fn find_forced_lethal_line(
             max_nodes,
             time_cap_ms,
         ) {
-            Some(next_act) => cur_act = next_act,
+            Some((next_act, next_sub)) => {
+                cur_act = next_act;
+                cur_sub = next_sub;
+            }
             None => break,
         }
     }
@@ -5194,8 +5485,31 @@ fn find_defensive_opp_lethal_candidates_tracked(
     reg: &RegistryV2,
     game: &GameV2,
     observer: u8,
+    root_belief: &[f32; PRIVILEGED_DIM],
+    candidates: &[(usize, usize)],
+    deadline: Option<Instant>,
+    opp_evidence: Option<&OppDeckEvidence>,
+) -> (Vec<DefGuardVerdict>, u8, u8) {
+    find_defensive_opp_lethal_candidates_tracked_sub(
+        reg,
+        game,
+        observer,
+        root_belief,
+        candidates,
+        None,
+        deadline,
+        opp_evidence,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_defensive_opp_lethal_candidates_tracked_sub(
+    reg: &RegistryV2,
+    game: &GameV2,
+    observer: u8,
     _root_belief: &[f32; PRIVILEGED_DIM],
     candidates: &[(usize, usize)],
+    cand_sub_targets: Option<&[u8]>,
     deadline: Option<Instant>,
     opp_evidence: Option<&OppDeckEvidence>,
 ) -> (Vec<DefGuardVerdict>, u8, u8) {
@@ -5292,7 +5606,10 @@ fn find_defensive_opp_lethal_candidates_tracked(
             verdicts[ci] = DefGuardVerdict::Unchecked(UncheckedReason::InvalidAction);
             continue;
         };
-        probe.step_rl(reg, act);
+        let sub_target = cand_sub_targets
+            .and_then(|s| s.get(ci).copied())
+            .unwrap_or(0);
+        probe.step_rl_sub(reg, act, sub_target);
         if probe.state.is_terminal() {
             verdicts[ci] = if probe.state.winner == opp {
                 DefGuardVerdict::OppLethal
@@ -5346,6 +5663,7 @@ pub const MAX_PV_LEN: usize = 5;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchCandidate {
     pub action_idx: usize,
+    pub sub_target: u8,
     pub visits: u32,
     pub q: f32,
     pub prior: f32,
@@ -5485,6 +5803,7 @@ impl Default for SearchStats {
 #[derive(Clone, Copy, Debug)]
 pub struct SearchDecision {
     pub action_idx: usize,
+    pub sub_target: u8,
     pub root_v_pub: f32,
     pub best_q: f32,
     pub sims_used: usize,
@@ -5786,6 +6105,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         if inter == 0 {
             let decision = SearchDecision {
                 action_idx: IDX_DECLARE_END,
+                sub_target: 0,
                 root_v_pub: 0.0,
                 best_q: 0.0,
                 sims_used: 0,
@@ -5812,6 +6132,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     if legal_count == 0 {
         let decision = SearchDecision {
             action_idx: IDX_DECLARE_END,
+            sub_target: 0,
             root_v_pub: 0.0,
             best_q: 0.0,
             sims_used: 0,
@@ -5833,10 +6154,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         return (decision, exit);
     }
     let first_legal = root_bits.trailing_zeros() as usize;
-    if legal_count == 1 {
+    let first_actor = game.state.current_actor().unwrap_or(0);
+    let mut first_subs = [0u8; 4];
+    let first_n_subs =
+        game.legal_sub_targets_for_rl_action(reg, first_actor, first_legal, &mut first_subs);
+    if legal_count == 1 && first_n_subs <= 1 {
+        let first_sub = if first_n_subs == 1 { first_subs[0] } else { 0 };
         let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
         top_candidates[0] = SearchCandidate {
             action_idx: first_legal,
+            sub_target: first_sub,
             visits: 0,
             q: 0.0,
             prior: 1.0,
@@ -5844,6 +6171,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         };
         let decision = SearchDecision {
             action_idx: first_legal,
+            sub_target: first_sub,
             root_v_pub: 0.0,
             best_q: 0.0,
             sims_used: 0,
@@ -5874,7 +6202,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     //    covering Tune/Switch reachability, DeclareEnd summon kills (when opp declared end), and ∀ ChooseActive.
     let lethal_depth = cfg.max_lethal_depth.min(LETHAL_DFS_MAX_DEPTH);
     if lethal_depth > 0
-        && let Some(lethal_idx) = iterative_deepening_lethal_dfs_bounded(
+        && let Some((lethal_idx, lethal_sub)) = iterative_deepening_lethal_dfs_bounded_sub(
             reg,
             game,
             observer,
@@ -5888,6 +6216,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
         top_candidates[0] = SearchCandidate {
             action_idx: lethal_idx,
+            sub_target: lethal_sub,
             visits: 0,
             q: 1.0,
             prior: 1.0,
@@ -5895,6 +6224,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         };
         let decision = SearchDecision {
             action_idx: lethal_idx,
+            sub_target: lethal_sub,
             root_v_pub: 1.0,
             best_q: 1.0,
             sims_used: 0,
@@ -6088,32 +6418,35 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         rpc_unique_evals += 1;
     }
 
-    // Initialize shared SO-ISMCTS tree & expand root semantically (summing duplicate unattached cards).
+    // Initialize shared SO-ISMCTS tree & expand root semantically (summing duplicate unattached cards
+    // and splitting `MULTI_RL_TARGET` actions by concrete `sub_target`).
     let root_hand_order_live = has_visible_hand_order_effect(reg, &game.state, observer, true);
     let mut tree = SoTree::new(observer, total_budget + 8);
-    tree.expand_node(
-        0,
-        observer,
-        reg,
-        &game.state,
-        &root_lp,
-        root_bits,
-        root_v_pub,
-    );
-    // Keep `root_lp` aligned with aggregated log-probs across duplicate semantic groups for halving/sorting.
+    tree.expand_node_game(0, observer, reg, game, &root_lp, root_bits, root_v_pub);
+    // Keep `root_lp` aligned with aggregated log-probs across duplicate semantic groups,
+    // and maintain exact per-edge log-probs (`edge_root_lp`) conserving probability mass when
+    // a `MULTI_RL_TARGET` action splits into `k` `sub_target` edges (`lp - ln(k)`).
+    let mut edge_root_lp: Vec<f32> = vec![f32::NEG_INFINITY; tree.edges.len()];
     {
         let mut ei = tree.nodes[0].first_edge;
         let mut scan_lps = [0.0f32; ACTION_SPACE_SIZE];
         while ei >= 0 {
             let e = &tree.edges[ei as usize];
+            let base_key_no_sub = e.key.0 & !(0xFu64 << 32);
             let mut n_lp = 0usize;
             let mut scan = root_bits;
             while scan != 0 {
                 let a = scan.trailing_zeros() as usize;
                 scan &= scan - 1;
-                if semantic_move_key_for_node(reg, &game.state, a, false, root_hand_order_live)
-                    == e.key
-                {
+                let ka = semantic_move_key_for_node_sub(
+                    reg,
+                    &game.state,
+                    a,
+                    false,
+                    root_hand_order_live,
+                    0,
+                );
+                if (ka.0 & !(0xFu64 << 32)) == base_key_no_sub {
                     scan_lps[n_lp] = if root_lp[a].is_finite() {
                         root_lp[a]
                     } else {
@@ -6122,9 +6455,30 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     n_lp += 1;
                 }
             }
-            if n_lp > 1 {
-                root_lp[e.action_idx as usize] = log_sum_exp(&scan_lps[..n_lp]);
+            let merged_lp = if n_lp > 1 {
+                log_sum_exp(&scan_lps[..n_lp])
+            } else if n_lp == 1 {
+                scan_lps[0]
+            } else {
+                root_lp[e.action_idx as usize]
+            };
+            if e.sub_target == 0 && n_lp > 1 {
+                root_lp[e.action_idx as usize] = merged_lp;
             }
+            // Count root sibling edges sharing this exact `key` ignoring `sub_target`.
+            let mut k_sub = 0u32;
+            let mut ej = tree.nodes[0].first_edge;
+            while ej >= 0 {
+                if (tree.edges[ej as usize].key.0 & !(0xFu64 << 32)) == base_key_no_sub {
+                    k_sub += 1;
+                }
+                ej = tree.edges[ej as usize].next_edge;
+            }
+            edge_root_lp[ei as usize] = if k_sub > 1 && merged_lp.is_finite() {
+                merged_lp - (k_sub as f32).ln()
+            } else {
+                merged_lp
+            };
             ei = e.next_edge;
         }
     }
@@ -6148,14 +6502,24 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             &mut tree,
             &mut candidates,
         );
+        edge_root_lp.fill(f32::NEG_INFINITY);
+        for &(a, ei) in &candidates {
+            edge_root_lp[ei] = root_lp[a];
+        }
     } else if matches!(game.state.waiting, WaitingV2::SwitchHands { .. }) {
         dedup_mulligan_candidates(game, observer, &mut root_lp, &mut tree, &mut candidates);
+        edge_root_lp.fill(f32::NEG_INFINITY);
+        for &(a, ei) in &candidates {
+            edge_root_lp[ei] = root_lp[a];
+        }
     }
     if candidates.len() == 1 {
         let (only_a, only_ei) = candidates[0];
+        let only_sub = tree.edges[only_ei].sub_target;
         let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
         top_candidates[0] = SearchCandidate {
             action_idx: only_a,
+            sub_target: only_sub,
             visits: 0,
             q: root_v_pub,
             prior: tree.edges[only_ei].prior,
@@ -6165,6 +6529,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         stats.root_top1_p = 1.0;
         let decision = SearchDecision {
             action_idx: only_a,
+            sub_target: only_sub,
             root_v_pub,
             best_q: root_v_pub,
             sims_used: 0,
@@ -6182,18 +6547,20 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         });
         return (decision, exit);
     }
-    candidates.sort_by(|&(a1, _), &(a2, _)| {
-        let l1 = if root_lp[a1].is_finite() {
-            root_lp[a1]
+    candidates.sort_by(|&(a1, ei1), &(a2, ei2)| {
+        let l1 = if edge_root_lp[ei1].is_finite() {
+            edge_root_lp[ei1]
         } else {
             f32::NEG_INFINITY
         };
-        let l2 = if root_lp[a2].is_finite() {
-            root_lp[a2]
+        let l2 = if edge_root_lp[ei2].is_finite() {
+            edge_root_lp[ei2]
         } else {
             f32::NEG_INFINITY
         };
-        l2.total_cmp(&l1).then_with(|| a1.cmp(&a2))
+        l2.total_cmp(&l1)
+            .then_with(|| a1.cmp(&a2))
+            .then_with(|| tree.edges[ei1].sub_target.cmp(&tree.edges[ei2].sub_target))
     });
     let prior_floor: f32 = if is_stochastic_root {
         0.022
@@ -6205,13 +6572,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     if is_stochastic_root {
         let max_lp = candidates
             .iter()
-            .map(|&(a, _)| root_lp[a])
+            .map(|&(_, ei)| edge_root_lp[ei])
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         let sum_exp: f32 = candidates
             .iter()
-            .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
-            .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+            .filter(|&&(_, ei)| edge_root_lp[ei].is_finite() && max_lp.is_finite())
+            .map(|&(_, ei)| (edge_root_lp[ei] - max_lp).exp())
             .sum();
         let min_prob = if is_mulligan { 0.02 } else { 0.025 };
         let max_m =
@@ -6227,10 +6594,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             }
             let prob = if sum_exp.is_finite()
                 && sum_exp > 0.0
-                && root_lp[a].is_finite()
+                && edge_root_lp[ei].is_finite()
                 && max_lp.is_finite()
             {
-                (root_lp[a] - max_lp).exp() / sum_exp
+                (edge_root_lp[ei] - max_lp).exp() / sum_exp
             } else {
                 0.0
             };
@@ -6241,9 +6608,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         candidates = filtered;
         if candidates.len() == 1 {
             let (only_a, only_ei) = candidates[0];
+            let only_sub = tree.edges[only_ei].sub_target;
             let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
             top_candidates[0] = SearchCandidate {
                 action_idx: only_a,
+                sub_target: only_sub,
                 visits: 0,
                 q: root_v_pub,
                 prior: tree.edges[only_ei].prior,
@@ -6253,6 +6622,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             stats.root_top1_p = 1.0;
             let decision = SearchDecision {
                 action_idx: only_a,
+                sub_target: only_sub,
                 root_v_pub,
                 best_q: root_v_pub,
                 sims_used: 0,
@@ -6278,9 +6648,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         } else {
             None
         };
-        action_root_nucleus_keep_grouped(
+        action_root_nucleus_keep_grouped_edge(
             &mut candidates,
-            &root_lp,
+            &edge_root_lp,
             &tree,
             cfg.max_considered_actions,
             cfg.root_min_keep,
@@ -6292,7 +6662,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let max_c = cfg.max_considered_actions.max(2);
             let pre_max_lp = candidates
                 .iter()
-                .map(|&(a, _)| root_lp[a])
+                .map(|&(_, ei)| edge_root_lp[ei])
                 .filter(|v| v.is_finite())
                 .fold(f32::NEG_INFINITY, f32::max);
             let inject_bounded = |cands: &mut Vec<(usize, usize)>, pair: (usize, usize)| {
@@ -6322,9 +6692,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 && me_p.dice.total() <= 2
                 && let Some(&end_pair) = all_c.iter().find(|&&(a, _)| a == IDX_DECLARE_END)
                 && !candidates.iter().any(|&(a, _)| a == IDX_DECLARE_END)
-                && root_lp[end_pair.0].is_finite()
+                && edge_root_lp[end_pair.1].is_finite()
                 && pre_max_lp.is_finite()
-                && (root_lp[end_pair.0] - pre_max_lp) >= -6.0
+                && (edge_root_lp[end_pair.1] - pre_max_lp) >= -6.0
             {
                 inject_bounded(&mut candidates, end_pair);
             }
@@ -6336,9 +6706,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     .iter()
                     .find(|&&(a, _)| (IDX_SWITCH_BASE..IDX_SKILL_BASE).contains(&a))
                 && !candidates.iter().any(|&(a, _)| a == sw_pair.0)
-                && root_lp[sw_pair.0].is_finite()
+                && edge_root_lp[sw_pair.1].is_finite()
                 && pre_max_lp.is_finite()
-                && (root_lp[sw_pair.0] - pre_max_lp) >= -6.0
+                && (edge_root_lp[sw_pair.1] - pre_max_lp) >= -6.0
             {
                 inject_bounded(&mut candidates, sw_pair);
             }
@@ -6354,12 +6724,17 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let n_root_edges = tree.edges.len();
     let mut def_penalized_edges: Vec<bool> = vec![false; n_root_edges];
     if !cfg.disable_def_guard && !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
-        let (verdicts, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked(
+        let cand_subs: Vec<u8> = candidates
+            .iter()
+            .map(|&(_, ei)| tree.edges[ei].sub_target)
+            .collect();
+        let (verdicts, checked, timed_out) = find_defensive_opp_lethal_candidates_tracked_sub(
             reg,
             game,
             observer,
             &root_belief,
             &candidates,
+            Some(&cand_subs),
             deadline,
             evidence,
         );
@@ -6398,9 +6773,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             candidates = safe;
             if candidates.len() == 1 && sole_verdict == DefGuardVerdict::VerifiedSafe {
                 let (only_a, only_ei) = candidates[0];
+                let only_sub = tree.edges[only_ei].sub_target;
                 let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
                 top_candidates[0] = SearchCandidate {
                     action_idx: only_a,
+                    sub_target: only_sub,
                     visits: 0,
                     q: root_v_pub,
                     prior: tree.edges[only_ei].prior,
@@ -6409,6 +6786,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 stats.stop_reason = "def_guard_only";
                 let decision = SearchDecision {
                     action_idx: only_a,
+                    sub_target: only_sub,
                     root_v_pub,
                     best_q: root_v_pub,
                     sims_used: 0,
@@ -6432,13 +6810,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     // Pre-halving max root log-prob (retained for `ood_tail_penalty` even if top-prior is eliminated).
     let root_max_lp = candidates
         .iter()
-        .map(|&(a, _)| root_lp[a])
+        .map(|&(_, ei)| edge_root_lp[ei])
         .filter(|v| v.is_finite())
         .fold(f32::NEG_INFINITY, f32::max);
     // Count ALL distinct root candidates subject to OOD tail penalty (not only post-halving finalists).
-    for &(a, _) in &candidates {
-        let root_rel = if root_lp[a].is_finite() && root_max_lp.is_finite() {
-            root_lp[a] - root_max_lp
+    for &(_, ei) in &candidates {
+        let root_rel = if edge_root_lp[ei].is_finite() && root_max_lp.is_finite() {
+            edge_root_lp[ei] - root_max_lp
         } else {
             -4.0
         };
@@ -6451,16 +6829,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let (top_prior_action, p_max) = {
         let mut max_lp = f32::NEG_INFINITY;
         let mut best_a = candidates.first().map_or(first_legal, |&(a, _)| a);
-        for &(a, _) in &candidates {
-            if root_lp[a].is_finite() && root_lp[a] > max_lp {
-                max_lp = root_lp[a];
+        for &(a, ei) in &candidates {
+            if edge_root_lp[ei].is_finite() && edge_root_lp[ei] > max_lp {
+                max_lp = edge_root_lp[ei];
                 best_a = a;
             }
         }
         let sum_exp: f32 = candidates
             .iter()
-            .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
-            .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+            .filter(|&&(_, ei)| edge_root_lp[ei].is_finite() && max_lp.is_finite())
+            .map(|&(_, ei)| (edge_root_lp[ei] - max_lp).exp())
             .sum();
         let pm = if sum_exp.is_finite() && sum_exp > 0.0 {
             1.0 / sum_exp
@@ -6469,9 +6847,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         };
         let mut r_ent = 0.0f32;
         if sum_exp.is_finite() && sum_exp > 0.0 && max_lp.is_finite() {
-            for &(a, _) in &candidates {
-                if root_lp[a].is_finite() {
-                    let p = (root_lp[a] - max_lp).exp() / sum_exp;
+            for &(_, ei) in &candidates {
+                if edge_root_lp[ei].is_finite() {
+                    let p = (edge_root_lp[ei] - max_lp).exp() / sum_exp;
                     if p > 1e-6 {
                         r_ent -= p * p.ln();
                     }
@@ -7023,7 +7401,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         if !intra_pid_seen.insert((item.pid, enc.hash)) {
                             stats.intra_pid_tt_hits = stats.intra_pid_tt_hits.saturating_add(1);
                         }
-                        let leaf_state = &det_slice[item.det_idx].state;
+                        let leaf_game = &det_slice[item.det_idx];
                         if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
                             stats.cache_hits = stats.cache_hits.saturating_add(1);
                             let rv = if item.leaf_actor == observer {
@@ -7038,11 +7416,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                                 pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                             }
                             if let Some(ln) = item.leaf_node {
-                                tree.expand_node(
+                                tree.expand_node_game(
                                     ln,
                                     item.leaf_actor,
                                     reg,
-                                    leaf_state,
+                                    leaf_game,
                                     &cached_lp,
                                     enc.bits,
                                     cached_val,
@@ -7200,11 +7578,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         pq_cnt[idx] = pq_cnt[idx].saturating_add(1);
                     }
                     if let Some(ln) = p.leaf_node {
-                        tree.expand_node(
+                        tree.expand_node_game(
                             ln,
                             p.leaf_actor,
                             reg,
-                            &det_scratch[p.det_idx].state,
+                            &det_scratch[p.det_idx],
                             lrow,
                             p.bits,
                             val,
@@ -7293,10 +7671,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     break 'phase_loop;
                 }
                 if check_std && !is_stochastic_root && !is_init_active {
-                    let sib_gk = tree.edges[best_ei].key.base_group_key();
+                    let sib_gk = tree.edges[best_ei].key.run_occ_group_key();
                     let best_non_sib = candidates
                         .iter()
-                        .filter(|&&(_, ei)| tree.edges[ei].key.base_group_key() != sib_gk)
+                        .filter(|&&(_, ei)| tree.edges[ei].key.run_occ_group_key() != sib_gk)
                         .filter_map(|&(_, ei)| {
                             let e = &tree.edges[ei];
                             (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
@@ -7356,7 +7734,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             .unwrap_or(0);
         let max_cand_lp = candidates
             .iter()
-            .map(|&(a, _)| root_lp[a])
+            .map(|&(_, ei)| edge_root_lp[ei])
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         candidates.sort_by(|&(a1, ei1), &(a2, ei2)| {
@@ -7372,23 +7750,23 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 root_v_pub
             };
-            let rel1 = if root_lp[a1].is_finite() && max_cand_lp.is_finite() {
-                root_lp[a1] - max_cand_lp
+            let rel1 = if edge_root_lp[ei1].is_finite() && max_cand_lp.is_finite() {
+                edge_root_lp[ei1] - max_cand_lp
             } else {
                 -4.0
             };
-            let rel2 = if root_lp[a2].is_finite() && max_cand_lp.is_finite() {
-                root_lp[a2] - max_cand_lp
+            let rel2 = if edge_root_lp[ei2].is_finite() && max_cand_lp.is_finite() {
+                edge_root_lp[ei2] - max_cand_lp
             } else {
                 -4.0
             };
-            let root_rel1 = if root_lp[a1].is_finite() && root_max_lp.is_finite() {
-                root_lp[a1] - root_max_lp
+            let root_rel1 = if edge_root_lp[ei1].is_finite() && root_max_lp.is_finite() {
+                edge_root_lp[ei1] - root_max_lp
             } else {
                 -4.0
             };
-            let root_rel2 = if root_lp[a2].is_finite() && root_max_lp.is_finite() {
-                root_lp[a2] - root_max_lp
+            let root_rel2 = if edge_root_lp[ei2].is_finite() && root_max_lp.is_finite() {
+                edge_root_lp[ei2] - root_max_lp
             } else {
                 -4.0
             };
@@ -7418,7 +7796,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             if ei2 < def_penalized_edges.len() && def_penalized_edges[ei2] {
                 s2 -= 0.18;
             }
-            s2.total_cmp(&s1).then_with(|| a1.cmp(&a2))
+            s2.total_cmp(&s1)
+                .then_with(|| a1.cmp(&a2))
+                .then_with(|| e1.sub_target.cmp(&e2.sub_target))
         });
         if candidates.len() >= 2 {
             last_finalist_pair = Some((candidates[0].1, candidates[1].1));
@@ -7444,10 +7824,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 let cur_paired_q_std =
                     paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ei1);
                 if !is_stochastic_root && !is_init_active {
-                    let sib_gk = tree.edges[ei0].key.base_group_key();
+                    let sib_gk = tree.edges[ei0].key.run_occ_group_key();
                     let best_non_sib = candidates
                         .iter()
-                        .filter(|&&(_, ei)| tree.edges[ei].key.base_group_key() != sib_gk)
+                        .filter(|&&(_, ei)| tree.edges[ei].key.run_occ_group_key() != sib_gk)
                         .filter_map(|&(_, ei)| {
                             let e = &tree.edges[ei];
                             (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
@@ -7522,7 +7902,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
     // on deadline-truncated runs), keeping an LCB tiebreak, low-visit / stochastic prior weight,
     // and pre-halving `root_max_lp`-anchored OOD tail penalty.
-    let (action_idx, best_q) = {
+    let (action_idx, sub_target, best_q) = {
         let surv_max_v = candidates
             .iter()
             .map(|&(_, ei)| tree.edges[ei].visits)
@@ -7530,7 +7910,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             .unwrap_or(0);
         let surv_max_lp = candidates
             .iter()
-            .map(|&(a, _)| root_lp[a])
+            .map(|&(_, ei)| edge_root_lp[ei])
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 8.0);
@@ -7549,7 +7929,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         } else {
             [0.0, 0.0]
         };
-        let mut best_finalist: Option<(usize, f32, f32)> = None;
+        let mut best_finalist: Option<(usize, u8, f32, f32)> = None;
         for (ci, &(a, ei)) in candidates.iter().enumerate() {
             let e = &tree.edges[ei];
             let q = if e.visits > 0 {
@@ -7557,13 +7937,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 root_v_pub
             };
-            let bounded_rel = if root_lp[a].is_finite() && surv_max_lp.is_finite() {
-                (root_lp[a] - surv_max_lp).clamp(-4.0, 0.0)
+            let bounded_rel = if edge_root_lp[ei].is_finite() && surv_max_lp.is_finite() {
+                (edge_root_lp[ei] - surv_max_lp).clamp(-4.0, 0.0)
             } else {
                 -4.0
             };
-            let root_rel = if root_lp[a].is_finite() && root_max_lp.is_finite() {
-                root_lp[a] - root_max_lp
+            let root_rel = if edge_root_lp[ei].is_finite() && root_max_lp.is_finite() {
+                edge_root_lp[ei] - root_max_lp
             } else {
                 -4.0
             };
@@ -7581,13 +7961,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let dro_pen = if ci < 2 { dro_pens[ci] } else { 0.0 };
             let score =
                 q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen + dro_pen;
-            if best_finalist.is_none_or(|(ba, _, bs)| score > bs || (score == bs && a < ba)) {
-                best_finalist = Some((a, q, score));
+            if best_finalist.is_none_or(|(ba, bst, _, bs)| {
+                score > bs || (score == bs && (a, e.sub_target) < (ba, bst))
+            }) {
+                best_finalist = Some((a, e.sub_target, q, score));
             }
         }
-        let det_choice = best_finalist
-            .map(|(a, q, _)| (a, q))
-            .unwrap_or((first_legal, root_v_pub));
+        let det_choice =
+            best_finalist
+                .map(|(a, st, q, _)| (a, st, q))
+                .unwrap_or((first_legal, 0, root_v_pub));
         if cfg.quantal_eps_pool.is_finite() && cfg.quantal_eps_pool > 0.0 {
             let pool_src = if candidates.len() >= 2 {
                 &candidates
@@ -7597,17 +7980,18 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             let any_non_def_pen = pool_src
                 .iter()
                 .any(|&(_, ei)| !(ei < def_penalized_edges.len() && def_penalized_edges[ei]));
-            let mut pool_entries: [(usize, f32, u32); ACTION_SPACE_SIZE] =
-                [(0, 0.0, 0); ACTION_SPACE_SIZE];
+            let mut pool_entries: [(usize, f32, u32); MAX_SEMANTIC_EDGES] =
+                [(0, 0.0, 0); MAX_SEMANTIC_EDGES];
             let mut n_pool_entries = 0usize;
             for &(a, ei) in pool_src {
                 if any_non_def_pen && ei < def_penalized_edges.len() && def_penalized_edges[ei] {
                     continue;
                 }
                 let e = &tree.edges[ei];
-                if e.visits > 0 && n_pool_entries < ACTION_SPACE_SIZE {
+                if e.visits > 0 && n_pool_entries < MAX_SEMANTIC_EDGES {
                     let q = (e.value_sum / (e.visits as f32)).clamp(-1.0, 1.0);
-                    pool_entries[n_pool_entries] = (a, q, e.visits);
+                    let packed = (a << 4) | usize::from(e.sub_target & 0xF);
+                    pool_entries[n_pool_entries] = (packed, q, e.visits);
                     n_pool_entries += 1;
                 }
             }
@@ -7617,12 +8001,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 seed,
                 root_obs_hash,
             )
+            .map(|(packed, pq)| (packed >> 4, (packed & 0xF) as u8, pq))
             .unwrap_or(det_choice)
         } else {
             det_choice
         }
     };
-    let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(legal_count);
+    let mut all_root: Vec<SearchCandidate> = Vec::with_capacity(tree.edges.len());
     let mut ei = tree.nodes[0].first_edge;
     while ei >= 0 {
         let e = &tree.edges[ei as usize];
@@ -7634,6 +8019,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         let (pv_actors, pv_actions, pv_len) = extract_pv(&tree, ei as usize);
         all_root.push(SearchCandidate {
             action_idx: e.action_idx as usize,
+            sub_target: e.sub_target,
             visits: e.visits,
             q,
             prior: e.prior,
@@ -7644,23 +8030,29 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         ei = e.next_edge;
     }
     all_root.sort_by(|a, b| {
-        (b.action_idx == action_idx)
-            .cmp(&(a.action_idx == action_idx))
+        (b.action_idx == action_idx && b.sub_target == sub_target)
+            .cmp(&(a.action_idx == action_idx && a.sub_target == sub_target))
             .then_with(|| b.visits.cmp(&a.visits))
             .then_with(|| b.q.total_cmp(&a.q))
             .then_with(|| b.prior.total_cmp(&a.prior))
             .then_with(|| a.action_idx.cmp(&b.action_idx))
+            .then_with(|| a.sub_target.cmp(&b.sub_target))
     });
     let mut top_candidates = [SearchCandidate::default(); MAX_REPORTED_CANDIDATES];
     let top_len = all_root.len().min(MAX_REPORTED_CANDIDATES);
     top_candidates[..top_len].copy_from_slice(&all_root[..top_len]);
 
     // Finalize diagnostic rollups (prior rank, rel_lp, world value dispersion, opp unseen stats).
-    let chosen_lp = if root_lp[action_idx].is_finite() {
-        root_lp[action_idx]
-    } else {
-        f32::NEG_INFINITY
-    };
+    let mut chosen_lp = f32::NEG_INFINITY;
+    let mut re_find = tree.nodes[0].first_edge;
+    while re_find >= 0 {
+        let e = &tree.edges[re_find as usize];
+        if e.action_idx as usize == action_idx && e.sub_target == sub_target {
+            chosen_lp = edge_root_lp[re_find as usize];
+            break;
+        }
+        re_find = e.next_edge;
+    }
     stats.chosen_rel_lp = if chosen_lp.is_finite() && root_max_lp.is_finite() {
         chosen_lp - root_max_lp
     } else {
@@ -7671,7 +8063,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     while re >= 0 {
         let e = &tree.edges[re as usize];
         let a = e.action_idx as usize;
-        if a != action_idx && root_lp[a].is_finite() && root_lp[a] > chosen_lp {
+        let elp = edge_root_lp[re as usize];
+        if (a != action_idx || e.sub_target != sub_target) && elp.is_finite() && elp > chosen_lp {
             prior_rank = prior_rank.saturating_add(1);
         }
         re = e.next_edge;
@@ -7725,6 +8118,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
     let decision = SearchDecision {
         action_idx,
+        sub_target,
         root_v_pub,
         best_q,
         sims_used,
@@ -7788,24 +8182,26 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         while scan != 0 {
             let a = scan.trailing_zeros() as usize;
             scan &= scan - 1;
-            let key = semantic_move_key_for_node(reg, &game.state, a, false, root_hand_order_live);
-            let mut completed_q = v_mix;
+            let base_key_no_sub =
+                semantic_move_key_for_node_sub(reg, &game.state, a, false, root_hand_order_live, 0)
+                    .0
+                    & !(0xFu64 << 32);
+            let mut best_sub_q: Option<f32> = None;
             let mut ei_s = tree.nodes[0].first_edge;
             while ei_s >= 0 {
                 let e = &tree.edges[ei_s as usize];
-                if e.key == key {
-                    if e.visits > 0 {
-                        let cq_raw = e.value_sum / (e.visits as f32);
-                        completed_q = if cq_raw.is_finite() {
-                            cq_raw.clamp(-1.0, 1.0)
-                        } else {
-                            v_mix
-                        };
-                    }
-                    break;
+                if (e.key.0 & !(0xFu64 << 32)) == base_key_no_sub && e.visits > 0 {
+                    let cq_raw = e.value_sum / (e.visits as f32);
+                    let cq = if cq_raw.is_finite() {
+                        cq_raw.clamp(-1.0, 1.0)
+                    } else {
+                        v_mix
+                    };
+                    best_sub_q = Some(best_sub_q.map_or(cq, |prev| prev.max(cq)));
                 }
                 ei_s = e.next_edge;
             }
+            let completed_q = best_sub_q.unwrap_or(v_mix);
             let base_lp = if raw_root_lp[a].is_finite() {
                 raw_root_lp[a]
             } else {

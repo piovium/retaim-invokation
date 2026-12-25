@@ -364,6 +364,7 @@ fn descend_lazily_appends_unseen_edges_instead_of_aborting_depth1() {
     tree.edges.push(SoEdge {
         key: existing_key,
         action_idx: existing_act,
+        sub_target: 0,
         prior: 0.002,
         prior_count: 1,
         visits: 0,
@@ -1281,6 +1282,7 @@ fn opp_node_unseen_prior_clamps_to_band_and_prevents_world1_suppression() {
     tree.edges.push(SoEdge {
         key: child_reps[0].0,
         action_idx: child_reps[0].1,
+        sub_target: 0,
         prior: 0.5,
         prior_count: 1,
         visits: 16,
@@ -1554,6 +1556,7 @@ fn flat_child_arena_handles_all_16_particles_without_collision() {
     tree.edges.push(SoEdge {
         key: SemanticMoveKey::pack(5, 0, 0, 0),
         action_idx: IDX_DECLARE_END as u8,
+        sub_target: 0,
         prior: 1.0,
         prior_count: 1,
         visits: 0,
@@ -3258,7 +3261,7 @@ fn exhaustive_ref_choose_active(
             let win_ok = next.state.winner == observer
                 && (next.state.rng == rng_before
                     || verify_rng_invariant_1ply_win(
-                        reg, game, ca, observer, p0_pile, p1_pile, rng_before,
+                        reg, game, ca, 0, observer, p0_pile, p1_pile, rng_before,
                     ));
             if is_opp && !win_ok {
                 return false;
@@ -3330,7 +3333,7 @@ fn exhaustive_ref_lethal_dfs(
             if next.state.winner == observer
                 && (next.state.rng == rng_before
                     || verify_rng_invariant_1ply_win(
-                        reg, game, act, observer, p0_pile, p1_pile, rng_before,
+                        reg, game, act, 0, observer, p0_pile, p1_pile, rng_before,
                     ))
             {
                 return Some(idx);
@@ -3992,7 +3995,7 @@ fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
     let mut tree = SoTree::new(0, 16);
     let k_a = SemanticMoveKey::pack(1, 10, 0, 0);
     let k_b = SemanticMoveKey::pack(1, 11, 1, 0);
-    let legal_reps = [(k_a, 3u8), (k_b, 4u8)];
+    let legal_reps = [(k_a, 3u8, 0u8), (k_b, 4u8, 0u8)];
     let ih = 0x1234_5678_9abc_def0u64;
 
     // Create 5 particle-partitioned observer nodes (`pid = 0..5`) sharing public infoset `ih`.
@@ -4008,6 +4011,7 @@ fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
         tree.edges.push(SoEdge {
             key: k_a,
             action_idx: 3,
+            sub_target: 0,
             prior: 0.5,
             prior_count: 1,
             visits: if pid < 3 { va } else { 2 }, // Start with only 3 qualifying particles!
@@ -4021,6 +4025,7 @@ fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
         tree.edges.push(SoEdge {
             key: k_b,
             action_idx: 4,
+            sub_target: 0,
             prior: 0.5,
             prior_count: 1,
             visits: if pid < 4 { vb } else { 10 },
@@ -4049,7 +4054,7 @@ fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
     let p4_e0 = tree.edges[p4_e1].next_edge as usize;
     tree.edges[p4_e0].visits = 0;
     tree.edges[p4_e1].visits = 2;
-    let mut deltas = [0.0f32; ACTION_SPACE_SIZE];
+    let mut deltas = [0.0f32; MAX_SEMANTIC_EDGES];
     assert!(
         !tree.compute_na_st_mpc_deltas(node_ids[4], &legal_reps, 0.5, &mut deltas),
         "NA-ST-MPC must gate OFF when fewer than 4 particles have visits >= 3"
@@ -5944,6 +5949,7 @@ fn issue16_nucleus_keep_grouped_preserves_split_siblings() {
         tree.edges.push(SoEdge {
             key: k,
             action_idx: a,
+            sub_target: 0,
             prior: 0.0,
             prior_count: 1,
             visits: 0,
@@ -5982,6 +5988,7 @@ fn issue16_sibling_tie_early_stop_guards_all_edge_cases() {
             tree.edges.push(SoEdge {
                 key: k,
                 action_idx: a,
+                sub_target: 0,
                 prior: 0.3,
                 prior_count: 1,
                 visits: v,
@@ -6220,4 +6227,407 @@ fn issue16_lethal_dfs_with_tideseal_stone_explores_non_adjacent_copy() {
         Some((4, a2_idx)),
         "Lethal DFS must find strictly unique 4-ply forced lethal starting with Play(A2) under TidesealStone"
     );
+}
+
+#[test]
+fn issue15_so_tree_splits_multi_rl_target_conserves_prior_and_exit_max_sub() {
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::CharEntityInst;
+
+    let reg = &REGISTRY_V2;
+    let divine_relic = reg.find_entity(332011).expect("332011 Divine Relic");
+    let bandana = reg.find_entity(312001).expect("312001 Bandana");
+    let cards = [332004u32; 30];
+
+    let mut g = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        301,
+    )
+    .expect("game");
+    g.state.phase = PhaseKind::Action;
+    g.state.waiting = WaitingV2::Action { who: 0 };
+    g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+    g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+    g.state.players[0].dice = DicePoolV2::EMPTY;
+    g.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    g.state.next_uid = g.state.next_uid.max(800);
+    g.state.players[0].hands.clear();
+    g.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: divine_relic,
+        ..CardInst::default()
+    });
+    g.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(820),
+            def_idx: bandana,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(bandana)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g.state);
+
+    let rl_src = IDX_PLAY_BASE + 1; // hand 0, target slot 1 (char 0)
+    let mut lp = [-10.0f32; ACTION_SPACE_SIZE];
+    lp[rl_src] = -0.5;
+    lp[IDX_DECLARE_END] = -1.5;
+    let bits = (1u128 << rl_src) | (1u128 << IDX_DECLARE_END);
+    let mut tree = SoTree::new(0, 8);
+    tree.expand_node_game(0, 0, reg, &g, &lp, bits, 0.0);
+
+    let mut split_edges = Vec::new();
+    let mut ei = tree.nodes[0].first_edge;
+    while ei >= 0 {
+        let e = &tree.edges[ei as usize];
+        if e.action_idx as usize == rl_src {
+            split_edges.push((e.sub_target, e.key, e.prior));
+        }
+        ei = e.next_edge;
+    }
+    split_edges.sort_by_key(|&(st, _, _)| st);
+    assert_eq!(split_edges.len(), 2, "332011 must split into 2 edges");
+    assert_eq!(split_edges[0].0, 2);
+    assert_eq!(split_edges[1].0, 3);
+    assert_ne!(split_edges[0].1, split_edges[1].1);
+    assert_eq!(
+        split_edges[0].1.base_group_key(),
+        split_edges[1].1.base_group_key()
+    );
+    let expected_unsplit_p = 1.0 / (1.0 + (-1.0f32).exp());
+    assert!(
+        (split_edges[0].2 + split_edges[1].2 - expected_unsplit_p).abs() < 1e-5,
+        "split priors must conserve exact unsplit probability mass"
+    );
+
+    // SearchExitTarget takes `max_sub(completed_q)` across sub_targets:
+    // Reward Bandana moving onto slot 2 (`sub_target = 3`) with +0.9 vs slot 1 (`sub_target = 2`) with -0.9.
+    struct BandanaSlot2Eval {
+        bandana_dense: i32,
+    }
+    impl SearchEvaluator for BandanaSlot2Eval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for i in 0..ACTION_SPACE_SIZE {
+                out[i] = if mask[i] > 0.5 {
+                    -0.5
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            out[ACTION_SPACE_SIZE] = 0.0;
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                let ceq = &eq[b * CHAR_EQUIP_SLOTS..(b + 1) * CHAR_EQUIP_SLOTS];
+                let my_slot1 = ceq[4..8].contains(&self.bandana_dense);
+                let my_slot2 = ceq[8..12].contains(&self.bandana_dense);
+                let opp_slot1 = ceq[16..20].contains(&self.bandana_dense);
+                let opp_slot2 = ceq[20..24].contains(&self.bandana_dense);
+                row[ACTION_SPACE_SIZE] = if my_slot2 || opp_slot1 {
+                    0.9
+                } else if my_slot1 || opp_slot2 {
+                    -0.9
+                } else {
+                    0.0
+                };
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_vec: &[f32],
+            _mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+        }
+    }
+    let eval = BandanaSlot2Eval {
+        bandana_dense: retaim_core::encoder::ENTITY_ID_BASE + i32::from(bandana),
+    };
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 12,
+        max_considered_actions: 16,
+        ..BeliefSearchConfig::default()
+    };
+    let mut cache = MatchEvalCache::with_capacity(64);
+    let exit = belief_puct_search_blind_exit_with_eval_cache(
+        reg,
+        &g,
+        &eval,
+        cfg,
+        11,
+        4.0,
+        Some(&mut cache),
+    );
+    assert!(exit.policy_valid);
+    assert_eq!(exit.decision.action_idx, rl_src);
+    assert_eq!(exit.decision.sub_target, 3);
+    assert!(
+        exit.pi_exit[rl_src] > 0.85 && exit.pi_exit[rl_src] > exit.pi_exit[IDX_DECLARE_END] * 5.0,
+        "SearchExitTarget must take max_sub(completed_q), got pi_exit[rl_src]={} vs pi_exit[end]={}",
+        exit.pi_exit[rl_src],
+        exit.pi_exit[IDX_DECLARE_END]
+    );
+}
+
+#[test]
+fn issue15_lethal_dfs_finds_non_default_sub_target_3130031_and_332010() {
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{CharEntityInst, SummonInst};
+
+    let reg = &REGISTRY_V2;
+    let kohola = reg.find_entity(313003).expect("313003 Koholasaurus");
+    let melody = reg.find_entity(112011).expect("112011 MelodyLoop");
+    let oz = reg.find_entity(114011).expect("114011 Oz");
+    let master_wpn = reg.find_entity(332010).expect("332010 Master of Weaponry");
+    let sword = reg.find_entity(311501).expect("311501 TravelersHandySword");
+    let cards = [332004u32; 30];
+
+    // 1. Koholasaurus Spiritway: summon 0 = MelodyLoop (heal only), summon 1 = Oz (1 Electro DMG).
+    //    Opp active has 1 HP (standbys dead). ONLY sub_target=2 finishes opp in 1 ply!
+    let mut g_koh = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        401,
+    )
+    .expect("game");
+    g_koh.state.phase = PhaseKind::Action;
+    g_koh.state.waiting = WaitingV2::Action { who: 0 };
+    g_koh.state.players[0].active_char_uid = g_koh.state.players[0].characters[0].uid;
+    g_koh.state.players[1].active_char_uid = g_koh.state.players[1].characters[0].uid;
+    g_koh.state.players[1].characters[0].hp = 1;
+    g_koh.state.players[1].characters[1].hp = 0;
+    g_koh.state.players[1].characters[1].alive = false;
+    g_koh.state.players[1].characters[2].hp = 0;
+    g_koh.state.players[1].characters[2].alive = false;
+    g_koh.state.players[0].dice = DicePoolV2::EMPTY;
+    g_koh.state.players[0].dice.add(DiceKind::OmniOrAligned, 1);
+    g_koh.state.next_uid = g_koh.state.next_uid.max(900);
+    g_koh.state.players[0].hands.clear();
+    g_koh.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(901),
+            def_idx: kohola,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(kohola)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_koh.state.players[0].summons.clear();
+    for (i, &sd) in [melody, oz].iter().enumerate() {
+        g_koh.state.players[0].summons.push(SummonInst {
+            uid: Uid(910 + i as u16),
+            def_idx: sd,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sd)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..SummonInst::default()
+        });
+    }
+    g_koh.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_koh.state);
+    let lethal_koh = find_forced_lethal_line_with_sub(reg, &g_koh, 0, 3, 2048, 500);
+    assert_eq!(
+        lethal_koh.and_then(|(d, pv)| pv.first().copied().map(|p| (d, p))),
+        Some((1, (IDX_TECHNIQUE, 2))),
+        "Koholasaurus Spiritway must find 1-ply lethal targeting Oz (sub_target=2)"
+    );
+    let raw_koh = choose_raw_tactical_action_with_sub(
+        reg,
+        &g_koh,
+        0,
+        g_koh.legal_action_bits(reg),
+        &[0.0f32; ACTION_SPACE_SIZE],
+    );
+    assert_eq!(
+        raw_koh,
+        (IDX_TECHNIQUE, 2, true),
+        "choose_raw_tactical_action_with_sub must preserve Koholasaurus sub_target=2"
+    );
+
+    // 2. 332010 Master of Weaponry: Diluc? Use 3 sword chars [Kaeya(0), Xingqiu(1), Keqing(2)]:
+    //    Keqing (slot 2, active, 3 Omni exact, E=3 DMG natively, w/ sword=4 DMG).
+    //    Opp active HP = 4 (standbys dead). Keqing E (3) misses lethal!
+    //    ONLY sub_target = 3 (transferring sword to active Keqing!) enables 4 DMG lethal in 2 plies!
+    let mut g_wpn = GameV2::new_game(
+        reg,
+        [1103, 1202, 1403],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        402,
+    )
+    .expect("game");
+    g_wpn.state.phase = PhaseKind::Action;
+    g_wpn.state.waiting = WaitingV2::Action { who: 0 };
+    g_wpn.state.players[0].active_char_uid = g_wpn.state.players[0].characters[2].uid;
+    g_wpn.state.players[1].active_char_uid = g_wpn.state.players[1].characters[0].uid;
+    g_wpn.state.players[1].characters[0].hp = 4;
+    g_wpn.state.players[1].characters[1].hp = 0;
+    g_wpn.state.players[1].characters[1].alive = false;
+    g_wpn.state.players[1].characters[2].hp = 0;
+    g_wpn.state.players[1].characters[2].alive = false;
+    g_wpn.state.players[0].dice = DicePoolV2::EMPTY;
+    g_wpn.state.players[0].dice.add(DiceKind::OmniOrAligned, 3);
+    g_wpn.state.next_uid = g_wpn.state.next_uid.max(800);
+    g_wpn.state.players[0].hands.clear();
+    g_wpn.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: master_wpn,
+        ..CardInst::default()
+    });
+    g_wpn.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(810),
+            def_idx: sword,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sword)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_wpn.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_wpn.state);
+    let lethal_wpn = find_forced_lethal_line_with_sub(reg, &g_wpn, 0, 3, 2048, 500);
+    assert_eq!(
+        lethal_wpn.and_then(|(d, pv)| pv.first().copied().map(|p| (d, p))),
+        Some((2, (IDX_PLAY_BASE + 1, 3))),
+        "332010 must find 2-ply forced lethal transferring sword to active Keqing (sub_target=3)"
+    );
+    let raw_wpn = choose_raw_tactical_action_with_sub(
+        reg,
+        &g_wpn,
+        0,
+        g_wpn.legal_action_bits(reg),
+        &[0.0f32; ACTION_SPACE_SIZE],
+    );
+    assert_eq!(
+        raw_wpn,
+        (IDX_PLAY_BASE + 1, 3, true),
+        "choose_raw_tactical_action_with_sub must preserve 332010 sub_target=3"
+    );
+}
+
+#[test]
+fn issue15_sibling_tie_early_stop_distinguishes_sub_target_but_merges_run_occ() {
+    let mut tree = SoTree::new(0, 8);
+    let key_sub2_ro0 = SemanticMoveKey::pack_full(1, 42, 1, 0, 2, 0, false, false, 0);
+    let key_sub3_ro0 = SemanticMoveKey::pack_full(1, 42, 1, 0, 3, 0, false, false, 0);
+    let key_sub2_ro1 = SemanticMoveKey::pack_full(1, 42, 1, 0, 2, 1, false, false, 0);
+    assert_eq!(key_sub2_ro0.base_group_key(), key_sub3_ro0.base_group_key());
+    assert_ne!(
+        key_sub2_ro0.run_occ_group_key(),
+        key_sub3_ro0.run_occ_group_key()
+    );
+    assert_eq!(
+        key_sub2_ro0.run_occ_group_key(),
+        key_sub2_ro1.run_occ_group_key()
+    );
+    for (ei, (sub, key)) in [
+        (2u8, key_sub2_ro0),
+        (3u8, key_sub3_ro0),
+        (2u8, key_sub2_ro1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tree.edges.push(SoEdge {
+            action_idx: (IDX_PLAY_BASE + 1 + ei) as u8,
+            sub_target: sub,
+            key,
+            prior: 0.33,
+            prior_count: 1,
+            visits: 200,
+            in_flight: 0,
+            avail_count: 200,
+            value_sum: 200.0 * 0.25,
+            first_child: -1,
+            next_edge: -1,
+        });
+    }
+    let def_pen = [false; 3];
+    // Distinct sub_targets (2 vs 3) must NOT early-stop even when candidates.len() == 2.
+    assert!(!sibling_tie_early_stop(
+        &[(IDX_PLAY_BASE + 1, 0), (IDX_PLAY_BASE + 2, 1)],
+        &tree,
+        &def_pen,
+        IDX_PLAY_BASE + 1,
+        0,
+        1,
+        0.25,
+        0.25,
+        200,
+        200,
+        None,
+        false,
+    ));
+    // Same sub_target differing only in run_occ MUST early-stop.
+    assert!(sibling_tie_early_stop(
+        &[(IDX_PLAY_BASE + 1, 0), (IDX_PLAY_BASE + 3, 2)],
+        &tree,
+        &def_pen,
+        IDX_PLAY_BASE + 1,
+        0,
+        2,
+        0.25,
+        0.25,
+        200,
+        200,
+        None,
+        false,
+    ));
 }

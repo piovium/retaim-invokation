@@ -1243,3 +1243,231 @@ fn aot_hand_order_sensitive_and_multi_rl_target_flags() {
         "MULTI_RL_TARGET must match exact 4 skills"
     );
 }
+
+#[test]
+fn issue15_multi_rl_target_core_332010_332011_17092_3130031() {
+    use retaim_core::action::{
+        IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_TECHNIQUE, PLAY_TARGETS_PER_CARD,
+    };
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{CardInst, CharEntityInst, SummonInst};
+    use retaim_core::v2::types::Uid;
+
+    let reg = &REGISTRY_V2;
+    let master_wpn = reg.find_entity(332010).expect("332010 Master of Weaponry");
+    let divine_relic = reg
+        .find_entity(332011)
+        .expect("332011 Blessing of the Divine Relic");
+    let sword = reg.find_entity(311501).expect("311501 TravelersHandySword");
+    let bandana = reg.find_entity(312001).expect("312001 AdventurersBandana");
+    let kohola = reg.find_entity(313003).expect("313003 Koholasaurus");
+    let melody = reg.find_entity(112011).expect("112011 MelodyLoop");
+    let oz = reg.find_entity(114011).expect("114011 Oz");
+    let grapple = reg.find_entity(117091).expect("117091 GrappleLink");
+    let blessing = reg.find_entity(117092).expect("117092 NightsoulsBlessing");
+
+    // 1. 332010 Master of Weaponry: 1 src sword -> 2 compatible sword recipients (slots 1 and 2).
+    //    Also test duplicate 332010 in hand and weapon-type mismatch (Bow in slot 2).
+    let mut g_wpn = start_action_game_v2([1103, 1202, 1403], [1101, 1201, 1501], 201);
+    fill_omni(&mut g_wpn, 0, 8);
+    g_wpn.state.next_uid = g_wpn.state.next_uid.max(800);
+    g_wpn.state.players[0].hands.clear();
+    g_wpn.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: master_wpn,
+        ..CardInst::default()
+    });
+    g_wpn.state.players[0].hands.push(CardInst {
+        uid: Uid(802),
+        def_idx: master_wpn,
+        ..CardInst::default()
+    });
+    g_wpn.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(810),
+            def_idx: sword,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sword)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_wpn.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_wpn.state);
+    assert!(g_wpn.has_multi_rl_target_action(reg, 0));
+    let rl_wpn_s0 = IDX_PLAY_BASE + 1; // hand 0, target slot 1 (char 0)
+    let mut subs = [0u8; 4];
+    let n_subs = g_wpn.legal_sub_targets_for_rl_action(reg, 0, rl_wpn_s0, &mut subs);
+    assert_eq!(&subs[..n_subs], &[2, 3], "sword must target slots 1 or 2");
+    for &(st, dst) in &[(2u8, 1usize), (3u8, 2usize)] {
+        let mut sim = g_wpn;
+        let out = sim.step_rl_sub(reg, Action::from_index(rl_wpn_s0, false).unwrap(), st);
+        assert!(!out.terminal);
+        assert!(
+            sim.state.players[0].characters[dst]
+                .entities
+                .iter()
+                .any(|e| e.def_idx == sword),
+            "332010 sub_target={st} must transfer sword to slot {dst}"
+        );
+        assert!(
+            !sim.state.players[0].characters[0]
+                .entities
+                .iter()
+                .any(|e| e.def_idx == sword)
+        );
+    }
+
+    // Weapon-type mismatch: slot 2 is Bow (1101 Ganyu) -> only sub_target=2 (slot 1 sword) is legal.
+    let mut g_mis = start_action_game_v2([1103, 1202, 1101], [1101, 1201, 1501], 202);
+    fill_omni(&mut g_mis, 0, 8);
+    g_mis.state.next_uid = g_mis.state.next_uid.max(800);
+    g_mis.state.players[0].hands.clear();
+    g_mis.state.players[0].hands.push(CardInst {
+        uid: Uid(801),
+        def_idx: master_wpn,
+        ..CardInst::default()
+    });
+    g_mis.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(810),
+            def_idx: sword,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sword)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_mis.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_mis.state);
+    let n_mis = g_mis.legal_sub_targets_for_rl_action(reg, 0, rl_wpn_s0, &mut subs);
+    assert_eq!(
+        &subs[..n_mis],
+        &[2],
+        "Bow char must not be legal sword recipient"
+    );
+
+    // 2. 332011 Blessing of the Divine Relic: all 6 ordered (src, dst) artifact transfers.
+    for src in 0..3usize {
+        let mut g_art = start_action_game_v2([1103, 1202, 1101], [1101, 1201, 1501], 203);
+        fill_omni(&mut g_art, 0, 8);
+        g_art.state.next_uid = g_art.state.next_uid.max(800);
+        g_art.state.players[0].hands.clear();
+        g_art.state.players[0].hands.push(CardInst {
+            uid: Uid(801),
+            def_idx: divine_relic,
+            ..CardInst::default()
+        });
+        g_art.state.players[0].characters[src]
+            .entities
+            .push(CharEntityInst {
+                uid: Uid(820),
+                def_idx: bandana,
+                vars: compute_inserted_vars(
+                    reg.entities[usize::from(bandana)].var_configs,
+                    None,
+                    &[],
+                    false,
+                ),
+                ..CharEntityInst::default()
+            });
+        g_art.state.players[0].listen_dirty = true;
+        ensure_listen_masks(reg, &mut g_art.state);
+        let rl_src = IDX_PLAY_BASE + src + 1;
+        let n_art = g_art.legal_sub_targets_for_rl_action(reg, 0, rl_src, &mut subs);
+        assert_eq!(n_art, 2, "artifact on slot {src} must have 2 recipients");
+        for &st in &subs[..n_art] {
+            let dst = usize::from(st - 1);
+            assert_ne!(dst, src);
+            let mut sim = g_art;
+            let _ = sim.step_rl_sub(reg, Action::from_index(rl_src, false).unwrap(), st);
+            assert!(
+                sim.state.players[0].characters[dst]
+                    .entities
+                    .iter()
+                    .any(|e| e.def_idx == bandana),
+                "332011 src={src} -> dst={dst} must transfer artifact"
+            );
+            assert!(
+                !sim.state.players[0].characters[src]
+                    .entities
+                    .iter()
+                    .any(|e| e.def_idx == bandana)
+            );
+        }
+    }
+
+    // 3. 17092 Kinich CanopyHunterRidingHigh: all 3 sub_targets (1=self, 2=mate1, 3=mate2).
+    let mut g_kin = start_action_game_v2([1709, 1301, 1401], [1101, 1201, 1501], 204);
+    fill_omni(&mut g_kin, 0, 8);
+    let kin_uid = g_kin.state.players[0].characters[0].uid;
+    let n_kin = g_kin.legal_sub_targets_for_rl_action(reg, 0, IDX_SKILL_BASE + 1, &mut subs);
+    assert_eq!(&subs[..n_kin], &[1, 2, 3]);
+    for &(st, expected_slot) in &[(1u8, 0usize), (2u8, 1usize), (3u8, 2usize)] {
+        let mut sim = g_kin;
+        let _ = sim.step_rl_sub(reg, Action::UseSkill(1), st);
+        assert_eq!(
+            sim.state.players[0].characters[expected_slot].uid, kin_uid,
+            "Kinich sub_target={st} must place Kinich at slot {expected_slot}"
+        );
+        assert!(
+            sim.state.players[0].characters[expected_slot]
+                .entities
+                .iter()
+                .any(|e| e.def_idx == grapple || e.def_idx == blessing)
+        );
+        assert_eq!(sim.state.players[1].characters[0].hp, 11);
+    }
+
+    // 4. 3130031 Koholasaurus Spiritway: 4 summons -> sub_targets [1, 2, 3, 4], triggers exact slot.
+    let mut g_koh = start_action_game_v2([1103, 1202, 1101], [1101, 1201, 1501], 205);
+    fill_omni(&mut g_koh, 0, 8);
+    g_koh.state.next_uid = g_koh.state.next_uid.max(900);
+    g_koh.state.players[0].characters[0]
+        .entities
+        .push(CharEntityInst {
+            uid: Uid(901),
+            def_idx: kohola,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(kohola)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g_koh.state.players[0].summons.clear();
+    for (i, &sd) in [melody, oz, melody, oz].iter().enumerate() {
+        g_koh.state.players[0].summons.push(SummonInst {
+            uid: Uid(910 + i as u16),
+            def_idx: sd,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(sd)].var_configs,
+                None,
+                &[],
+                false,
+            ),
+            ..SummonInst::default()
+        });
+    }
+    g_koh.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g_koh.state);
+    let n_koh = g_koh.legal_sub_targets_for_rl_action(reg, 0, IDX_TECHNIQUE, &mut subs);
+    assert_eq!(&subs[..n_koh], &[1, 2, 3, 4]);
+    // sub_target=1 triggers MelodyLoop (no DMG to opp); sub_target=2 triggers Oz (1 Electro DMG!).
+    let mut sim_m = g_koh;
+    let _ = sim_m.step_rl_sub(reg, Action::from_index(IDX_TECHNIQUE, false).unwrap(), 1);
+    assert_eq!(sim_m.state.players[1].characters[0].hp, 12);
+    assert_eq!(sim_m.state.players[0].summons.as_slice()[0].vars[1], 1);
+    let mut sim_o = g_koh;
+    let _ = sim_o.step_rl_sub(reg, Action::from_index(IDX_TECHNIQUE, false).unwrap(), 2);
+    assert_eq!(sim_o.state.players[1].characters[0].hp, 11);
+    assert_eq!(sim_o.state.players[0].summons.as_slice()[1].vars[1], 1);
+    let _ = PLAY_TARGETS_PER_CARD;
+}

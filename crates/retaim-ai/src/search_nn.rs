@@ -3,7 +3,9 @@
 //
 // Thin Burn (`&RetaimNet, &Device`) convenience facade over zero-Burn `retaim_search::search_nn`.
 
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use burn::prelude::*;
 use retaim_core::v2::defs::RegistryV2;
@@ -15,6 +17,7 @@ use crate::model::RetaimNet;
 
 /// Run Gumbel Sequential Halving (`g = 0` at test time) + Belief-Sampled SO-ISMCTS search,
 /// returning a strictly legal RL action index `0..ACTION_SPACE_SIZE`.
+#[cfg(test)]
 pub fn belief_puct_search(
     reg: &RegistryV2,
     game: &GameV2,
@@ -31,6 +34,7 @@ pub fn belief_puct_search(
 
 /// Deadline-bounded Gumbel Sequential Halving + Belief-Sampled SO-ISMCTS search
 /// (accepts an explicit `Option<Instant>` deadline derived from live `SSERpc.timer`).
+#[cfg(test)]
 pub fn belief_puct_search_with_deadline(
     reg: &RegistryV2,
     game: &GameV2,

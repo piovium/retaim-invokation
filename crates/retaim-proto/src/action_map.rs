@@ -146,6 +146,24 @@ pub fn rl_index_to_pb_response(
     rl_index_to_pb_response_with_pv(state, my_who, req, chosen_rl_idx, None)
 }
 
+/// Extract concrete 1-based `sub_target` slot (`1..=4`) from a protobuf action
+/// (`targets[1]` for `PlayCard` with `>= 2` targets; `target_ids[0]` for `UseSkill`).
+pub(crate) fn pb_action_sub_target(
+    pm: &pb::PlayerState,
+    po: &pb::PlayerState,
+    a: &pb::Action,
+) -> u8 {
+    match a.action.as_ref() {
+        Some(pb::action::Action::PlayCard(pc)) if pc.target_ids.len() >= 2 => {
+            pb_target_slot(pm, po, pc.target_ids[1]) as u8
+        }
+        Some(pb::action::Action::UseSkill(sk)) if !sk.target_ids.is_empty() => {
+            pb_target_slot(pm, po, sk.target_ids[0]) as u8
+        }
+        _ => 0,
+    }
+}
+
 /// PV-aware variant of [`rl_index_to_pb_response`] passing SO-ISMCTS's predicted next action
 /// to [`crate::dice_opt::choose_optimal_used_dice_with_pv`].
 pub fn rl_index_to_pb_response_with_pv(
@@ -153,6 +171,28 @@ pub fn rl_index_to_pb_response_with_pv(
     my_who: usize,
     req: &pb::Request,
     chosen_rl_idx: usize,
+    pv_followup_rl_idx: Option<usize>,
+) -> pb::Response {
+    rl_index_to_pb_response_with_pv_and_sub(
+        state,
+        my_who,
+        req,
+        chosen_rl_idx,
+        0,
+        pv_followup_rl_idx,
+    )
+}
+
+/// Sub-target- and PV-aware variant of [`rl_index_to_pb_response`].
+/// When `chosen_sub_target != 0`, prefers the exact legal `pb::Action` matching
+/// `(chosen_rl_idx, chosen_sub_target)` regardless of protobuf request ordering;
+/// otherwise falls back cleanly to `chosen_sub_target == 0` matching.
+pub fn rl_index_to_pb_response_with_pv_and_sub(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+    chosen_rl_idx: usize,
+    chosen_sub_target: u8,
     pv_followup_rl_idx: Option<usize>,
 ) -> pb::Response {
     let me = my_who & 1;
@@ -163,6 +203,30 @@ pub fn rl_index_to_pb_response_with_pv(
     match (req.request.as_ref(), p_me) {
         (Some(pb::request::Request::Action(act_req)), Some(pm)) => {
             if let Some(po) = p_opp {
+                if chosen_sub_target != 0 {
+                    for (i, a) in act_req.action.iter().enumerate() {
+                        if a.validity == pb::ActionValidity::Valid as i32
+                            && pb_action_to_rl_index(pm, po, a) == Some(chosen_rl_idx)
+                            && pb_action_sub_target(pm, po, a) == chosen_sub_target
+                        {
+                            return pb::Response {
+                                response: Some(pb::response::Response::Action(
+                                    pb::ActionResponse {
+                                        chosen_action_index: i as i32,
+                                        used_dice:
+                                            crate::dice_opt::choose_optimal_used_dice_with_pv(
+                                                pm,
+                                                po,
+                                                act_req,
+                                                a,
+                                                pv_followup_rl_idx,
+                                            ),
+                                    },
+                                )),
+                            };
+                        }
+                    }
+                }
                 let mut first_match: Option<(usize, &pb::Action)> = None;
                 for (i, a) in act_req.action.iter().enumerate() {
                     if a.validity == pb::ActionValidity::Valid as i32

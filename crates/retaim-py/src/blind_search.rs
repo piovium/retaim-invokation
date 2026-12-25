@@ -1283,7 +1283,7 @@ impl PyBatchBlindSearch {
                         res.sp_mask = sp_flag;
                         res.learner_mask = if is_anchor_turn { 0.0 } else { 1.0 };
 
-                        let chosen_idx = if is_anchor_turn {
+                        let (chosen_idx, chosen_sub) = if is_anchor_turn {
                             res.was_anchor = true;
                             res.v_mix = 0.0;
                             res.policy_valid = 0.0;
@@ -1295,11 +1295,13 @@ impl PyBatchBlindSearch {
                                 break;
                             };
                             let cand = a_raw.max(0) as usize;
-                            if cand < ACTION_SPACE_SIZE && ((env.legal_bits >> cand) & 1) != 0 {
-                                cand
-                            } else {
-                                env.legal_bits.trailing_zeros() as usize
-                            }
+                            let a =
+                                if cand < ACTION_SPACE_SIZE && ((env.legal_bits >> cand) & 1) != 0 {
+                                    cand
+                                } else {
+                                    env.legal_bits.trailing_zeros() as usize
+                                };
+                            (a, 0)
                         } else {
                             let sseed = env
                                 .rng
@@ -1323,31 +1325,42 @@ impl PyBatchBlindSearch {
                             res.policy_valid = if target.policy_valid { 1.0 } else { 0.0 };
                             res.used_lethal = target.decision.used_lethal;
                             if target.decision.used_lethal || !target.policy_valid {
-                                target.decision.action_idx
+                                (target.decision.action_idx, target.decision.sub_target)
                             } else {
-                                sample_action_from_pi(
+                                let a = sample_action_from_pi(
                                     &target.pi_exit,
                                     env.legal_bits,
                                     sample_temp,
                                     &mut env.rng,
-                                )
+                                );
+                                let sub = if a == target.decision.action_idx {
+                                    target.decision.sub_target
+                                } else {
+                                    target
+                                        .decision
+                                        .top_candidates
+                                        .iter()
+                                        .find(|c| c.action_idx == a && c.visits > 0)
+                                        .map_or(0, |c| c.sub_target)
+                                };
+                                (a, sub)
                             }
                         };
 
-                        let act_idx = if chosen_idx < ACTION_SPACE_SIZE
+                        let (act_idx, act_sub) = if chosen_idx < ACTION_SPACE_SIZE
                             && ((env.legal_bits >> chosen_idx) & 1) != 0
                         {
-                            chosen_idx
+                            (chosen_idx, chosen_sub)
                         } else if env.legal_bits != 0 {
-                            env.legal_bits.trailing_zeros() as usize
+                            (env.legal_bits.trailing_zeros() as usize, 0)
                         } else {
-                            IDX_DECLARE_END
+                            (IDX_DECLARE_END, 0)
                         };
                         res.action = act_idx as i32;
                         if let Some(act) =
                             Action::from_index(act_idx, env.game.state.waiting.is_choose_active())
                         {
-                            env.game.step_rl(reg, act);
+                            env.game.step_rl_sub(reg, act, act_sub);
                         }
                         env.step_counter = env.step_counter.saturating_add(1);
                         env.legal_bits = advance_forced_states(&mut env.game);
@@ -1967,17 +1980,17 @@ impl PyBatchBlindSearch {
                             if broker_ref.is_aborted() {
                                 break;
                             }
-                            let act_idx = if dec.action_idx < ACTION_SPACE_SIZE
+                            let (act_idx, act_sub) = if dec.action_idx < ACTION_SPACE_SIZE
                                 && ((legal_bits >> dec.action_idx) & 1) != 0
                             {
-                                dec.action_idx
+                                (dec.action_idx, dec.sub_target)
                             } else {
-                                legal_bits.trailing_zeros() as usize
+                                (legal_bits.trailing_zeros() as usize, 0)
                             };
                             if let Some(act) =
                                 Action::from_index(act_idx, game.state.waiting.is_choose_active())
                             {
-                                game.step_rl(reg, act);
+                                game.step_rl_sub(reg, act, act_sub);
                             }
                             step_counter = step_counter.saturating_add(1);
                             legal_bits = advance_forced_states(&mut game);

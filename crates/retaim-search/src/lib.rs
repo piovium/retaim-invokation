@@ -24,5 +24,6 @@ pub use search_nn::{
     belief_puct_search_blind_exit_with_eval_cache,
     belief_puct_search_detailed_masked_with_evidence_eval,
     belief_puct_search_detailed_masked_with_evidence_eval_cache, choose_raw_tactical_action,
-    find_forced_lethal_line, iterative_deepening_lethal_dfs_bounded,
+    choose_raw_tactical_action_with_sub, find_forced_lethal_line, find_forced_lethal_line_with_sub,
+    iterative_deepening_lethal_dfs_bounded, iterative_deepening_lethal_dfs_bounded_sub,
 };

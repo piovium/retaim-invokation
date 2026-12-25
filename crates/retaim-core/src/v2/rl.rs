@@ -214,16 +214,53 @@ pub(crate) fn target_uid_to_rl_slot(
 /// (preferring the first non-self target for single-target innate `UseSkill`s, with self fallback).
 #[inline]
 fn select_rl_legal_action(
+    reg: &RegistryV2,
     state: &GameStateV2,
     who: u8,
     legal: &[LegalActionV2],
     target_idx: usize,
+    sub_target: u8,
 ) -> Option<LegalActionV2> {
+    use super::defs::skill_flag;
     let active_uid = state.players[(who & 1) as usize]
         .active_slot()
         .map_or(Uid::NONE, |s| {
             state.players[(who & 1) as usize].characters[s].uid
         });
+    if sub_target != 0 {
+        for &la in legal {
+            if legal_action_v2_to_rl_index(state, who, &la) != Some(target_idx) {
+                continue;
+            }
+            let matched = match la {
+                LegalActionV2::UseSkill {
+                    skill_idx,
+                    targets,
+                    target_len,
+                    ..
+                } => {
+                    (reg.skills[usize::from(skill_idx)].flags & skill_flag::MULTI_RL_TARGET) != 0
+                        && target_len >= 1
+                        && target_uid_to_rl_slot(state, who, targets, 1) == sub_target
+                }
+                LegalActionV2::PlayCard {
+                    play_skill,
+                    targets,
+                    target_len,
+                    ..
+                } => {
+                    (reg.skills[usize::from(play_skill)].flags & skill_flag::MULTI_RL_TARGET) != 0
+                        && target_len >= 2
+                        && target_uid_to_rl_slot(state, who, [targets[1], Uid::NONE], 1)
+                            == sub_target
+                }
+                _ => false,
+            };
+            if matched {
+                return Some(la);
+            }
+        }
+    }
     let mut self_fallback: Option<LegalActionV2> = None;
     for &la in legal {
         if legal_action_v2_to_rl_index(state, who, &la) != Some(target_idx) {
@@ -358,7 +395,13 @@ impl GameV2 {
     /// Step the match using a unified RL `Action`, recording observable action history and
     /// guaranteeing safe fallback to a legal action if an out-of-mask action is passed.
     pub fn step_rl(&mut self, reg: &RegistryV2, action: Action) -> StepOutcome {
-        self.step_rl_with_nums(reg, &DEFAULT_FAST_OP_NUMS, action)
+        self.step_rl_with_nums_sub(reg, &DEFAULT_FAST_OP_NUMS, action, 0)
+    }
+
+    /// Step the match using a unified RL `Action` plus an optional concrete `sub_target`
+    /// (`1..=4` for `MULTI_RL_TARGET` actions; `0` = canonical default).
+    pub fn step_rl_sub(&mut self, reg: &RegistryV2, action: Action, sub_target: u8) -> StepOutcome {
+        self.step_rl_with_nums_sub(reg, &DEFAULT_FAST_OP_NUMS, action, sub_target)
     }
 
     /// Step the match using a unified RL `Action` under a caller-supplied `FastOpNums` override table.
@@ -367,6 +410,17 @@ impl GameV2 {
         reg: &RegistryV2,
         nums: &FastOpNums,
         action: Action,
+    ) -> StepOutcome {
+        self.step_rl_with_nums_sub(reg, nums, action, 0)
+    }
+
+    /// Step the match using a unified RL `Action`, `FastOpNums`, and optional `sub_target`.
+    pub fn step_rl_with_nums_sub(
+        &mut self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        action: Action,
+        sub_target: u8,
     ) -> StepOutcome {
         if self.state.is_terminal() {
             return StepOutcome {
@@ -454,12 +508,21 @@ impl GameV2 {
                 } else {
                     let target_idx = action.to_index().unwrap_or(IDX_DECLARE_END);
                     let chosen = self
-                        .resolve_single_rl_action_with_nums(reg, nums, who, target_idx)
+                        .resolve_single_rl_action_with_nums_sub(
+                            reg, nums, who, target_idx, sub_target,
+                        )
                         .or_else(|| {
                             let mut legal = FixedVec::<LegalActionV2, 128>::new();
                             self.legal_actions_into_with_nums(reg, nums, &mut legal);
-                            select_rl_legal_action(&self.state, who, legal.as_slice(), target_idx)
-                                .or_else(|| legal.as_slice().last().copied())
+                            select_rl_legal_action(
+                                reg,
+                                &self.state,
+                                who,
+                                legal.as_slice(),
+                                target_idx,
+                                sub_target,
+                            )
+                            .or_else(|| legal.as_slice().last().copied())
                         });
                     match chosen {
                         Some(LegalActionV2::UseSkill {
@@ -836,8 +899,14 @@ mod tests {
                     game.legal_actions_into(reg, &mut legal_buf);
                     let mut checked_any = false;
                     for idx in 0..ACTION_SPACE_SIZE {
-                        let via_scan =
-                            select_rl_legal_action(&game.state, who, legal_buf.as_slice(), idx);
+                        let via_scan = select_rl_legal_action(
+                            reg,
+                            &game.state,
+                            who,
+                            legal_buf.as_slice(),
+                            idx,
+                            0,
+                        );
                         let via_direct = game.resolve_single_rl_action(reg, who, idx);
                         assert_eq!(
                             via_direct, via_scan,

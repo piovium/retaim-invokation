@@ -1226,6 +1226,286 @@ impl GameV2 {
         }
     }
 
+    /// Zero-alloc fast check (~3ns) whether `who` currently has any skill/technique/hand card
+    /// carrying `skill_flag::MULTI_RL_TARGET`.
+    #[inline]
+    pub fn has_multi_rl_target_action(&self, reg: &RegistryV2, who: u8) -> bool {
+        let p = &self.state.players[(who & 1) as usize];
+        if let Some(act_slot) = p.active_slot() {
+            let active_ch = &p.characters[act_slot];
+            let cdef = &reg.characters[usize::from(active_ch.def_idx)];
+            for &sidx in cdef.declared_skills {
+                if (reg.skills[usize::from(sidx)].flags & skill_flag::MULTI_RL_TARGET) != 0 {
+                    return true;
+                }
+            }
+            for ce in active_ch.entities.as_slice() {
+                let ts = reg.entities[usize::from(ce.def_idx)].technique_skill;
+                if ts != INVALID_SKILL
+                    && (reg.skills[usize::from(ts)].flags & skill_flag::MULTI_RL_TARGET) != 0
+                {
+                    return true;
+                }
+            }
+        }
+        for hc in p.hands.as_slice() {
+            let ps = reg.entities[usize::from(hc.def_idx)].play_skill;
+            if ps != INVALID_SKILL
+                && (reg.skills[usize::from(ps)].flags & skill_flag::MULTI_RL_TARGET) != 0
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Populate `out` with sorted distinct legal non-zero `sub_target` slots (`1..=4`)
+    /// for a `MULTI_RL_TARGET` action matching `rl_idx` (zero heap allocs).
+    /// Returns `0` for all non-multi-target actions.
+    pub fn legal_sub_targets_for_rl_action(
+        &self,
+        reg: &RegistryV2,
+        who: u8,
+        rl_idx: usize,
+        out: &mut [u8; 4],
+    ) -> usize {
+        self.legal_sub_targets_for_rl_action_with_nums(reg, &DEFAULT_FAST_OP_NUMS, who, rl_idx, out)
+    }
+
+    pub(crate) fn legal_sub_targets_for_rl_action_with_nums(
+        &self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        who: u8,
+        rl_idx: usize,
+        out: &mut [u8; 4],
+    ) -> usize {
+        use crate::action::{
+            IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_TECHNIQUE, IDX_TUNE_BASE, PLAY_TARGETS_PER_CARD,
+        };
+        if !matches!(self.state.waiting, WaitingV2::Action { who: w } if w == who)
+            || !self.has_multi_rl_target_action(reg, who)
+        {
+            return 0;
+        }
+        let p = &self.state.players[(who & 1) as usize];
+        let Some(act_slot) = p.active_slot() else {
+            return 0;
+        };
+        let active_ch = &p.characters[act_slot];
+        let useful_mask = p.useful_elem_mask(reg);
+        let mut mod_scratch: Option<GameStateV2> = None;
+        let mut n = 0usize;
+
+        if (IDX_SKILL_BASE..IDX_PLAY_BASE).contains(&rl_idx) || rl_idx == IDX_TECHNIQUE {
+            if is_skill_disabled(reg, active_ch) {
+                return 0;
+            }
+            let want_tech = rl_idx == IDX_TECHNIQUE;
+            let want_slot = if want_tech {
+                0u8
+            } else {
+                (rl_idx - IDX_SKILL_BASE) as u8
+            };
+            let mut tech_slot = 0u8;
+            let mut innate_slot = 0u8;
+            let skills = initiative_skills_of_player(reg, &self.state, who, false);
+            for &(caller_uid, caller_def_idx, skill_idx, is_technique) in skills.iter() {
+                let slot = if is_technique {
+                    let s = tech_slot;
+                    tech_slot += 1;
+                    s
+                } else {
+                    let s = innate_slot;
+                    innate_slot += 1;
+                    s
+                };
+                if is_technique != want_tech || (!want_tech && slot != want_slot) {
+                    continue;
+                }
+                let sk = &reg.skills[skill_idx as usize];
+                if (sk.flags & skill_flag::MULTI_RL_TARGET) == 0 {
+                    if want_tech {
+                        continue;
+                    }
+                    return 0;
+                }
+                let Some(ic) = sk.init_cfg else {
+                    continue;
+                };
+                let caller_area = EntityArea {
+                    who,
+                    kind: AreaKind::Characters,
+                    host_uid: if is_technique {
+                        active_ch.uid
+                    } else {
+                        Uid::NONE
+                    },
+                };
+                let skill_ref = SkillRef {
+                    caller_uid,
+                    caller_area,
+                    caller_def_idx,
+                    skill_idx,
+                    owner_kind: sk.owner_kind,
+                    skill_kind: sk.skill_kind,
+                    ..SkillRef::default()
+                };
+                let (is_charged, is_plunging) =
+                    is_charged_plunging(reg, &self.state, who, skill_idx, PlungingKind::Eligible);
+                let candidates = get_skill_target_candidates(reg, &self.state, who, skill_idx);
+                for &(targets, target_len) in candidates.iter() {
+                    if target_len == 0 {
+                        continue;
+                    }
+                    let st = super::rl::target_uid_to_rl_slot(&self.state, who, targets, 1);
+                    if st == 0 || out[..n].contains(&st) {
+                        continue;
+                    }
+                    if !eval_filter_readonly(
+                        reg,
+                        &self.state,
+                        skill_ref,
+                        who,
+                        targets,
+                        target_len,
+                        is_charged,
+                        is_plunging,
+                    ) {
+                        continue;
+                    }
+                    let target_uid = targets[0];
+                    let target_area = find_entity_info(reg, &self.state, target_uid)
+                        .map_or(EntityArea::NONE, |i| i.area);
+                    let mod_arg = ModifyActionArg {
+                        who,
+                        action_kind: if is_technique { 3 } else { 2 },
+                        card_or_skill_uid: caller_uid,
+                        card_or_skill_def: caller_def_idx,
+                        skill_idx,
+                        caller_uid,
+                        caller_area,
+                        target_uid,
+                        target_area,
+                        cost: ic.required_cost,
+                        is_fast: ic.should_fast,
+                        is_charged,
+                        is_plunging,
+                        snapshot_dice_cost: ic.required_cost.dice_total(),
+                    };
+                    let (cost, _is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                        reg,
+                        nums,
+                        mod_arg,
+                        &mut mod_scratch,
+                    );
+                    if can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask)
+                        && n < 4
+                    {
+                        out[n] = st;
+                        n += 1;
+                    }
+                }
+            }
+            out[..n].sort_unstable();
+            return n;
+        }
+
+        if (IDX_PLAY_BASE..IDX_TUNE_BASE).contains(&rl_idx) {
+            let rel = rl_idx - IDX_PLAY_BASE;
+            let hand_idx = rel / PLAY_TARGETS_PER_CARD;
+            let want_tslot = (rel % PLAY_TARGETS_PER_CARD) as u8;
+            let Some(card) = p.hands.get(hand_idx) else {
+                return 0;
+            };
+            let ed = &reg.entities[card.def_idx as usize];
+            if ed.play_skill == INVALID_SKILL {
+                return 0;
+            }
+            let sk = &reg.skills[ed.play_skill as usize];
+            if (sk.flags & skill_flag::MULTI_RL_TARGET) == 0 {
+                return 0;
+            }
+            let (base_cost, _tuning_override, _disable_tuning, _att_effectless) =
+                effective_card_cost(reg, &self.state, who, card.uid, card.def_idx);
+            let should_fast = sk.init_cfg.is_some_and(|c| c.should_fast);
+            let skill_ref = SkillRef {
+                caller_uid: card.uid,
+                caller_area: EntityArea {
+                    who,
+                    kind: AreaKind::Hands,
+                    host_uid: Uid::NONE,
+                },
+                caller_def_idx: card.def_idx,
+                skill_idx: ed.play_skill,
+                owner_kind: sk.owner_kind,
+                skill_kind: sk.skill_kind,
+                ..SkillRef::default()
+            };
+            let candidates =
+                get_play_card_target_candidates(reg, &self.state, who, card.def_idx, ed.play_skill);
+            for &(targets, target_len) in candidates.iter() {
+                if target_len < 2 {
+                    continue;
+                }
+                if super::rl::target_uid_to_rl_slot(&self.state, who, targets, target_len)
+                    != want_tslot
+                {
+                    continue;
+                }
+                let st =
+                    super::rl::target_uid_to_rl_slot(&self.state, who, [targets[1], Uid::NONE], 1);
+                if st == 0 || out[..n].contains(&st) {
+                    continue;
+                }
+                if !eval_filter_readonly(
+                    reg,
+                    &self.state,
+                    skill_ref,
+                    who,
+                    targets,
+                    target_len,
+                    false,
+                    false,
+                ) {
+                    continue;
+                }
+                let target_uid = targets[0];
+                let target_area = find_entity_info(reg, &self.state, target_uid)
+                    .map_or(EntityArea::NONE, |i| i.area);
+                let mod_arg = ModifyActionArg {
+                    who,
+                    action_kind: 1,
+                    card_or_skill_uid: card.uid,
+                    card_or_skill_def: card.def_idx,
+                    skill_idx: ed.play_skill,
+                    caller_uid: card.uid,
+                    caller_area: skill_ref.caller_area,
+                    target_uid,
+                    target_area,
+                    cost: base_cost,
+                    is_fast: should_fast,
+                    is_charged: false,
+                    is_plunging: false,
+                    snapshot_dice_cost: base_cost.dice_total(),
+                };
+                let (cost, _is_fast) = self.precalculate_action_cost_with_scratch_and_nums(
+                    reg,
+                    nums,
+                    mod_arg,
+                    &mut mod_scratch,
+                );
+                if can_afford_action(reg, &self.state, who, active_ch, cost, useful_mask) && n < 4 {
+                    out[n] = st;
+                    n += 1;
+                }
+            }
+            out[..n].sort_unstable();
+            return n;
+        }
+        0
+    }
+
     /// Resolve a single RL action index (`Action::to_index()`) directly without materializing all
     /// legal actions. Returns `None` if the requested index is not directly legal (caller falls
     /// back to `legal_actions_into` for out-of-mask safety).
@@ -1236,15 +1516,16 @@ impl GameV2 {
         who: u8,
         target_idx: usize,
     ) -> Option<LegalActionV2> {
-        self.resolve_single_rl_action_with_nums(reg, &DEFAULT_FAST_OP_NUMS, who, target_idx)
+        self.resolve_single_rl_action_with_nums_sub(reg, &DEFAULT_FAST_OP_NUMS, who, target_idx, 0)
     }
 
-    pub(crate) fn resolve_single_rl_action_with_nums(
+    pub(crate) fn resolve_single_rl_action_with_nums_sub(
         &self,
         reg: &RegistryV2,
         nums: &FastOpNums,
         who: u8,
         target_idx: usize,
+        sub_target: u8,
     ) -> Option<LegalActionV2> {
         use crate::action::{
             IDX_DECLARE_END, IDX_PLAY_BASE, IDX_SKILL_BASE, IDX_SWITCH_BASE, IDX_TECHNIQUE,
@@ -1366,8 +1647,17 @@ impl GameV2 {
                 let (is_charged, is_plunging) =
                     is_charged_plunging(reg, &self.state, who, skill_idx, PlungingKind::Eligible);
                 let candidates = get_skill_target_candidates(reg, &self.state, who, skill_idx);
+                let is_multi = (sk.flags & skill_flag::MULTI_RL_TARGET) != 0;
                 let mut self_fallback: Option<LegalActionV2> = None;
                 for &(targets, target_len) in candidates.iter() {
+                    if sub_target != 0
+                        && is_multi
+                        && (target_len == 0
+                            || super::rl::target_uid_to_rl_slot(&self.state, who, targets, 1)
+                                != sub_target)
+                    {
+                        continue;
+                    }
                     if !eval_filter_readonly(
                         reg,
                         &self.state,
@@ -1423,6 +1713,9 @@ impl GameV2 {
                         cost,
                         is_fast,
                     };
+                    if sub_target != 0 && is_multi {
+                        return Some(act);
+                    }
                     // Match live `action_map.rs` `is_self_skill`: prefer non-self target when available.
                     if !is_technique && target_len == 1 && targets[0] == active_ch.uid {
                         if self_fallback.is_none() {
@@ -1435,6 +1728,9 @@ impl GameV2 {
                 if let Some(fb) = self_fallback {
                     return Some(fb);
                 }
+            }
+            if sub_target != 0 {
+                return self.resolve_single_rl_action_with_nums_sub(reg, nums, who, target_idx, 0);
             }
             return None;
         }
@@ -1471,11 +1767,24 @@ impl GameV2 {
                 skill_kind: sk.skill_kind,
                 ..SkillRef::default()
             };
+            let is_multi = (sk.flags & skill_flag::MULTI_RL_TARGET) != 0;
             let candidates =
                 get_play_card_target_candidates(reg, &self.state, who, card.def_idx, ed.play_skill);
             for &(targets, target_len) in candidates.iter() {
                 if super::rl::target_uid_to_rl_slot(&self.state, who, targets, target_len)
                     != want_tslot
+                {
+                    continue;
+                }
+                if sub_target != 0
+                    && is_multi
+                    && (target_len < 2
+                        || super::rl::target_uid_to_rl_slot(
+                            &self.state,
+                            who,
+                            [targets[1], Uid::NONE],
+                            1,
+                        ) != sub_target)
                 {
                     continue;
                 }
@@ -1534,6 +1843,9 @@ impl GameV2 {
                     cost,
                     is_fast,
                 });
+            }
+            if sub_target != 0 {
+                return self.resolve_single_rl_action_with_nums_sub(reg, nums, who, target_idx, 0);
             }
             return None;
         }

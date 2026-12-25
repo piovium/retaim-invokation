@@ -39,7 +39,7 @@ use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use retaim_core::v2::types::PhaseKind;
 use retaim_proto::bridge::{
-    ShadowSession, choose_heuristic_response, rl_index_to_pb_response_with_pv,
+    ShadowSession, choose_heuristic_response, rl_index_to_pb_response_with_pv_and_sub,
 };
 use retaim_proto::client::{
     CreateRoomOptions, DeckPayload, DeleteRoomOutcome, RoomCleanupHandle, RpcTimer, ServerBotClient,
@@ -65,8 +65,8 @@ use crate::model::{
 use crate::model_v7::{ARCH_V7_NAME, BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::model_v9::{ARCH_V9_NAME, MY_DECK_SLOTS, RetaimNetV9Config};
 use crate::search_nn::{
-    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover, belief_puct_search,
-    belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
+    BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover,
+    belief_puct_search_blind_detailed_with_eval_cache_and_carryover, belief_puct_search_detailed,
     belief_puct_search_detailed_masked_with_evidence_eval,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
@@ -1631,9 +1631,13 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 lg.write_json(&rec);
             }
 
+            let chosen_sub_target = search_dec
+                .as_ref()
+                .filter(|dec| dec.action_idx == chosen_idx)
+                .map_or(0, |dec| dec.sub_target);
             session
                 .borrow_mut()
-                .observe_own_response(state, req, chosen_idx);
+                .observe_own_response_with_sub(state, req, chosen_idx, chosen_sub_target);
             let pv_followup = search_dec.as_ref().and_then(|dec| {
                 if dec.top_len > 0
                     && dec.top_candidates[0].action_idx == chosen_idx
@@ -1645,7 +1649,14 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     None
                 }
             });
-            rl_index_to_pb_response_with_pv(state, my_who, req, chosen_idx, pv_followup)
+            rl_index_to_pb_response_with_pv_and_sub(
+                state,
+                my_who,
+                req,
+                chosen_idx,
+                chosen_sub_target,
+                pv_followup,
+            )
         },
         |notif, my_who| {
             last_my_who.set(Some(my_who));
@@ -1988,8 +1999,8 @@ fn evaluate_belief_puct_vs_search(
         let mut step_i = 0u32;
         while !game.state.is_terminal() && step_i < 1200 {
             let actor = game.state.current_actor().unwrap_or(0);
-            let act = if actor == model_seat {
-                let idx = belief_puct_search(
+            let (act, sub_target) = if actor == model_seat {
+                let dec = belief_puct_search_detailed(
                     &REGISTRY_V2,
                     &game,
                     v6,
@@ -1999,20 +2010,25 @@ fn evaluate_belief_puct_vs_search(
                         .wrapping_mul(1009)
                         .wrapping_add(step_i)
                         .wrapping_add(1),
+                    None,
                 );
                 let bits = game.legal_action_bits(&REGISTRY_V2);
                 retaim_core::encoder::expand_bits_to_bool(bits, &mut mask);
-                let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
-                    idx
-                } else {
-                    mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END)
-                };
-                Action::from_index(safe_idx, game.state.waiting.is_choose_active())
-                    .unwrap_or(Action::DeclareEnd)
+                let (safe_idx, safe_sub) =
+                    if dec.action_idx < ACTION_SPACE_SIZE && mask[dec.action_idx] {
+                        (dec.action_idx, dec.sub_target)
+                    } else {
+                        (mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END), 0)
+                    };
+                (
+                    Action::from_index(safe_idx, game.state.waiting.is_choose_active())
+                        .unwrap_or(Action::DeclareEnd),
+                    safe_sub,
+                )
             } else {
-                search_best_action(&REGISTRY_V2, &game, opp_depth).0
+                (search_best_action(&REGISTRY_V2, &game, opp_depth).0, 0)
             };
-            game.step_rl(&REGISTRY_V2, act);
+            game.step_rl_sub(&REGISTRY_V2, act, sub_target);
             step_i += 1;
         }
         if game.state.winner == model_seat {
@@ -2049,7 +2065,7 @@ fn evaluate_belief_puct_vs_search_eval<E: SearchEvaluator>(
         let mut step_i = 0u32;
         while !game.state.is_terminal() && step_i < 1200 {
             let actor = game.state.current_actor().unwrap_or(0);
-            let act = if actor == model_seat {
+            let (act, sub_target) = if actor == model_seat {
                 let deadline = scfg
                     .deadline_ms
                     .map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -2069,17 +2085,20 @@ fn evaluate_belief_puct_vs_search_eval<E: SearchEvaluator>(
                 let idx = dec.action_idx;
                 let bits = game.legal_action_bits(&REGISTRY_V2);
                 retaim_core::encoder::expand_bits_to_bool(bits, &mut mask);
-                let safe_idx = if idx < ACTION_SPACE_SIZE && mask[idx] {
-                    idx
+                let (safe_idx, safe_sub) = if idx < ACTION_SPACE_SIZE && mask[idx] {
+                    (idx, dec.sub_target)
                 } else {
-                    mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END)
+                    (mask.iter().position(|&m| m).unwrap_or(IDX_DECLARE_END), 0)
                 };
-                Action::from_index(safe_idx, game.state.waiting.is_choose_active())
-                    .unwrap_or(Action::DeclareEnd)
+                (
+                    Action::from_index(safe_idx, game.state.waiting.is_choose_active())
+                        .unwrap_or(Action::DeclareEnd),
+                    safe_sub,
+                )
             } else {
-                search_best_action(&REGISTRY_V2, &game, opp_depth).0
+                (search_best_action(&REGISTRY_V2, &game, opp_depth).0, 0)
             };
-            game.step_rl(&REGISTRY_V2, act);
+            game.step_rl_sub(&REGISTRY_V2, act, sub_target);
             step_i += 1;
         }
         if game.state.winner == model_seat {

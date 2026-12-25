@@ -7868,3 +7868,268 @@ fn m2_2a_shadow_is_revealed_tenure_slot0_and_history_v9_parity() {
         "redrawn card from pile must clear stale is_revealed"
     );
 }
+
+#[test]
+fn issue15_proto_action_map_and_session_respect_sub_target_across_permuted_requests() {
+    use retaim_proto::bridge::{ShadowSession, rl_index_to_pb_response_with_pv_and_sub};
+
+    let st = pb::State {
+        round_number: 1,
+        phase: pb::PhaseType::Action as i32,
+        player: vec![
+            pb::PlayerState {
+                active_character_id: Some(10),
+                dice: vec![8; 6],
+                character: vec![
+                    pb::CharacterState {
+                        id: 10,
+                        definition_id: 1709,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 11,
+                        definition_id: 1301,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 12,
+                        definition_id: 1401,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                ],
+                hand_card: vec![pb::EntityState {
+                    id: 100,
+                    definition_id: 332010,
+                    ..Default::default()
+                }],
+                summon: vec![
+                    pb::EntityState {
+                        id: 201,
+                        definition_id: 112011,
+                        ..Default::default()
+                    },
+                    pb::EntityState {
+                        id: 202,
+                        definition_id: 114011,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            pb::PlayerState {
+                active_character_id: Some(20),
+                character: vec![
+                    pb::CharacterState {
+                        id: 20,
+                        definition_id: 1101,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 21,
+                        definition_id: 1301,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                    pb::CharacterState {
+                        id: 22,
+                        definition_id: 1401,
+                        health: 10,
+                        max_health: 10,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Permuted 332010 PlayCard: [char 10 -> char 12] placed BEFORE [char 10 -> char 11].
+    let req_play = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    is_fast: true,
+                    action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                        card_id: 100,
+                        target_ids: vec![10, 12],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    is_fast: false,
+                    action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                        card_id: 100,
+                        target_ids: vec![10, 11],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    let rl_wpn = IDX_PLAY_BASE + 1;
+    let r_to_11 = rl_index_to_pb_response_with_pv_and_sub(&st, 0, &req_play, rl_wpn, 2, None);
+    let r_to_12 = rl_index_to_pb_response_with_pv_and_sub(&st, 0, &req_play, rl_wpn, 3, None);
+    let idx_11 = match r_to_11.response {
+        Some(pb::response::Response::Action(ar)) => ar.chosen_action_index,
+        _ => -1,
+    };
+    let idx_12 = match r_to_12.response {
+        Some(pb::response::Response::Action(ar)) => ar.chosen_action_index,
+        _ => -1,
+    };
+    assert_eq!(idx_11, 1, "sub_target=2 must select [10, 11] at index 1");
+    assert_eq!(idx_12, 0, "sub_target=3 must select [10, 12] at index 0");
+
+    let mut session = ShadowSession::new(0, None);
+    let mut st_ca = st.clone();
+    st_ca.current_turn = 0;
+    st_ca.player[0].character[0].health = 0;
+    let req_ca = pb::Request {
+        request: Some(pb::request::Request::ChooseActive(
+            pb::ChooseActiveRequest {
+                candidate_ids: vec![11, 12],
+            },
+        )),
+    };
+    session.observe_own_response_with_sub(&st, &req_play, rl_wpn, 3);
+    let mut g3 = session
+        .build_shadow_game(&st_ca, 0, Some(&req_ca), None, false)
+        .expect("shadow game for sub_target=3 (is_fast=true)");
+    g3.step_rl(
+        &retaim_core::REGISTRY_V2,
+        retaim_core::action::Action::ChooseActive(1),
+    );
+    assert_eq!(
+        g3.state.current_turn, 0,
+        "sub_target=3 (is_fast=true) must keep turn on player 0 after ChooseActive"
+    );
+
+    session.observe_own_response_with_sub(&st, &req_play, rl_wpn, 2);
+    let mut g2 = session
+        .build_shadow_game(&st_ca, 0, Some(&req_ca), None, false)
+        .expect("shadow game for sub_target=2 (is_fast=false)");
+    g2.step_rl(
+        &retaim_core::REGISTRY_V2,
+        retaim_core::action::Action::ChooseActive(1),
+    );
+    assert_eq!(
+        g2.state.current_turn, 1,
+        "sub_target=2 (is_fast=false) must pass turn to player 1 after ChooseActive"
+    );
+
+    // 2. Kinich 17092 UseSkill: self (id=10, sub_target=1) vs teammate (id=12, sub_target=3).
+    let req_kin = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 17092,
+                        target_ids: vec![10],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 17092,
+                        target_ids: vec![12],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    let rl_kin = IDX_SKILL_BASE + 1;
+    let pick_idx = |r: pb::Response| match r.response {
+        Some(pb::response::Response::Action(ar)) => ar.chosen_action_index,
+        _ => -1,
+    };
+    assert_eq!(
+        pick_idx(rl_index_to_pb_response_with_pv_and_sub(
+            &st, 0, &req_kin, rl_kin, 1, None
+        )),
+        0,
+        "Kinich explicit sub_target=1 must allow targeting self (index 0)"
+    );
+    assert_eq!(
+        pick_idx(rl_index_to_pb_response_with_pv_and_sub(
+            &st, 0, &req_kin, rl_kin, 3, None
+        )),
+        1,
+        "Kinich explicit sub_target=3 must select char 12 (index 1)"
+    );
+    assert_eq!(
+        pick_idx(rl_index_to_pb_response_with_pv_and_sub(
+            &st, 0, &req_kin, rl_kin, 0, None
+        )),
+        1,
+        "Kinich sub_target=0 fallback must keep non-self preference (index 1)"
+    );
+
+    // 3. Koholasaurus 3130031 Technique: summon 202 (sub_target=2) placed BEFORE summon 201 (sub_target=1).
+    let req_koh = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 3130031,
+                        target_ids: vec![202],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                pb::Action {
+                    validity: pb::ActionValidity::Valid as i32,
+                    action: Some(pb::action::Action::UseSkill(pb::UseSkillAction {
+                        skill_definition_id: 3130031,
+                        target_ids: vec![201],
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ],
+        })),
+    };
+    assert_eq!(
+        pick_idx(rl_index_to_pb_response_with_pv_and_sub(
+            &st,
+            0,
+            &req_koh,
+            IDX_TECHNIQUE,
+            2,
+            None
+        )),
+        0,
+        "Koholasaurus sub_target=2 must select summon 202 (index 0)"
+    );
+    assert_eq!(
+        pick_idx(rl_index_to_pb_response_with_pv_and_sub(
+            &st,
+            0,
+            &req_koh,
+            IDX_TECHNIQUE,
+            1,
+            None
+        )),
+        1,
+        "Koholasaurus sub_target=1 must select summon 201 (index 1)"
+    );
+}

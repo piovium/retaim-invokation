@@ -655,7 +655,7 @@ pub struct ShadowSession {
     in_action_window: bool,
     in_before_or_action_phase: bool,
     /// Cached pre-action shadow game + chosen RL index for our most recent `Action` RPC.
-    prev_own_action_shadow: Option<(Box<GameV2>, usize)>,
+    prev_own_action_shadow: Option<(Box<GameV2>, usize, u8)>,
     /// Cached pre-skill shadow game captured immediately before opponent's `SkillUsed` in `Action` phase.
     prev_opp_turn_shadow: Option<Box<GameV2>>,
     /// Pending opponent initiative skill `official_id` recorded on `SkillUsed` in `Action` phase.
@@ -3139,6 +3139,18 @@ impl ShadowSession {
     /// queue its target slot so the subsequent server mutation records the exact `HistoryEntry.param`
     /// without prematurely mutating history.
     pub fn observe_own_response(&mut self, state: &pb::State, req: &pb::Request, rl_idx: usize) {
+        self.observe_own_response_with_sub(state, req, rl_idx, 0);
+    }
+
+    /// Sub-target-aware variant of [`Self::observe_own_response`] preserving concrete `sub_target`
+    /// (`1..=4` for `MULTI_RL_TARGET` actions; `0` = canonical default).
+    pub fn observe_own_response_with_sub(
+        &mut self,
+        state: &pb::State,
+        req: &pb::Request,
+        rl_idx: usize,
+        sub_target: u8,
+    ) {
         if state.phase == pb::PhaseType::End as i32
             && matches!(
                 req.request.as_ref(),
@@ -3196,7 +3208,7 @@ impl ShadowSession {
                             verify_replay_matches_canonical(&g.state, &canon.state, self.my_who)
                         })
             });
-            self.prev_own_action_shadow = next_shadow.map(|g| (Box::new(g), rl_idx));
+            self.prev_own_action_shadow = next_shadow.map(|g| (Box::new(g), rl_idx, sub_target));
             self.prev_opp_turn_shadow = None;
             self.pending_opp_skill_def_id = None;
             return;
@@ -3209,9 +3221,36 @@ impl ShadowSession {
         }
         let p_me = &state.player[self.my_who & 1];
         let p_opp = &state.player[(self.my_who ^ 1) & 1];
-        let Some(a) = act_req.action.iter().find(|a| {
-            a.validity == pb::ActionValidity::Valid as i32
-                && crate::action_map::pb_action_to_rl_index(p_me, p_opp, a) == Some(rl_idx)
+        let Some(a) = (if sub_target != 0 {
+            act_req.action.iter().find(|a| {
+                a.validity == pb::ActionValidity::Valid as i32
+                    && crate::action_map::pb_action_to_rl_index(p_me, p_opp, a) == Some(rl_idx)
+                    && crate::action_map::pb_action_sub_target(p_me, p_opp, a) == sub_target
+            })
+        } else {
+            None
+        })
+        .or_else(|| {
+            let mut first_self = None;
+            for a in &act_req.action {
+                if a.validity == pb::ActionValidity::Valid as i32
+                    && crate::action_map::pb_action_to_rl_index(p_me, p_opp, a) == Some(rl_idx)
+                {
+                    let is_self_skill = matches!(
+                        a.action.as_ref(),
+                        Some(pb::action::Action::UseSkill(sk))
+                            if !sk.target_ids.is_empty()
+                                && sk.target_ids.first().copied() == p_me.active_character_id
+                    );
+                    if !is_self_skill {
+                        return Some(a);
+                    }
+                    if first_self.is_none() {
+                        first_self = Some(a);
+                    }
+                }
+            }
+            first_self
         }) else {
             return;
         };
@@ -3231,7 +3270,7 @@ impl ShadowSession {
         }
         self.prev_own_action_shadow = self
             .build_shadow_game_inner(state, self.my_who, Some(req), None, false)
-            .map(|g| (Box::new(g), rl_idx));
+            .map(|g| (Box::new(g), rl_idx, sub_target));
         self.prev_opp_turn_shadow = None;
         self.pending_opp_skill_def_id = None;
     }
@@ -3459,7 +3498,8 @@ impl ShadowSession {
                     patch_select_card_candidates(&mut g, reg, &sc.candidate_definition_ids)?;
                     return Some(g);
                 }
-                let (prev_game, chosen_rl_idx) = self.prev_own_action_shadow.as_ref()?;
+                let (prev_game, chosen_rl_idx, chosen_sub) =
+                    self.prev_own_action_shadow.as_ref()?;
                 let mut replayed = **prev_game;
                 if *chosen_rl_idx >= ACTION_SPACE_SIZE
                     || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
@@ -3468,7 +3508,7 @@ impl ShadowSession {
                 }
                 let action =
                     Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl(reg, action);
+                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
 
                 if !check_select_card(&replayed) {
                     return None;
@@ -3505,7 +3545,8 @@ impl ShadowSession {
                 {
                     return Some(**end_game);
                 }
-                let (prev_game, chosen_rl_idx) = self.prev_own_action_shadow.as_ref()?;
+                let (prev_game, chosen_rl_idx, chosen_sub) =
+                    self.prev_own_action_shadow.as_ref()?;
                 let mut replayed = **prev_game;
                 if *chosen_rl_idx >= ACTION_SPACE_SIZE
                     || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
@@ -3514,7 +3555,7 @@ impl ShadowSession {
                 }
                 let action =
                     Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl(reg, action);
+                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
                 check_select_option(&replayed).then_some(replayed)
             }
             pb::request::Request::ChooseActive(ca) => {
@@ -3541,7 +3582,9 @@ impl ShadowSession {
                     return Some(**end_game);
                 }
                 // Sub-branch 2a: own action triggered mid-skill ChooseActive.
-                if let Some((prev_game, chosen_rl_idx)) = self.prev_own_action_shadow.as_ref() {
+                if let Some((prev_game, chosen_rl_idx, chosen_sub)) =
+                    self.prev_own_action_shadow.as_ref()
+                {
                     let mut replayed = **prev_game;
                     if *chosen_rl_idx < ACTION_SPACE_SIZE
                         && (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) != 0
@@ -3550,7 +3593,7 @@ impl ShadowSession {
                             replayed.state.waiting.is_choose_active(),
                         )
                     {
-                        let _ = replayed.step_rl(reg, action);
+                        let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
                         if matches!(
                             replayed.state.waiting,
                             WaitingV2::ChooseActive { who, is_init: false } if who as usize == me

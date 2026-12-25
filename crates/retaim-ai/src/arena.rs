@@ -623,7 +623,7 @@ fn choose_action<E: SearchEvaluator>(
     carryover: Option<&mut SearchCarryover>,
     evidence: Option<&OppDeckEvidence>,
     tel: &mut SearchTelemetryAccum,
-) -> (usize, Option<f32>) {
+) -> (usize, u8, Option<f32>) {
     if let Some(scfg) = search_cfg {
         let deadline = scfg
             .deadline_ms
@@ -652,22 +652,26 @@ fn choose_action<E: SearchEvaluator>(
             .saturating_add(u64::from(dec.stats.intra_pid_tt_hits));
         let bits = game.legal_action_bits(&REGISTRY_V2);
         expand_bits_to_bool(bits, &mut scratch.mask_bool);
-        let idx = if dec.action_idx < ACTION_SPACE_SIZE && scratch.mask_bool[dec.action_idx] {
-            dec.action_idx
-        } else {
-            scratch
-                .mask_bool
-                .iter()
-                .position(|&m| m)
-                .unwrap_or(IDX_DECLARE_END)
-        };
+        let (idx, sub_target) =
+            if dec.action_idx < ACTION_SPACE_SIZE && scratch.mask_bool[dec.action_idx] {
+                (dec.action_idx, dec.sub_target)
+            } else {
+                (
+                    scratch
+                        .mask_bool
+                        .iter()
+                        .position(|&m| m)
+                        .unwrap_or(IDX_DECLARE_END),
+                    0,
+                )
+            };
         let p_win = (dec.unique_evals > 0 && dec.root_v_pub.is_finite())
             .then(|| (0.5 * (dec.root_v_pub + 1.0)).clamp(0.0, 1.0));
-        (idx, p_win)
+        (idx, sub_target, p_win)
     } else {
         let bits = game.legal_action_bits(&REGISTRY_V2);
         if bits.count_ones() == 1 {
-            return (bits.trailing_zeros() as usize, None);
+            return (bits.trailing_zeros() as usize, 0, None);
         }
         let bits = encode_actor_f32_mask_with_bits(
             &REGISTRY_V2,
@@ -687,15 +691,22 @@ fn choose_action<E: SearchEvaluator>(
             Some(&md_buf),
             &scratch.mask_f32,
         );
-        let best = if raw_tactical {
+        let (best, best_sub) = if raw_tactical {
             let actor = game.state.current_actor().unwrap_or(0);
-            crate::search_nn::choose_raw_tactical_action(&REGISTRY_V2, game, actor, bits, &lp_vec).0
+            let (a, sub, _) = crate::search_nn::choose_raw_tactical_action_with_sub(
+                &REGISTRY_V2,
+                game,
+                actor,
+                bits,
+                &lp_vec,
+            );
+            (a, sub)
         } else {
-            argmax_masked(&lp_vec, &scratch.mask_f32)
+            (argmax_masked(&lp_vec, &scratch.mask_f32), 0)
         };
         let p_win = (bits.count_ones() > 1 && v_pub.is_finite())
             .then(|| (0.5 * (v_pub + 1.0)).clamp(0.0, 1.0));
-        (best, p_win)
+        (best, best_sub, p_win)
     }
 }
 
@@ -761,7 +772,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
             .wrapping_add(1);
         let ev = pub_ev.evidence_for_observer(actor as usize, &game);
         let t0 = Instant::now();
-        let (chosen_idx, p_win) = if is_a {
+        let (chosen_idx, chosen_sub, p_win) = if is_a {
             choose_action(
                 &game,
                 eval_a,
@@ -805,7 +816,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
         let action = Action::from_index(chosen_idx, game.state.waiting.is_choose_active())
             .unwrap_or(Action::DeclareEnd);
         pub_ev.observe_pre_action(&game, actor as usize, action);
-        game.step_rl(&REGISTRY_V2, action);
+        game.step_rl_sub(&REGISTRY_V2, action, chosen_sub);
         step_i += 1;
     }
 
