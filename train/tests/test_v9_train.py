@@ -61,10 +61,10 @@ class TestV9Train(unittest.TestCase):
         p_deep = preset_config("blackwell-v9-deep")
         self.assertEqual((p_fast.arch, p_fast.d_model, p_fast.n_layers, p_fast.total_updates), ("v9", 256, 4, 800))
         self.assertEqual((p_base.arch, p_base.d_model, p_base.n_layers, p_base.use_block_attnres), ("v9", 384, 6, False))
-        self.assertEqual((p_deep.arch, p_deep.d_model, p_deep.n_layers, p_deep.use_block_attnres), ("v9", 384, 8, True))
+        self.assertEqual((p_deep.arch, p_deep.d_model, p_deep.n_layers, p_deep.use_block_attnres), ("v9", 384, 8, False))
         self.assertEqual((p_fast.minibatch_size, p_fast.grad_accum), (16384, 1))
         self.assertEqual((p_base.minibatch_size, p_base.grad_accum), (16384, 1))
-        self.assertEqual((p_deep.minibatch_size, p_deep.grad_accum), (8192, 2))
+        self.assertEqual((p_deep.minibatch_size, p_deep.grad_accum), (16384, 1))
         for p in (p_fast, p_base, p_deep):
             self.assertEqual(p.optimizer, "sliced-soap")
             self.assertEqual(p.soap_freq, 20)
