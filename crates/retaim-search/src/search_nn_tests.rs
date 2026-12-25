@@ -5616,3 +5616,608 @@ fn hash_mix_my_deck_distinguishes_identical_boards_with_different_decks() {
         "identical public board with distinct my_deck_ids must not collide in eval cache"
     );
 }
+
+#[test]
+fn issue16_non_adjacent_split_adjacent_merge_shift_inv_and_exit_target() {
+    let reg = &REGISTRY_V2;
+    let strat = reg.find_entity(332004).expect("Strategize");
+    let paimon = reg.find_entity(322001).expect("Paimon");
+    let liben = reg.find_entity(322008).expect("Liben");
+    let mist = reg.find_entity(332059).expect("332059 Morning Mist");
+    let cards = [332004u32; 30];
+
+    let mk_game = |hand_defs: &[DefIdx]| {
+        let mut g = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &cards,
+            [1401, 1501, 1601],
+            &cards,
+            GameConfigV2::default(),
+            77,
+        )
+        .expect("game");
+        g.state.phase = PhaseKind::Action;
+        g.state.waiting = WaitingV2::Action { who: 0 };
+        g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+        g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+        g.state.players[0].dice = DicePoolV2::EMPTY;
+        g.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+        g.state.players[0].hands.clear();
+        for (i, &d) in hand_defs.iter().enumerate() {
+            g.state.players[0].hands.push(CardInst {
+                uid: Uid(200 + i as u16),
+                def_idx: d,
+                ..CardInst::default()
+            });
+        }
+        g
+    };
+
+    // (a) Non-adjacent `[A1, B, C, A2, D=332059]` splits A1 (run_occ=0) and A2 (run_occ=1)
+    //     and `SearchExitTarget` assigns distinct `completed_q`/probabilities.
+    let g_split = mk_game(&[strat, paimon, liben, strat, mist]);
+    assert!(has_visible_hand_order_effect(reg, &g_split.state, 0, true));
+    let a1 = IDX_PLAY_BASE;
+    let a2 = IDX_PLAY_BASE + 3 * PLAY_TARGETS_PER_CARD;
+    let k_a1 = semantic_move_key_for_node(reg, &g_split.state, a1, false, true);
+    let k_a2 = semantic_move_key_for_node(reg, &g_split.state, a2, false, true);
+    assert_ne!(
+        k_a1, k_a2,
+        "non-adjacent copies must split when hand_order_live"
+    );
+    assert_eq!(k_a1.base_group_key(), k_a2.base_group_key());
+
+    let mut lp = [-10.0f32; ACTION_SPACE_SIZE];
+    lp[a1] = -0.5;
+    lp[a2] = -0.5;
+    let bits = (1u128 << a1) | (1u128 << a2);
+    let mut tree = SoTree::new(0, 8);
+    tree.expand_node(0, 0, reg, &g_split.state, &lp, bits, 0.0);
+    assert!(tree.find_root_edge(a1).is_some());
+    assert!(tree.find_root_edge(a2).is_some());
+
+    // Verify `SearchExitTarget` does NOT copy A1's `completed_q` onto A2.
+    // Use 0-cost `ChangingShifts` (`332002`) so playing A1 vs A2 leaves genuinely different
+    // cards in hand slot 0 without drawing cards (`tok[MY_HANDS_TOK_START]`).
+    let cs = reg.find_entity(332002).expect("ChangingShifts");
+    struct Slot0Eval {
+        cs_dense_id: i32,
+        paimon_dense_id: i32,
+    }
+    impl SearchEvaluator for Slot0Eval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for i in 0..ACTION_SPACE_SIZE {
+                out[i] = if mask[i] > 0.5 {
+                    -0.5
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            out[ACTION_SPACE_SIZE] = 0.0;
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                let t = &tok[b * NUM_ENTITY_TOKENS..(b + 1) * NUM_ENTITY_TOKENS];
+                let slot0 = t[retaim_core::encoder::MY_HANDS_TOK_START];
+                row[ACTION_SPACE_SIZE] = if slot0 == self.cs_dense_id {
+                    0.8
+                } else if slot0 == self.paimon_dense_id {
+                    -0.8
+                } else {
+                    0.0
+                };
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_vec: &[f32],
+            _mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+        }
+    }
+    let exit_eval = Slot0Eval {
+        cs_dense_id: retaim_core::encoder::ENTITY_ID_BASE + i32::from(cs),
+        paimon_dense_id: retaim_core::encoder::ENTITY_ID_BASE + i32::from(paimon),
+    };
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 16,
+        max_considered_actions: 16,
+        ..BeliefSearchConfig::default()
+    };
+    let mut cache = MatchEvalCache::with_capacity(64);
+    let g_exit = mk_game(&[cs, paimon, liben, cs, mist]);
+    let exit = belief_puct_search_blind_exit_with_eval_cache(
+        reg,
+        &g_exit,
+        &exit_eval,
+        cfg,
+        7,
+        4.0,
+        Some(&mut cache),
+    );
+    assert!(exit.policy_valid);
+    assert!(
+        (exit.pi_exit[a1] - exit.pi_exit[a2]).abs() > 1e-4,
+        "SearchExitTarget must not copy A1 completed_q onto A2: p[a1]={} p[a2]={}",
+        exit.pi_exit[a1],
+        exit.pi_exit[a2]
+    );
+    assert!(
+        exit.pi_exit[a2] > exit.pi_exit[a1],
+        "playing A2 keeps ChangingShifts in slot 0 (+0.8) vs Paimon (-0.8): p[a1]={} p[a2]={}",
+        exit.pi_exit[a1],
+        exit.pi_exit[a2]
+    );
+
+    // (b) Adjacent `[A1, A2, B, D=332059]` still merges A1 and A2 (`run_occ=0`) with summed prior.
+    let g_adj = mk_game(&[strat, strat, paimon, mist]);
+    let ka1 = semantic_move_key_for_node(reg, &g_adj.state, IDX_PLAY_BASE, false, true);
+    let ka2 = semantic_move_key_for_node(
+        reg,
+        &g_adj.state,
+        IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD,
+        false,
+        true,
+    );
+    assert_eq!(ka1, ka2, "adjacent identical copies must stay merged");
+    let mut lp_adj = [-10.0f32; ACTION_SPACE_SIZE];
+    lp_adj[IDX_PLAY_BASE] = -1.0;
+    lp_adj[IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD] = -1.0;
+    lp_adj[IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD] = -2.0;
+    let bits_adj = (1u128 << IDX_PLAY_BASE)
+        | (1u128 << (IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD))
+        | (1u128 << (IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD));
+    let mut tree_adj = SoTree::new(0, 4);
+    tree_adj.expand_node(0, 0, reg, &g_adj.state, &lp_adj, bits_adj, 0.0);
+    assert!(tree_adj.find_root_edge(IDX_PLAY_BASE).is_some());
+    assert!(
+        tree_adj
+            .find_root_edge(IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD)
+            .is_none()
+    );
+    assert!(tree_adj.edges[tree_adj.find_root_edge(IDX_PLAY_BASE).unwrap()].prior > 0.80);
+
+    // (c) Unique card shift-invariance preserved.
+    let g_s0 = mk_game(&[strat, paimon, mist]);
+    let g_s1 = mk_game(&[paimon, strat, mist]);
+    assert_eq!(
+        semantic_move_key_for_node(reg, &g_s0.state, IDX_PLAY_BASE, false, true),
+        semantic_move_key_for_node(
+            reg,
+            &g_s1.state,
+            IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD,
+            false,
+            true
+        ),
+        "unique card must remain shift-invariant even when hand_order_live"
+    );
+
+    // (d) Adjacent `is_revealed` (`true` vs `false`) stays distinct even when `!hand_order_live`.
+    let mut g_rev = mk_game(&[strat, strat]);
+    assert!(!has_visible_hand_order_effect(reg, &g_rev.state, 0, true));
+    g_rev.state.players[0].hands.as_mut_slice()[0].is_revealed = true;
+    g_rev.state.players[0].hands.as_mut_slice()[1].is_revealed = false;
+    assert_ne!(
+        semantic_move_key_for_node(reg, &g_rev.state, IDX_PLAY_BASE, false, false),
+        semantic_move_key_for_node(
+            reg,
+            &g_rev.state,
+            IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD,
+            false,
+            false
+        ),
+        "revealed vs unrevealed adjacent copies must stay distinct"
+    );
+
+    // (h) Zero hidden-info leak: putting 332059 ONLY in opponent's hidden hand/pile must NOT trigger!
+    let mut g_hid = mk_game(&[strat, paimon]);
+    g_hid.state.players[1].hands.push(CardInst {
+        uid: Uid(901),
+        def_idx: mist,
+        ..CardInst::default()
+    });
+    g_hid.state.players[1].pile.push(CardInst {
+        uid: Uid(902),
+        def_idx: mist,
+        ..CardInst::default()
+    });
+    assert!(
+        !has_visible_hand_order_effect(reg, &g_hid.state, 0, true),
+        "opponent hidden hand/pile must never leak into has_visible_hand_order_effect"
+    );
+}
+
+#[test]
+fn issue16_mulligan_preserves_order_and_card_state() {
+    let reg = &REGISTRY_V2;
+    let strat = reg.find_entity(332004).expect("Strategize");
+    let paimon = reg.find_entity(322001).expect("Paimon");
+    let liben = reg.find_entity(322008).expect("Liben");
+    let cards = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        42,
+    )
+    .expect("game");
+    game.state.waiting = WaitingV2::SwitchHands { who: 0 };
+    game.state.players[0].hands.clear();
+    // Non-adjacent `[strat, paimon, strat, liben, liben]`:
+    // mask `0b00001` drops slot 0 -> keeps [paimon, strat, liben, liben]
+    // mask `0b00100` drops slot 2 -> keeps [strat, paimon, liben, liben] (DISTINCT order!)
+    for (i, &d) in [strat, paimon, strat, liben, liben].iter().enumerate() {
+        game.state.players[0].hands.push(CardInst {
+            uid: Uid(300 + i as u16),
+            def_idx: d,
+            ..CardInst::default()
+        });
+    }
+    let m0 = IDX_MULLIGAN_BASE + 0b00001;
+    let m2 = IDX_MULLIGAN_BASE + 0b00100;
+    let mut root_lp = [-10.0f32; ACTION_SPACE_SIZE];
+    root_lp[m0] = -1.0;
+    root_lp[m2] = -1.0;
+    let bits = (1u128 << m0) | (1u128 << m2);
+    let mut tree = SoTree::new(0, 4);
+    tree.expand_node(0, 0, reg, &game.state, &root_lp, bits, 0.0);
+    let mut cands = vec![
+        (m0, tree.find_root_edge(m0).unwrap()),
+        (m2, tree.find_root_edge(m2).unwrap()),
+    ];
+    dedup_mulligan_candidates(&game, 0, &mut root_lp, &mut tree, &mut cands);
+    assert_eq!(
+        cands.len(),
+        2,
+        "non-adjacent mulligan masks keeping different orders must stay distinct"
+    );
+
+    // Adjacent copies differing in `is_revealed` or `vars` must also stay distinct.
+    game.state.players[0].hands.as_mut_slice()[3].is_revealed = true;
+    let m3 = IDX_MULLIGAN_BASE + 0b01000;
+    let m4 = IDX_MULLIGAN_BASE + 0b10000;
+    let mut root_lp2 = [-10.0f32; ACTION_SPACE_SIZE];
+    root_lp2[m3] = -1.0;
+    root_lp2[m4] = -1.0;
+    let bits2 = (1u128 << m3) | (1u128 << m4);
+    let mut tree2 = SoTree::new(0, 4);
+    tree2.expand_node(0, 0, reg, &game.state, &root_lp2, bits2, 0.0);
+    let mut cands2 = vec![
+        (m3, tree2.find_root_edge(m3).unwrap()),
+        (m4, tree2.find_root_edge(m4).unwrap()),
+    ];
+    dedup_mulligan_candidates(&game, 0, &mut root_lp2, &mut tree2, &mut cands2);
+    assert_eq!(
+        cands2.len(),
+        2,
+        "adjacent mulligan copies with different is_revealed must stay distinct"
+    );
+}
+
+#[test]
+fn issue16_nucleus_keep_grouped_preserves_split_siblings() {
+    let mut tree = SoTree::new(0, 4);
+    let k_top = SemanticMoveKey::pack(1, 1, 0, 0);
+    let k_mid = SemanticMoveKey::pack(1, 2, 0, 0);
+    let k_sib0 = SemanticMoveKey::pack_full(3, 10, 0, 0, 0, 0, false, false, 0);
+    let k_sib1 = SemanticMoveKey::pack_full(3, 10, 0, 0, 0, 1, false, false, 0);
+    for (ei, (k, a)) in [(k_top, 3u8), (k_mid, 4), (k_sib0, 7), (k_sib1, 17)]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = ei;
+        tree.edges.push(SoEdge {
+            key: k,
+            action_idx: a,
+            prior: 0.0,
+            prior_count: 1,
+            visits: 0,
+            in_flight: 0,
+            avail_count: 0,
+            value_sum: 0.0,
+            first_child: -1,
+            next_edge: -1,
+        });
+    }
+    // Set log-probs matching probs: [0.990, 0.004, 0.003, 0.003].
+    // Ungrouped 0.004 is below 0.005, while siblings sum to 0.006 >= 0.005!
+    let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+    root_lp[3] = 0.990f32.ln();
+    root_lp[4] = 0.004f32.ln();
+    root_lp[7] = 0.003f32.ln();
+    root_lp[17] = 0.003f32.ln();
+    let mut cands = vec![(3, 0), (4, 1), (7, 2), (17, 3)];
+    action_root_nucleus_keep_grouped(&mut cands, &root_lp, &tree, 16, 2);
+    let kept_acts: Vec<usize> = cands.iter().map(|&(a, _)| a).collect();
+    assert!(kept_acts.contains(&7) && kept_acts.contains(&17));
+}
+
+#[test]
+fn issue16_sibling_tie_early_stop_guards_all_edge_cases() {
+    let mk_tree = |q_sib0: f32, q_sib1: f32, q_other: f32, v_sib: u32, v_other: u32| {
+        let mut tree = SoTree::new(0, 4);
+        let k_sib0 = SemanticMoveKey::pack_full(3, 10, 0, 0, 0, 0, false, false, 0);
+        let k_sib1 = SemanticMoveKey::pack_full(3, 10, 0, 0, 0, 1, false, false, 0);
+        let k_other = SemanticMoveKey::pack(1, 20, 0, 0);
+        for (k, a, q, v) in [
+            (k_sib0, 7u8, q_sib0, v_sib),
+            (k_sib1, 17u8, q_sib1, v_sib),
+            (k_other, 3u8, q_other, v_other),
+        ] {
+            tree.edges.push(SoEdge {
+                key: k,
+                action_idx: a,
+                prior: 0.3,
+                prior_count: 1,
+                visits: v,
+                in_flight: 0,
+                avail_count: v,
+                value_sum: q * (v as f32),
+                first_child: -1,
+                next_edge: -1,
+            });
+        }
+        let cands = vec![(7usize, 0usize), (17, 1), (3, 2)];
+        (tree, cands)
+    };
+    let no_pen = [false, false, false];
+
+    // 1. Valid sibling tie with top_prior in group (128 visits, gap 0.30 > 0.25).
+    let (tree, cands) = mk_tree(0.50, 0.495, 0.20, 128, 128);
+    assert!(sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    // 2. Without top_prior in group: rejected at 128/0.30, accepted at 256/0.45.
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        3,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    let (tree_big, cands_big) = mk_tree(0.50, 0.495, 0.05, 256, 256);
+    assert!(sibling_tie_early_stop(
+        &cands_big,
+        &tree_big,
+        &no_pen,
+        3,
+        0,
+        1,
+        0.50,
+        0.495,
+        256,
+        256,
+        Some(0.10),
+        true
+    ));
+    // 3. def_penalized sibling rejected.
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &[true, false, false],
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    // 4. NaN in best_q, second_q, or non-sibling q rejected.
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        1,
+        f32::NAN,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        f32::NAN,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    let (tree_nan, cands_nan) = mk_tree(0.50, 0.495, f32::NAN, 128, 128);
+    assert!(!sibling_tie_early_stop(
+        &cands_nan,
+        &tree_nan,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    // 5. best_ei == second_ei rejected.
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        0,
+        0.50,
+        0.50,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    // 6. Non-sibling within 0.25 rejected.
+    let (tree_close, cands_close) = mk_tree(0.50, 0.495, 0.26, 128, 128);
+    assert!(!sibling_tie_early_stop(
+        &cands_close,
+        &tree_close,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.10),
+        true
+    ));
+    // 7. High non_sib_paired_q_std (> 0.28) under adaptive_budget rejected.
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.29),
+        true
+    ));
+}
+
+#[test]
+fn issue16_lethal_dfs_with_tideseal_stone_explores_non_adjacent_copy() {
+    use retaim_core::v2::state::SupportInst;
+    let reg = &REGISTRY_V2;
+    let katheryne = reg.find_entity(322002).expect("Katheryne");
+    let calx = reg.find_entity(332009).expect("Calx's Arts");
+    let tideseal = reg.find_entity(321036).expect("TidesealStone");
+    let cards = [332004u32; 30];
+
+    // Active Ganyu (1101, FULL energy 3/3 -> Calx's Arts is ILLEGAL at ply 1),
+    // standby Diluc (1301, energy 2/3), 7 Omni dice exact, opp active HP = 8 (standbys dead),
+    // opp support TidesealStone (usage=1).
+    // Hand: [A1=322002 (Katheryne, 1-cost), B=332009 (Calx's Arts, 1-cost), A2=322002 (Katheryne, 1-cost)].
+    // Playing A1 taxes B to 2-cost (1+1+2+4=8 > 7 dice -> fails).
+    // ONLY Play(A2) taxes A1, keeping B at 1-cost -> fast-switch Diluc -> Calx's Arts -> Diluc Q (8 DMG)!
+    let mut g = GameV2::new_game(
+        reg,
+        [1101, 1301, 1201],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        99,
+    )
+    .expect("game");
+    g.state.phase = PhaseKind::Action;
+    g.state.waiting = WaitingV2::Action { who: 0 };
+    g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+    g.state.players[1].active_char_uid = g.state.players[1].characters[0].uid;
+    g.state.players[0].characters[0].energy = g.state.players[0].characters[0].max_energy;
+    g.state.players[0].characters[1].energy = g.state.players[0].characters[1].max_energy - 1;
+    g.state.players[1].characters[0].hp = 8;
+    g.state.players[1].characters[1].hp = 0;
+    g.state.players[1].characters[1].alive = false;
+    g.state.players[1].characters[2].hp = 0;
+    g.state.players[1].characters[2].alive = false;
+    g.state.players[0].dice = DicePoolV2::EMPTY;
+    g.state.players[0].dice.add(DiceKind::OmniOrAligned, 7);
+    g.state.players[0].hands.clear();
+    for (i, &d) in [katheryne, calx, katheryne].iter().enumerate() {
+        g.state.players[0].hands.push(CardInst {
+            uid: Uid(500 + i as u16),
+            def_idx: d,
+            ..CardInst::default()
+        });
+    }
+    g.state.players[1].supports.push(SupportInst {
+        uid: Uid(600),
+        def_idx: tideseal,
+        vars: [1, 0, 0, 0],
+        ..SupportInst::default()
+    });
+    g.state.players[1].listen_dirty = true;
+    g.state.next_uid = g.state.next_uid.max(700);
+    retaim_core::v2::primitives::ensure_listen_masks(reg, &mut g.state);
+    assert!(has_visible_hand_order_effect(reg, &g.state, 0, false));
+    // Prove B (Calx's Arts) is NOT legal at ply 1 so Play(A2) is strictly load-bearing for `run_occ`.
+    let bits = g.legal_action_bits(reg);
+    assert_eq!(
+        (bits >> (IDX_PLAY_BASE + PLAY_TARGETS_PER_CARD)) & 1,
+        0,
+        "Calx's Arts must be illegal at ply 1 while active Ganyu has full energy"
+    );
+    let a2_idx = IDX_PLAY_BASE + 2 * PLAY_TARGETS_PER_CARD;
+    let lethal = find_forced_lethal_line(reg, &g, 0, 5, 4096, 500);
+    assert_eq!(
+        lethal.and_then(|(d, pv)| pv.first().copied().map(|a| (d, a))),
+        Some((4, a2_idx)),
+        "Lethal DFS must find strictly unique 4-ply forced lethal starting with Play(A2) under TidesealStone"
+    );
+}

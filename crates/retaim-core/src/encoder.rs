@@ -3113,6 +3113,7 @@ mod tests {
             flags: 0,
             target_bank: target_bank::NONE,
             threat_bucket: 255,
+            hand_order_sensitive: false,
             visible_var: VAR_DURATION,
             associated_ext_idx: 255,
             conflict_with: &[],

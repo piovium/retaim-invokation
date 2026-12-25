@@ -2724,6 +2724,291 @@ export async function emitRegistryAndQueries(
     "",
   ];
 
+  // Hoist queryById and compute AOT hand-order-sensitive sets (zero official_id == hacks).
+  const queryById = new Map((ir.queries || []).map((q) => [q.queryId, q]));
+  const entNameToId = new Map<string, number>();
+  for (const e of allEnts) {
+    if (e.name && !entNameToId.has(e.name)) {
+      entNameToId.set(e.name, e.id);
+    }
+  }
+  const isHandOrderQueryId = (qid: number): boolean => {
+    const qs = queryById.get(qid)?.sexprString ?? "";
+    return qs.includes("hand") && (qs.includes("orderBy") || qs.includes("limit"));
+  };
+  const isHandQueryId = (qid: number): boolean => {
+    const qs = queryById.get(qid)?.sexprString ?? "";
+    return qs.includes('"hand"') || qs.includes('"hands"');
+  };
+  const containsHandQueryRef = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") {
+      return false;
+    }
+    if (Array.isArray(node)) {
+      return node.some((item) => containsHandQueryRef(item));
+    }
+    const n = node as Record<string, unknown>;
+    if (typeof n.queryId === "number" && isHandQueryId(n.queryId)) {
+      return true;
+    }
+    if (n.type === "MemberExpression" || n.type === "GTSShortcutArgumentExpression") {
+      const prop = n.property as Record<string, unknown> | undefined;
+      if (prop?.type === "Identifier" && (prop.name === "hand" || prop.name === "hands")) {
+        return true;
+      }
+    }
+    return Object.values(n).some((v) => containsHandQueryRef(v));
+  };
+  const isHookHandOrderSensitive = (hook: HookIr | null | undefined): boolean => {
+    if (!hook) {
+      return false;
+    }
+    if (hook.queries) {
+      for (const qref of hook.queries) {
+        if (typeof qref.queryId === "number" && isHandOrderQueryId(qref.queryId)) {
+          return true;
+        }
+      }
+    }
+    for (const op of hook.ops ?? []) {
+      if (op.op === ":maxCostHands" || op.op === ":discardMaxCostHands") {
+        return true;
+      }
+      if (op.args) {
+        for (const a of op.args) {
+          if (a && typeof a === "object" && "queryId" in a) {
+            const qid = (a as { queryId?: unknown }).queryId;
+            if (typeof qid === "number" && isHandOrderQueryId(qid)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    let hasMaxCostCall = false;
+    let hasHandOrderQuery = false;
+    let hasHandSingleQueryUse = false;
+    let hasOriginalHandIds = false;
+    let hasHandsProp = false;
+    let hasOrderMethod = false;
+    const walk = (node: unknown, boolOnlyContext: boolean): void => {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walk(item, boolOnlyContext);
+        }
+        return;
+      }
+      const n = node as Record<string, unknown>;
+      if (typeof n.queryId === "number" && isHandOrderQueryId(n.queryId)) {
+        hasHandOrderQuery = true;
+      }
+      if (n.type === "Identifier" && n.name === "originalHandIds") {
+        hasOriginalHandIds = true;
+      }
+      if (n.type === "MemberExpression" || n.type === "GTSShortcutArgumentExpression") {
+        const prop = n.property as Record<string, unknown> | undefined;
+        if (prop?.type === "Identifier" && prop.name === "hands") {
+          hasHandsProp = true;
+        }
+      }
+      if (n.type === "CallExpression") {
+        const callee = n.callee as Record<string, unknown> | undefined;
+        let cname = "";
+        if (callee?.type === "Identifier" && typeof callee.name === "string") {
+          cname = callee.name;
+        } else if (
+          callee?.type === "MemberExpression" ||
+          callee?.type === "GTSShortcutArgumentExpression"
+        ) {
+          const prop = callee.property as Record<string, unknown> | undefined;
+          if (typeof prop?.name === "string") {
+            cname = prop.name;
+          }
+        }
+        if (cname === "maxCostHands" || cname === "discardMaxCostHands") {
+          hasMaxCostCall = true;
+        }
+        if (cname === "query" && !boolOnlyContext) {
+          const args = (n.arguments as unknown[]) ?? [];
+          if (args.length > 0 && containsHandQueryRef(args[0])) {
+            hasHandSingleQueryUse = true;
+          }
+        }
+        if (
+          (callee?.type === "MemberExpression" ||
+            callee?.type === "GTSShortcutArgumentExpression") &&
+          (cname === "toSorted" || cname === "indexOf" || cname === "slice" || cname === "find")
+        ) {
+          hasOrderMethod = true;
+        }
+      }
+      if (n.type === "IfStatement" || n.type === "ConditionalExpression") {
+        for (const [k, v] of Object.entries(n)) {
+          walk(v, k === "test");
+        }
+        return;
+      }
+      if (n.type === "UnaryExpression" || n.type === "LogicalExpression") {
+        for (const v of Object.values(n)) {
+          walk(v, true);
+        }
+        return;
+      }
+      for (const v of Object.values(n)) {
+        walk(v, false);
+      }
+    };
+    if (hook.ast) {
+      walk(hook.ast, false);
+    }
+    return (
+      hasMaxCostCall ||
+      hasHandOrderQuery ||
+      hasHandSingleQueryUse ||
+      hasOriginalHandIds ||
+      (hasHandsProp && hasOrderMethod)
+    );
+  };
+  const isSkillHandOrderSensitive = (sk: RegisteredSkillIr): boolean =>
+    isHookHandOrderSensitive(sk.hook);
+  const collectReferencedEntityIds = (
+    hook: HookIr | null | undefined,
+    out: Set<number>,
+  ): void => {
+    if (!hook) {
+      return;
+    }
+    if (hook.referencedSymbols) {
+      for (const v of Object.values(hook.referencedSymbols)) {
+        if (typeof v === "number" && entById.has(v)) {
+          out.add(v);
+        }
+      }
+    }
+    const walkVal = (node: unknown): void => {
+      if (node === null || node === undefined) {
+        return;
+      }
+      if (typeof node === "number") {
+        if (entById.has(node)) {
+          out.add(node);
+        }
+        return;
+      }
+      if (typeof node !== "object") {
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          walkVal(item);
+        }
+        return;
+      }
+      const n = node as Record<string, unknown>;
+      if (n.type === "Identifier" && typeof n.name === "string") {
+        const eid = entNameToId.get(n.name);
+        if (eid !== undefined) {
+          out.add(eid);
+        }
+      }
+      if (
+        (n.type === "NumericLiteral" || n.type === "Literal") &&
+        typeof n.value === "number" &&
+        entById.has(n.value)
+      ) {
+        out.add(n.value);
+      }
+      for (const v of Object.values(n)) {
+        walkVal(v);
+      }
+    };
+    if (hook.ops) {
+      for (const op of hook.ops) {
+        if (op.args) {
+          walkVal(op.args);
+        }
+      }
+    }
+    if (hook.ast) {
+      walkVal(hook.ast);
+    }
+  };
+
+  const skillHandOrderKeys = new Set<string>();
+  for (const sk of skills) {
+    if (isSkillHandOrderSensitive(sk)) {
+      skillHandOrderKeys.add(`${sk.mainId}.${sk.subId}`);
+    }
+  }
+  const entHandOrderIds = new Set<number>();
+  for (const e of allEnts) {
+    const direct =
+      (e.skills || []).some((sk) => {
+        const [m, s] = splitSkillId(sk.id);
+        return skillHandOrderKeys.has(`${m}.${s}`);
+      }) ||
+      (e.stagedHooks || []).some((sh) => isHookHandOrderSensitive(sh)) ||
+      (e.snippets || []).some((sn) => isHookHandOrderSensitive(sn.hook));
+    if (direct) {
+      entHandOrderIds.add(e.id);
+    }
+  }
+  // Propagate through 2 hops of entity references (e.g. talent/event -> status/summon).
+  for (let pass = 0; pass < 2; pass++) {
+    for (const e of allEnts) {
+      if (entHandOrderIds.has(e.id)) {
+        continue;
+      }
+      const refs = new Set<number>();
+      for (const sk of e.skills || []) {
+        collectReferencedEntityIds(sk.hook, refs);
+      }
+      for (const sh of e.stagedHooks || []) {
+        collectReferencedEntityIds(sh, refs);
+      }
+      for (const sn of e.snippets || []) {
+        collectReferencedEntityIds(sn.hook, refs);
+      }
+      for (const rid of refs) {
+        if (entHandOrderIds.has(rid)) {
+          entHandOrderIds.add(e.id);
+          break;
+        }
+      }
+    }
+  }
+  const charHandOrderIds = new Set<number>();
+  for (const c of chars) {
+    let sensitive = (c.skills || []).some((sk) => {
+      const [m, s] = splitSkillId(sk.id);
+      return skillHandOrderKeys.has(`${m}.${s}`);
+    });
+    if (!sensitive && c.associatedNightsoulsBlessingId && entHandOrderIds.has(c.associatedNightsoulsBlessingId)) {
+      sensitive = true;
+    }
+    if (!sensitive) {
+      const refs = new Set<number>();
+      for (const sk of c.skills || []) {
+        collectReferencedEntityIds(sk.hook, refs);
+      }
+      for (const rid of refs) {
+        if (entHandOrderIds.has(rid)) {
+          sensitive = true;
+          break;
+        }
+      }
+    }
+    if (sensitive) {
+      charHandOrderIds.add(c.id);
+    }
+  }
+  console.log(
+    `[hand-order] skills=${skillHandOrderKeys.size} entities=${entHandOrderIds.size} chars=${charHandOrderIds.size}`,
+  );
+
   // Emit registry.rs
   const charRust = chars.map((c) => {
     let lunarMask = 0;
@@ -2790,10 +3075,10 @@ export async function emitRegistryAndQueries(
         declared_skills: &[${declSkills.join(", ")}],
         all_skills: &[${allSk.join(", ")}],
         obtainable: ${obtain},
+        hand_order_sensitive: ${charHandOrderIds.has(c.id)},
     },`;
   });
 
-  const queryById = new Map((ir.queries || []).map((q) => [q.queryId, q]));
   const oppSupportQueries = (ir.queries || []).filter(
     (q) =>
       (q.sexprString?.includes('"opp"') ?? false) &&
@@ -3199,6 +3484,7 @@ export async function emitRegistryAndQueries(
         visible_var: ${visVar},
         associated_ext_idx: ${extIdx},
         threat_bucket: ${entThreatBucket.get(e.id) ?? 255},
+        hand_order_sensitive: ${entHandOrderIds.has(e.id)},
         conflict_with: &[${conflicts.join(", ")}],
         var_configs: ${encodeVarConfigs(e.varConfigs, varNameToId)},
         skills: &[${skIdxs.join(", ")}],
@@ -3365,6 +3651,9 @@ export async function emitRegistryAndQueries(
     if (pureRoModifySkillKeys.has(skKey)) {
       flags |= 128;
     }
+    if (skillHandOrderKeys.has(skKey)) {
+      flags |= 256; // skill_flag::HAND_ORDER_SENSITIVE
+    }
     const fidx = filterIdxBySkillKey.has(skKey)
       ? `${filterIdxBySkillKey.get(skKey)}u16`
       : "INVALID_FILTER";
@@ -3470,6 +3759,15 @@ export async function emitRegistryAndQueries(
         }
       }
       const disposeBeforePlay = sk.skillType === "playCard" && sk.ownerType === "eventCard";
+      if (
+        !ic.hidden &&
+        (tqs.length >= 2 ||
+          (sk.skillType !== "playCard" &&
+            trigOn === "TriggerOn::Initiative" &&
+            tqs.length >= 1))
+      ) {
+        flags |= 512; // skill_flag::MULTI_RL_TARGET
+      }
       initCfg = `Some(InitiativeCfg {
             required_cost: ExactCost::from_pairs(&[${pairs}]),
             gain_energy: ${Boolean(ic.gainEnergy)},

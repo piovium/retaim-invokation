@@ -1190,3 +1190,56 @@ fn kinich_e_skill_prefers_non_self_teammate_and_falls_back_to_self() {
     assert_eq!(g3.state.players[0].characters[1].uid, mate2_uid3);
     assert_eq!(g3.state.players[1].characters[0].hp, 11);
 }
+
+#[test]
+fn aot_hand_order_sensitive_and_multi_rl_target_flags() {
+    use retaim_core::v2::defs::skill_flag;
+    let reg = &REGISTRY_V2;
+
+    // 1. Primary hand-order-sensitive entities/cards must be flagged AOT (zero official_id hacks).
+    for oid in [
+        330012u32, 321036, 332065, 332060, 331014, 332059, 330006, 321041, 313002, 330014, 331012,
+        212161, 215172, 221051, 227041, 217091,
+    ] {
+        let def = reg
+            .find_entity(oid)
+            .unwrap_or_else(|| panic!("missing entity {oid}"));
+        assert!(
+            reg.entities[usize::from(def)].hand_order_sensitive,
+            "entity {oid} should be flagged hand_order_sensitive"
+        );
+    }
+    for oid in [1112u32, 1709, 2207] {
+        let cdef = reg
+            .find_char(oid)
+            .unwrap_or_else(|| panic!("missing char {oid}"));
+        assert!(
+            reg.characters[usize::from(cdef)].hand_order_sensitive,
+            "char {oid} should be flagged hand_order_sensitive"
+        );
+    }
+    // Pure-random or vanilla cards must NOT be falsely flagged.
+    for oid in [321018u32, 321038, 332004] {
+        let def = reg
+            .find_entity(oid)
+            .unwrap_or_else(|| panic!("missing entity {oid}"));
+        assert!(
+            !reg.entities[usize::from(def)].hand_order_sensitive,
+            "entity {oid} should NOT be flagged hand_order_sensitive"
+        );
+    }
+
+    // 2. MULTI_RL_TARGET must flag the exact 4 multi-target RL-collapsed skills.
+    let mut multi_ids: Vec<(u32, u8)> = reg
+        .skills
+        .iter()
+        .filter(|s| (s.flags & skill_flag::MULTI_RL_TARGET) != 0)
+        .map(|s| (s.official_id, s.sub_id))
+        .collect();
+    multi_ids.sort_unstable();
+    assert_eq!(
+        multi_ids,
+        vec![(17092, 0), (332010, 1), (332011, 1), (3130031, 0)],
+        "MULTI_RL_TARGET must match exact 4 skills"
+    );
+}

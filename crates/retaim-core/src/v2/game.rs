@@ -3068,7 +3068,7 @@ impl ModifyActionCache {
         area: EntityArea,
         def_idx: DefIdx,
         skills: &[SkillIdx],
-        req_flag: u8,
+        req_flag: u16,
         entity_alive: bool,
     ) {
         for &si in skills {

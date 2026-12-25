@@ -127,7 +127,7 @@ pub struct SkillDefV2 {
     /// Optional custom event ID (`u8::MAX` if not a custom event).
     pub custom_event_id: u8,
     /// Trigger flags (see `skill_flag`).
-    pub flags: u8,
+    pub flags: u16,
     /// `VarId` for non-per-round usage (`u8::MAX` if unused).
     pub usage_var: VarId,
     /// `VarId` for per-round usage (`u8::MAX` if unused).
@@ -139,16 +139,22 @@ pub struct SkillDefV2 {
 }
 
 pub mod skill_flag {
-    pub const ENABLE_HAND: u8 = 1 << 0;
-    pub const ENABLE_PILE: u8 = 1 << 1;
-    pub const BYPASS_DEFEATED: u8 = 1 << 2;
-    pub const ONLY_SELF_HCI: u8 = 1 << 3;
-    pub const AUTO_DEC_USAGE: u8 = 1 << 4;
-    pub const AUTO_DEC_USAGE_PER_ROUND: u8 = 1 << 5;
-    pub const IS_EXTENSION_MUTATE: u8 = 1 << 6;
+    pub const ENABLE_HAND: u16 = 1 << 0;
+    pub const ENABLE_PILE: u16 = 1 << 1;
+    pub const BYPASS_DEFEATED: u16 = 1 << 2;
+    pub const ONLY_SELF_HCI: u16 = 1 << 3;
+    pub const AUTO_DEC_USAGE: u16 = 1 << 4;
+    pub const AUTO_DEC_USAGE_PER_ROUND: u16 = 1 << 5;
+    pub const IS_EXTENSION_MUTATE: u16 = 1 << 6;
     /// AOT-verified pure read-only `ModifyAction` hook: mutates ONLY `ModifyActionArg`
     /// (`cost`/`is_fast`), never touches `GameStateV2` or `EventBatchV2` in its hook body.
-    pub const PURE_RO_MODIFY_ACTION: u8 = 1 << 7;
+    pub const PURE_RO_MODIFY_ACTION: u16 = 1 << 7;
+    /// AOT-detected deterministic hand-order-sensitive skill (e.g., `maxCostHands`,
+    /// `toSorted`, `orderBy` on hand query, `originalHandIds`).
+    pub const HAND_ORDER_SENSITIVE: u16 = 1 << 8;
+    /// AOT-detected initiative skill whose RL encoding collapses multiple target choices
+    /// (PlayCard with `>= 2` target queries, or non-PlayCard Initiative skill with `>= 1`).
+    pub const MULTI_RL_TARGET: u16 = 1 << 9;
 }
 
 /// Unified static definition for Characters (dense `DefIdx` `0..157`).
@@ -172,6 +178,8 @@ pub struct CharDefV2 {
     pub all_skills: &'static [SkillIdx],
     /// True if character has an official `share_id` (playable in decks).
     pub obtainable: bool,
+    /// True if this character (or an entity it references) has a hand-order-sensitive skill.
+    pub hand_order_sensitive: bool,
 }
 
 /// Unified static definition for all non-character entities
@@ -191,6 +199,8 @@ pub struct EntityDefV2 {
     /// Compile-time `Constant-Q` 32 threat bucket (`0..32` for `DECK_LEGAL` cards, `255` otherwise).
     /// Fits in existing struct alignment padding (zero size growth).
     pub threat_bucket: u8,
+    /// True if this entity (or an entity it references) has a hand-order-sensitive skill.
+    pub hand_order_sensitive: bool,
     pub conflict_with: &'static [DefIdx],
     pub var_configs: &'static [VarConfig],
     pub skills: &'static [SkillIdx],

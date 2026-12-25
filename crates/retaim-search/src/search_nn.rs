@@ -533,17 +533,108 @@ pub struct OppDeckEvidence {
 /// - bits `3..15`:  12-bit `def_idx` / `skill_idx` / mulligan mask / reroll preset / select choice
 /// - bits `15..18`: 3-bit `target_slot` (or sub-kind discriminator for Mulligan vs Reroll)
 /// - bits `18..32`: 14-bit hand-card attachment signature (`0` when unattached; bit 13 set whenever attached)
+/// - bits `32..36`: 4-bit `sub_target` (`0` unless multi-RL-target action)
+/// - bits `36..40`: 4-bit `run_occ` (contiguous-run ordinal for hand-order-sensitive states)
+/// - bit  `40`:     `not_initial`
+/// - bit  `41`:     `is_revealed`
+/// - bits `42..58`: 16-bit `vars_sig` (`0` when all `hc.vars` are 0; MSB `0x8000` set otherwise)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct SemanticMoveKey(u32);
+struct SemanticMoveKey(u64);
 
 impl SemanticMoveKey {
     #[inline]
     const fn pack(kind: u8, def_idx: u16, target_slot: u8, att_sig: u16) -> Self {
-        let k = (kind as u32) & 0x7;
-        let d = (def_idx as u32) & 0xFFF;
-        let t = (target_slot as u32) & 0x7;
-        let a = (att_sig as u32) & 0x3FFF;
-        Self(k | (d << 3) | (t << 15) | (a << 18))
+        Self::pack_full(kind, def_idx, target_slot, att_sig, 0, 0, false, false, 0)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    const fn pack_full(
+        kind: u8,
+        def_idx: u16,
+        target_slot: u8,
+        att_sig: u16,
+        sub_target: u8,
+        run_occ: u8,
+        not_initial: bool,
+        is_revealed: bool,
+        vars_sig: u16,
+    ) -> Self {
+        let k = (kind as u64) & 0x7;
+        let d = (def_idx as u64) & 0xFFF;
+        let t = (target_slot as u64) & 0x7;
+        let a = (att_sig as u64) & 0x3FFF;
+        let st = (sub_target as u64) & 0xF;
+        let ro = (run_occ as u64) & 0xF;
+        let ni = (not_initial as u64) & 0x1;
+        let ir = (is_revealed as u64) & 0x1;
+        let vs = vars_sig as u64;
+        Self(
+            k | (d << 3)
+                | (t << 15)
+                | (a << 18)
+                | (st << 32)
+                | (ro << 36)
+                | (ni << 40)
+                | (ir << 41)
+                | (vs << 42),
+        )
+    }
+
+    /// Mask off `sub_target` (bits 32..36) and `run_occ` (bits 36..40) to group split siblings.
+    #[inline]
+    const fn base_group_key(self) -> u64 {
+        self.0 & !((0xFu64 << 32) | (0xFu64 << 36))
+    }
+
+    #[inline]
+    fn hand_card_vars_sig(vars: &[i32; 4]) -> u16 {
+        if vars[0] == 0 && vars[1] == 0 && vars[2] == 0 && vars[3] == 0 {
+            return 0;
+        }
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &v in vars {
+            h ^= v as u32 as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        (((h ^ (h >> 16) ^ (h >> 32)) as u16) & 0x7FFF) | 0x8000
+    }
+
+    /// Exact contiguous-run ordinal for hand equivalence tuple
+    /// `(def_idx, att_sig, not_initial, is_revealed, vars)`.
+    /// Increments only when an identical card reappears after an intervening different card,
+    /// keeping adjacent identical copies merged and unique cards shift-invariant.
+    #[inline]
+    fn hand_card_run_occ(p: &PlayerStateV2, hand_idx: usize) -> u8 {
+        let hand = p.hands.as_slice();
+        let Some(target) = hand.get(hand_idx) else {
+            return 0;
+        };
+        let target_sig = (
+            target.def_idx,
+            Self::hand_card_att_sig(p, target.uid),
+            target.not_initial,
+            target.is_revealed,
+            target.vars,
+        );
+        let mut occ = 0u8;
+        let mut in_matching_run = false;
+        for hc in &hand[..hand_idx] {
+            let sig = (
+                hc.def_idx,
+                Self::hand_card_att_sig(p, hc.uid),
+                hc.not_initial,
+                hc.is_revealed,
+                hc.vars,
+            );
+            if sig == target_sig {
+                in_matching_run = true;
+            } else if in_matching_run {
+                occ = occ.saturating_add(1);
+                in_matching_run = false;
+            }
+        }
+        occ.min(15)
     }
 
     #[inline]
@@ -593,8 +684,19 @@ impl SemanticMoveKey {
         vis_slot as u16
     }
 
+    #[cfg(test)]
     #[inline]
     fn from_state_action(reg: &RegistryV2, state: &GameStateV2, action_idx: usize) -> Self {
+        Self::from_state_action_with_order(reg, state, action_idx, false)
+    }
+
+    #[inline]
+    fn from_state_action_with_order(
+        reg: &RegistryV2,
+        state: &GameStateV2,
+        action_idx: usize,
+        include_run_occ: bool,
+    ) -> Self {
         let actor = state.current_actor().unwrap_or(0) as usize & 1;
         let p = &state.players[actor];
         match action_idx {
@@ -629,7 +731,23 @@ impl SemanticMoveKey {
                 let target_slot = (rel % PLAY_TARGETS_PER_CARD) as u8;
                 if let Some(hc) = p.hands.as_slice().get(hand_idx) {
                     let att_sig = Self::hand_card_att_sig(p, hc.uid);
-                    Self::pack(3, hc.def_idx, target_slot, att_sig)
+                    let run_occ = if include_run_occ {
+                        Self::hand_card_run_occ(p, hand_idx)
+                    } else {
+                        0
+                    };
+                    let vars_sig = Self::hand_card_vars_sig(&hc.vars);
+                    Self::pack_full(
+                        3,
+                        hc.def_idx,
+                        target_slot,
+                        att_sig,
+                        0,
+                        run_occ,
+                        hc.not_initial,
+                        hc.is_revealed,
+                        vars_sig,
+                    )
                 } else {
                     Self::pack(3, INVALID_DEF & 0xFFF, target_slot, hand_idx as u16)
                 }
@@ -638,7 +756,23 @@ impl SemanticMoveKey {
                 let hand_idx = action_idx - IDX_TUNE_BASE;
                 if let Some(hc) = p.hands.as_slice().get(hand_idx) {
                     let att_sig = Self::hand_card_att_sig(p, hc.uid);
-                    Self::pack(4, hc.def_idx, 0, att_sig)
+                    let run_occ = if include_run_occ {
+                        Self::hand_card_run_occ(p, hand_idx)
+                    } else {
+                        0
+                    };
+                    let vars_sig = Self::hand_card_vars_sig(&hc.vars);
+                    Self::pack_full(
+                        4,
+                        hc.def_idx,
+                        0,
+                        att_sig,
+                        0,
+                        run_occ,
+                        hc.not_initial,
+                        hc.is_revealed,
+                        vars_sig,
+                    )
                 } else {
                     Self::pack(4, INVALID_DEF & 0xFFF, 0, hand_idx as u16)
                 }
@@ -688,17 +822,92 @@ const fn outcome_bucket_key(state: &GameStateV2) -> u16 {
     (next_actor << 8) | (waiting_kind_tag(state.waiting) as u16)
 }
 
+/// Returns true if any publicly visible entity (or observer's own hand, and optionally
+/// observer's own draw pile) can trigger a deterministic hand-order-sensitive effect.
+/// Zero hidden-info leak: NEVER inspects opponent's `hands` or `pile`.
+fn has_visible_hand_order_effect(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    observer: u8,
+    include_pile: bool,
+) -> bool {
+    for p in &state.players {
+        for ch in &p.characters {
+            if !ch.uid.is_some() {
+                continue;
+            }
+            if let Some(cd) = reg.characters.get(usize::from(ch.def_idx))
+                && cd.hand_order_sensitive
+            {
+                return true;
+            }
+            for ce in ch.entities.as_slice() {
+                if let Some(ed) = reg.entities.get(usize::from(ce.def_idx))
+                    && ed.hand_order_sensitive
+                {
+                    return true;
+                }
+            }
+        }
+        for cs in p.combat_statuses.as_slice() {
+            if let Some(ed) = reg.entities.get(usize::from(cs.def_idx))
+                && ed.hand_order_sensitive
+            {
+                return true;
+            }
+        }
+        for sp in p.supports.as_slice() {
+            if let Some(ed) = reg.entities.get(usize::from(sp.def_idx))
+                && ed.hand_order_sensitive
+            {
+                return true;
+            }
+        }
+        for sm in p.summons.as_slice() {
+            if let Some(ed) = reg.entities.get(usize::from(sm.def_idx))
+                && ed.hand_order_sensitive
+            {
+                return true;
+            }
+        }
+    }
+    let me_p = &state.players[(observer & 1) as usize];
+    for hc in me_p.hands.as_slice() {
+        if let Some(ed) = reg.entities.get(usize::from(hc.def_idx))
+            && ed.hand_order_sensitive
+        {
+            return true;
+        }
+    }
+    if include_pile {
+        for pc in me_p.pile.as_slice() {
+            if let Some(ed) = reg.entities.get(usize::from(pc.def_idx))
+                && ed.hand_order_sensitive
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[inline]
 fn semantic_move_key_for_node(
     reg: &RegistryV2,
     state: &GameStateV2,
     action_idx: usize,
     is_opp_node: bool,
+    hand_order_live: bool,
 ) -> SemanticMoveKey {
     if is_opp_node && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&action_idx) {
         OPP_TUNE_COLLAPSED_KEY
     } else {
-        SemanticMoveKey::from_state_action(reg, state, action_idx)
+        SemanticMoveKey::from_state_action_with_order(
+            reg,
+            state,
+            action_idx,
+            !is_opp_node && hand_order_live,
+        )
     }
 }
 
@@ -835,13 +1044,15 @@ fn build_semantic_groups(
         }
     }
     let total_bits = bits.count_ones() as usize;
+    let hand_order_live = !is_opp_node
+        && has_visible_hand_order_effect(reg, state, state.current_actor().unwrap_or(0), true);
     let mut n_groups = 0usize;
     let mut best_tune_p = f32::NEG_INFINITY;
     let mut scan = bits;
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = semantic_move_key_for_node(reg, state, a, is_opp_node);
+        let key = semantic_move_key_for_node(reg, state, a, is_opp_node, hand_order_live);
         let lp = log_probs_row[a];
         let p = if sum.is_finite() && sum > 0.0 && lp.is_finite() && max_lp.is_finite() {
             (lp - max_lp).exp() / sum
@@ -876,12 +1087,14 @@ fn build_legal_semantic_reps(
     is_opp_node: bool,
     out: &mut [(SemanticMoveKey, u8); ACTION_SPACE_SIZE],
 ) -> usize {
+    let hand_order_live = !is_opp_node
+        && has_visible_hand_order_effect(reg, state, state.current_actor().unwrap_or(0), true);
     let mut n = 0usize;
     let mut scan = bits;
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
         scan &= scan - 1;
-        let key = semantic_move_key_for_node(reg, state, a, is_opp_node);
+        let key = semantic_move_key_for_node(reg, state, a, is_opp_node, hand_order_live);
         if !out[..n].iter().any(|&(k, _)| k == key) && n < ACTION_SPACE_SIZE {
             out[n] = (key, a as u8);
             n += 1;
@@ -2765,6 +2978,7 @@ fn ood_tail_penalty(root_rel_lp: f32, stochastic_root: bool, threshold: f32) -> 
 /// Compute how many top-prior candidates survive Action-root nucleus pruning.
 /// Keeps top-k covering 99% cumulative probability or `p >= 0.005`, clamped to
 /// `[root_min_keep.max(2), max_considered_actions.max(2)]`.
+#[cfg(test)]
 fn action_root_nucleus_keep(
     candidates: &[(usize, usize)],
     root_lp: &[f32; ACTION_SPACE_SIZE],
@@ -2804,6 +3018,125 @@ fn action_root_nucleus_keep(
         }
     }
     keep.max(min_keep.min(candidates.len()))
+}
+
+/// Sibling-aware Action-root nucleus pruning: sums softmax probabilities across split
+/// `base_group_key()` siblings before evaluating the `0.005` floor so splitting a card
+/// by `run_occ` or `sub_target` never drops it below the pruning threshold.
+fn action_root_nucleus_keep_grouped(
+    candidates: &mut Vec<(usize, usize)>,
+    root_lp: &[f32; ACTION_SPACE_SIZE],
+    tree: &SoTree,
+    max_considered_actions: usize,
+    root_min_keep: usize,
+) {
+    let n = candidates.len();
+    let max_m = max_considered_actions.max(2).min(n);
+    let min_keep = root_min_keep.max(2).min(max_m);
+    let max_lp = candidates
+        .iter()
+        .map(|&(a, _)| root_lp[a])
+        .filter(|v| v.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let sum_exp: f32 = candidates
+        .iter()
+        .filter(|&&(a, _)| root_lp[a].is_finite() && max_lp.is_finite())
+        .map(|&(a, _)| (root_lp[a] - max_lp).exp())
+        .sum();
+    let probs: Vec<f32> = candidates
+        .iter()
+        .map(|&(a, _)| {
+            if sum_exp.is_finite() && sum_exp > 0.0 && root_lp[a].is_finite() && max_lp.is_finite()
+            {
+                (root_lp[a] - max_lp).exp() / sum_exp
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut group_probs: HashMap<u64, f32> = HashMap::with_capacity(n);
+    for (i, &(_, ei)) in candidates.iter().enumerate() {
+        *group_probs
+            .entry(tree.edges[ei].key.base_group_key())
+            .or_insert(0.0) += probs[i];
+    }
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(max_m);
+    let mut cum_prob = 0.0f32;
+    for (i, &(a, ei)) in candidates.iter().enumerate() {
+        if kept.len() >= max_m {
+            break;
+        }
+        let gp = group_probs
+            .get(&tree.edges[ei].key.base_group_key())
+            .copied()
+            .unwrap_or(probs[i]);
+        if kept.len() < min_keep || gp >= 0.005 || cum_prob < 0.99 {
+            kept.push((a, ei));
+            cum_prob += probs[i];
+        }
+    }
+    *candidates = kept;
+}
+
+/// Allow early stop when top-2 share the same `base_group_key()` with nearly identical Q
+/// (`|q0 - q1| < 0.01`), neither is `def_penalized`, all non-siblings lag by `> req_gap`
+/// with `>= req_visits` (128 / 0.25 if `top_prior_action` is in group, else 256 / 0.40),
+/// and paired-CRN variance against the best non-sibling is not high under `adaptive_budget`.
+#[allow(clippy::too_many_arguments)]
+fn sibling_tie_early_stop(
+    candidates: &[(usize, usize)],
+    tree: &SoTree,
+    def_penalized_edges: &[bool],
+    top_prior_action: usize,
+    best_ei: usize,
+    second_ei: usize,
+    best_q: f32,
+    second_q: f32,
+    best_v: u32,
+    second_v: u32,
+    non_sib_paired_q_std: Option<f32>,
+    adaptive_budget: bool,
+) -> bool {
+    if best_ei == second_ei || !best_q.is_finite() || !second_q.is_finite() {
+        return false;
+    }
+    if def_penalized_edges.get(best_ei).copied().unwrap_or(false)
+        || def_penalized_edges.get(second_ei).copied().unwrap_or(false)
+    {
+        return false;
+    }
+    let gk = tree.edges[best_ei].key.base_group_key();
+    if gk != tree.edges[second_ei].key.base_group_key() || (best_q - second_q).abs() >= 0.01 {
+        return false;
+    }
+    if adaptive_budget && non_sib_paired_q_std.is_some_and(|s| s > 0.28) {
+        return false;
+    }
+    let top_prior_in_group = candidates
+        .iter()
+        .any(|&(a, ei)| a == top_prior_action && tree.edges[ei].key.base_group_key() == gk);
+    let (req_visits, req_gap) = if top_prior_in_group {
+        (128u32, 0.25f32)
+    } else {
+        (256u32, 0.40f32)
+    };
+    if best_v < req_visits || second_v < req_visits {
+        return false;
+    }
+    for &(_, ei) in candidates {
+        if tree.edges[ei].key.base_group_key() == gk {
+            continue;
+        }
+        let e = &tree.edges[ei];
+        if e.visits < req_visits {
+            return false;
+        }
+        let q = e.value_sum / (e.visits as f32);
+        if !q.is_finite() || best_q - q <= req_gap {
+            return false;
+        }
+    }
+    true
 }
 
 /// Compute the paired-CRN standard deviation of `Q(best, k) - Q(second, k)` across particles `k`
@@ -3264,7 +3597,8 @@ fn dedup_reroll_candidates(
 }
 
 /// Collapse equivalent `SwitchHands` mulligan masks (`IDX_MULLIGAN_BASE..IDX_REROLL_BASE`)
-/// that keep the exact same sorted `def_idx` multiset (e.g. duplicate opening-hand cards),
+/// that keep the exact same ordered sequence of `(def_idx, att_sig, not_initial, is_revealed, vars)`
+/// (preserving hand order and card state while collapsing adjacent identical unattached copies),
 /// retaining the highest-logit representative and aggregating log-prob (LSE) and edge prior mass.
 fn dedup_mulligan_candidates(
     game: &GameV2,
@@ -3273,23 +3607,31 @@ fn dedup_mulligan_candidates(
     tree: &mut SoTree,
     candidates: &mut Vec<(usize, usize)>,
 ) {
-    let hand = game.state.players[(observer & 1) as usize].hands.as_slice();
+    type MulliganCardKey = (DefIdx, u16, bool, bool, [i32; 4]);
+    const EMPTY_KEY: MulliganCardKey = (INVALID_DEF, 0, false, false, [0; 4]);
+    let p = &game.state.players[(observer & 1) as usize];
+    let hand = p.hands.as_slice();
     let hlen = hand.len().min(5);
-    let mut groups: BTreeMap<[DefIdx; 5], Vec<(usize, usize)>> = BTreeMap::new();
+    let mut groups: BTreeMap<[MulliganCardKey; 5], Vec<(usize, usize)>> = BTreeMap::new();
     let mut kept: Vec<(usize, usize)> = Vec::with_capacity(candidates.len());
 
     for &(a, ei) in candidates.iter() {
         if (IDX_MULLIGAN_BASE..IDX_REROLL_BASE).contains(&a) {
             let mask = (a - IDX_MULLIGAN_BASE) as u8;
-            let mut key = [INVALID_DEF; 5];
+            let mut key = [EMPTY_KEY; 5];
             let mut k = 0usize;
             for (i, hc) in hand[..hlen].iter().enumerate() {
                 if ((mask >> i) & 1) == 0 {
-                    key[k] = hc.def_idx;
+                    key[k] = (
+                        hc.def_idx,
+                        SemanticMoveKey::hand_card_att_sig(p, hc.uid),
+                        hc.not_initial,
+                        hc.is_revealed,
+                        hc.vars,
+                    );
                     k += 1;
                 }
             }
-            key[..k].sort_unstable();
             groups.entry(key).or_default().push((a, ei));
         } else {
             kept.push((a, ei));
@@ -4178,6 +4520,7 @@ impl<'a> LethalSolverCtx<'a> {
             rng_before,
             is_choose,
             board_has_tune_listener,
+            hand_order_live,
         ) = {
             let cur = self.get_game(cur_sp);
             (
@@ -4192,6 +4535,7 @@ impl<'a> LethalSolverCtx<'a> {
                 cur.state.rng,
                 cur.state.waiting.is_choose_active(),
                 has_tune_side_effect_listener(self.reg, &cur.state, self.observer),
+                has_visible_hand_order_effect(self.reg, &cur.state, self.observer, false),
             )
         };
 
@@ -4200,9 +4544,9 @@ impl<'a> LethalSolverCtx<'a> {
         let mut acts: [LethalActEntry; ACTION_SPACE_SIZE] =
             [(0, (0, 0, 0), None); ACTION_SPACE_SIZE];
         let mut n_acts = 0usize;
-        // Deduplicate identical unattached hand-card defs at the same node (same kind, target_slot, def, not_initial, vars).
-        let mut seen_unatt: [(u8, u8, DefIdx, bool, [i32; 4]); ACTION_SPACE_SIZE] =
-            [(0, 0, 0, false, [0; 4]); ACTION_SPACE_SIZE];
+        // Deduplicate identical unattached hand-card defs at the same node (contiguous run only when `hand_order_live`).
+        let mut seen_unatt: [(u8, u8, DefIdx, bool, bool, u8, [i32; 4]); ACTION_SPACE_SIZE] =
+            [(0, 0, 0, false, false, 0, [0; 4]); ACTION_SPACE_SIZE];
         let mut n_seen_unatt = 0usize;
         // Collect tune candidates sorted by `(def_idx, uid)` BEFORE `seen_fodder` deduplication so
         // every fodder class always selects its minimum `(def_idx, uid)` representative, keeping
@@ -4243,7 +4587,20 @@ impl<'a> LethalSolverCtx<'a> {
                     let tslot = (rel % PLAY_TARGETS_PER_CARD) as u8;
                     if let Some(hc) = p_me.hands.as_slice().get(hi) {
                         if SemanticMoveKey::hand_card_att_sig(p_me, hc.uid) == 0 {
-                            let sig = (0u8, tslot, hc.def_idx, hc.not_initial, hc.vars);
+                            let run_occ = if hand_order_live {
+                                SemanticMoveKey::hand_card_run_occ(p_me, hi)
+                            } else {
+                                0
+                            };
+                            let sig = (
+                                0u8,
+                                tslot,
+                                hc.def_idx,
+                                hc.not_initial,
+                                hc.is_revealed,
+                                run_occ,
+                                hc.vars,
+                            );
                             if seen_unatt[..n_seen_unatt].contains(&sig) {
                                 continue;
                             }
@@ -4280,7 +4637,20 @@ impl<'a> LethalSolverCtx<'a> {
             for &(idx, def_idx, uid_raw, hi) in &tune_cands[..n_tune_cands] {
                 let hc = &p_me.hands.as_slice()[hi];
                 if SemanticMoveKey::hand_card_att_sig(p_me, hc.uid) == 0 {
-                    let sig = (1u8, 0u8, hc.def_idx, hc.not_initial, hc.vars);
+                    let run_occ = if hand_order_live {
+                        SemanticMoveKey::hand_card_run_occ(p_me, hi)
+                    } else {
+                        0
+                    };
+                    let sig = (
+                        1u8,
+                        0u8,
+                        hc.def_idx,
+                        hc.not_initial,
+                        hc.is_revealed,
+                        run_occ,
+                        hc.vars,
+                    );
                     if seen_unatt[..n_seen_unatt].contains(&sig) {
                         continue;
                     }
@@ -4307,9 +4677,11 @@ impl<'a> LethalSolverCtx<'a> {
                         continue;
                     }
                     // Permanently unplayable pure-tune fodder of identical `(kind, non-weapon tags, cost, not_initial)`
-                    // is 100% interchangeable; since `tune_cands` is sorted by `(def_idx, uid)`,
-                    // the first seen card in each class is always the minimum `(def_idx, uid)`.
-                    if let Some(fkey) = perm_fodder_fudge_key(self.reg, p_me, hc) {
+                    // is 100% interchangeable when no hand-order-sensitive effect is visible; since `tune_cands`
+                    // is sorted by `(def_idx, uid)`, the first seen card in each class is always the minimum `(def_idx, uid)`.
+                    if !hand_order_live
+                        && let Some(fkey) = perm_fodder_fudge_key(self.reg, p_me, hc)
+                    {
                         if seen_fodder[..n_seen_fodder].contains(&fkey) {
                             continue;
                         }
@@ -5717,6 +6089,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     }
 
     // Initialize shared SO-ISMCTS tree & expand root semantically (summing duplicate unattached cards).
+    let root_hand_order_live = has_visible_hand_order_effect(reg, &game.state, observer, true);
     let mut tree = SoTree::new(observer, total_budget + 8);
     tree.expand_node(
         0,
@@ -5738,7 +6111,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             while scan != 0 {
                 let a = scan.trailing_zeros() as usize;
                 scan &= scan - 1;
-                if SemanticMoveKey::from_state_action(reg, &game.state, a) == e.key {
+                if semantic_move_key_for_node(reg, &game.state, a, false, root_hand_order_live)
+                    == e.key
+                {
                     scan_lps[n_lp] = if root_lp[a].is_finite() {
                         root_lp[a]
                     } else {
@@ -5903,13 +6278,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         } else {
             None
         };
-        let keep = action_root_nucleus_keep(
-            &candidates,
+        action_root_nucleus_keep_grouped(
+            &mut candidates,
             &root_lp,
+            &tree,
             cfg.max_considered_actions,
             cfg.root_min_keep,
         );
-        candidates.truncate(keep);
         // M1 P0-4 (tightened): bounded pre-search structural safety floor before def_guard / halving.
         // Never exceeds `max_considered_actions`, requires `rel_lp >= -6.0`, and gates SwitchActive
         // on genuine lethal danger (`active_hp <= 4 || my_alive_chars == 1 || my_total_hp <= 12`).
@@ -6917,6 +7292,45 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     stats.stop_reason = "voi_probe_commit";
                     break 'phase_loop;
                 }
+                if check_std && !is_stochastic_root && !is_init_active {
+                    let sib_gk = tree.edges[best_ei].key.base_group_key();
+                    let best_non_sib = candidates
+                        .iter()
+                        .filter(|&&(_, ei)| tree.edges[ei].key.base_group_key() != sib_gk)
+                        .filter_map(|&(_, ei)| {
+                            let e = &tree.edges[ei];
+                            (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(ei, _)| ei);
+                    let non_sib_std = best_non_sib.map_or(cur_paired_q_std, |ns_ei| {
+                        paired_crn_diff_std(
+                            &pq_sum,
+                            &pq_cnt,
+                            k_particles,
+                            n_root_edges,
+                            best_ei,
+                            ns_ei,
+                        )
+                    });
+                    if sibling_tie_early_stop(
+                        &candidates,
+                        &tree,
+                        &def_penalized_edges,
+                        top_prior_action,
+                        best_ei,
+                        second_ei,
+                        best_q,
+                        second_q,
+                        best_v,
+                        second_v,
+                        non_sib_std,
+                        cfg.adaptive_budget,
+                    ) {
+                        stats.stop_reason = "early_sibling_tie";
+                        break 'phase_loop;
+                    }
+                }
                 if check_std
                     && let Some(reason) = adaptive_early_stop_reason(
                         best_v,
@@ -7029,6 +7443,38 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 let q_gap = q0 - q1;
                 let cur_paired_q_std =
                     paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ei1);
+                if !is_stochastic_root && !is_init_active {
+                    let sib_gk = tree.edges[ei0].key.base_group_key();
+                    let best_non_sib = candidates
+                        .iter()
+                        .filter(|&&(_, ei)| tree.edges[ei].key.base_group_key() != sib_gk)
+                        .filter_map(|&(_, ei)| {
+                            let e = &tree.edges[ei];
+                            (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(ei, _)| ei);
+                    let non_sib_std = best_non_sib.map_or(cur_paired_q_std, |ns_ei| {
+                        paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ns_ei)
+                    });
+                    if sibling_tie_early_stop(
+                        &candidates,
+                        &tree,
+                        &def_penalized_edges,
+                        top_prior_action,
+                        ei0,
+                        ei1,
+                        q0,
+                        q1,
+                        e0.visits,
+                        e1.visits,
+                        non_sib_std,
+                        cfg.adaptive_budget,
+                    ) {
+                        stats.stop_reason = "early_sibling_tie";
+                        break;
+                    }
+                }
                 if let Some(reason) = adaptive_early_stop_reason(
                     e0.visits,
                     e1.visits,
@@ -7342,7 +7788,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         while scan != 0 {
             let a = scan.trailing_zeros() as usize;
             scan &= scan - 1;
-            let key = SemanticMoveKey::from_state_action(reg, &game.state, a);
+            let key = semantic_move_key_for_node(reg, &game.state, a, false, root_hand_order_live);
             let mut completed_q = v_mix;
             let mut ei_s = tree.nodes[0].first_edge;
             while ei_s >= 0 {
