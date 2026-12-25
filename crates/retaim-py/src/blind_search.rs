@@ -792,6 +792,19 @@ fn advance_forced_states(game: &mut GameV2) -> u128 {
             return bits;
         }
         let only_idx = bits.trailing_zeros() as usize;
+        // Defensive guard (currently unreachable because `WaitingV2::Action` also lists `DeclareEnd`).
+        if matches!(
+            game.state.waiting,
+            retaim_core::v2::state::WaitingV2::Action { .. }
+        ) {
+            let actor = game.state.current_actor().unwrap_or(0);
+            let mut subs = [0u8; 4];
+            if game.has_multi_rl_target_action(reg, actor)
+                && game.legal_sub_targets_for_rl_action(reg, actor, only_idx, &mut subs) > 1
+            {
+                return bits;
+            }
+        }
         if let Some(act) = Action::from_index(only_idx, game.state.waiting.is_choose_active()) {
             game.step_rl(reg, act);
         } else {
@@ -1116,7 +1129,20 @@ impl PyBatchBlindSearch {
                     if let Some(act) =
                         Action::from_index(chosen, e.game.state.waiting.is_choose_active())
                     {
-                        e.game.step_rl(reg, act);
+                        let actor = e.game.state.current_actor().unwrap_or(0);
+                        let mut subs = [0u8; 4];
+                        let n_subs = if e.game.has_multi_rl_target_action(reg, actor) {
+                            e.game
+                                .legal_sub_targets_for_rl_action(reg, actor, chosen, &mut subs)
+                        } else {
+                            0
+                        };
+                        if n_subs > 1 {
+                            let sub = subs[(e.rng.next_u32() as usize) % n_subs];
+                            e.game.step_rl_sub(reg, act, sub);
+                        } else {
+                            e.game.step_rl(reg, act);
+                        }
                     }
                     e.legal_bits = advance_forced_states(&mut e.game);
                     if e.game.state.is_terminal() || e.legal_bits == 0 {

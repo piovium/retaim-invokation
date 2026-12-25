@@ -7,6 +7,78 @@ use retaim_core::v2::state::GameConfigV2;
 
 use super::*;
 
+/// Perspective-symmetric mock evaluator enforcing `V(opp) == -V(me)` by construction.
+/// `score_side(obs, tok, eq, is_me_view)` returns the absolute board score for the viewer
+/// (`is_me_view = true`) vs opponent (`is_me_view = false`), so leaf value is always
+/// `(score(me) - score(opp)).clamp(-1.0, 1.0)`.
+struct PerspectiveSymEval<F> {
+    score_side: F,
+}
+
+impl<F> SearchEvaluator for PerspectiveSymEval<F>
+where
+    F: Fn(&[f32], &[i32], &[i32], bool) -> f32 + Sync,
+{
+    fn eval_root_with_belief(
+        &self,
+        _obs: &[f32],
+        _tok: &[i32],
+        _eq: &[i32],
+        mask: &[f32],
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+        for i in 0..ACTION_SPACE_SIZE {
+            out[i] = if mask[i] > 0.5 {
+                -0.5
+            } else {
+                f32::NEG_INFINITY
+            };
+        }
+        out[ACTION_SPACE_SIZE] = 0.0;
+        out
+    }
+
+    fn eval_leaves(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+        for b in 0..bsz {
+            let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+            for i in 0..ACTION_SPACE_SIZE {
+                row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                    -1.0
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            let o = &obs[b * ACTOR_OBS_DIM..(b + 1) * ACTOR_OBS_DIM];
+            let t = &tok[b * NUM_ENTITY_TOKENS..(b + 1) * NUM_ENTITY_TOKENS];
+            let ceq = &eq[b * CHAR_EQUIP_SLOTS..(b + 1) * CHAR_EQUIP_SLOTS];
+            let my_s = (self.score_side)(o, t, ceq, true);
+            let opp_s = (self.score_side)(o, t, ceq, false);
+            row[ACTION_SPACE_SIZE] = (my_s - opp_s).clamp(-1.0, 1.0);
+        }
+        out
+    }
+
+    fn eval_leaves_with_oracle(
+        &self,
+        _obs: &[f32],
+        _tok: &[i32],
+        _eq: &[i32],
+        _priv_vec: &[f32],
+        _mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+    }
+}
+
 #[test]
 fn sample_belief_det_synthesizes_diverse_cards_for_live_placeholders() {
     let reg = &REGISTRY_V2;
@@ -412,7 +484,7 @@ fn descend_lazily_appends_unseen_edges_instead_of_aborting_depth1() {
         let e = &tree.edges[cur_e as usize];
         if e.action_idx != existing_act {
             if child_actor != 0 {
-                let cap = if e.key == OPP_TUNE_COLLAPSED_KEY
+                let cap = if is_opp_tune_bucket(e.key)
                     || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(e.action_idx as usize))
                 {
                     0.005
@@ -1326,7 +1398,7 @@ fn opp_node_unseen_prior_clamps_to_band_and_prevents_world1_suppression() {
         if e.action_idx != child_reps[0].1 {
             n_unseen_edges += 1;
             total_unseen_prior += e.prior;
-            let max_cap = if e.key == OPP_TUNE_COLLAPSED_KEY
+            let max_cap = if is_opp_tune_bucket(e.key)
                 || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(e.action_idx as usize))
             {
                 0.005 + 1e-6
@@ -6321,75 +6393,22 @@ fn issue15_so_tree_splits_multi_rl_target_conserves_prior_and_exit_max_sub() {
 
     // SearchExitTarget takes `max_sub(completed_q)` across sub_targets:
     // Reward Bandana moving onto slot 2 (`sub_target = 3`) with +0.9 vs slot 1 (`sub_target = 2`) with -0.9.
-    struct BandanaSlot2Eval {
-        bandana_dense: i32,
-    }
-    impl SearchEvaluator for BandanaSlot2Eval {
-        fn eval_root_with_belief(
-            &self,
-            _obs: &[f32],
-            _tok: &[i32],
-            _eq: &[i32],
-            mask: &[f32],
-        ) -> Vec<f32> {
-            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
-            for i in 0..ACTION_SPACE_SIZE {
-                out[i] = if mask[i] > 0.5 {
-                    -0.5
-                } else {
-                    f32::NEG_INFINITY
-                };
+    let bandana_dense = retaim_core::encoder::ENTITY_ID_BASE + i32::from(bandana);
+    let eval = PerspectiveSymEval {
+        score_side: move |_obs: &[f32], _tok: &[i32], ceq: &[i32], is_me: bool| {
+            let (slot1, slot2) = if is_me {
+                (&ceq[4..8], &ceq[8..12])
+            } else {
+                (&ceq[16..20], &ceq[20..24])
+            };
+            if slot2.contains(&bandana_dense) {
+                0.9
+            } else if slot1.contains(&bandana_dense) {
+                -0.9
+            } else {
+                0.0
             }
-            out[ACTION_SPACE_SIZE] = 0.0;
-            out
-        }
-        fn eval_leaves(
-            &self,
-            _obs: &[f32],
-            _tok: &[i32],
-            eq: &[i32],
-            mask: &[f32],
-            bsz: usize,
-        ) -> Vec<f32> {
-            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
-            for b in 0..bsz {
-                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
-                for i in 0..ACTION_SPACE_SIZE {
-                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
-                        -1.0
-                    } else {
-                        f32::NEG_INFINITY
-                    };
-                }
-                let ceq = &eq[b * CHAR_EQUIP_SLOTS..(b + 1) * CHAR_EQUIP_SLOTS];
-                let my_slot1 = ceq[4..8].contains(&self.bandana_dense);
-                let my_slot2 = ceq[8..12].contains(&self.bandana_dense);
-                let opp_slot1 = ceq[16..20].contains(&self.bandana_dense);
-                let opp_slot2 = ceq[20..24].contains(&self.bandana_dense);
-                row[ACTION_SPACE_SIZE] = if my_slot2 || opp_slot1 {
-                    0.9
-                } else if my_slot1 || opp_slot2 {
-                    -0.9
-                } else {
-                    0.0
-                };
-            }
-            out
-        }
-        fn eval_leaves_with_oracle(
-            &self,
-            _obs: &[f32],
-            _tok: &[i32],
-            _eq: &[i32],
-            _priv_vec: &[f32],
-            _mask: &[f32],
-            bsz: usize,
-        ) -> Vec<f32> {
-            vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
-        }
-    }
-    let eval = BandanaSlot2Eval {
-        bandana_dense: retaim_core::encoder::ENTITY_ID_BASE + i32::from(bandana),
+        },
     };
     let cfg = BeliefSearchConfig {
         num_worlds: 4,
@@ -7226,4 +7245,166 @@ fn carryover_fingerprint_tracks_safe_public_fields_without_hidden_leak() {
         !d_att.stats.carryover_hit,
         "public attachment on unrevealed opponent hand card must invalidate carryover"
     );
+}
+
+#[test]
+fn batch_j_opp_tune_multi_bucket_empowerment_and_narwhal() {
+    use retaim_core::v2::state::{AttachmentInst, CombatStatusInst, GameConfigV2};
+    use retaim_core::v2::types::common_id;
+
+    let reg = &REGISTRY_V2;
+    let emp_def = reg
+        .find_entity(common_id::EMPOWERMENT)
+        .expect("206 Empowerment");
+    let narwhal_def = reg.find_entity(122041).expect("122041 DeepDevourersDomain");
+    let cost0 = reg
+        .find_entity(332005)
+        .expect("332005 Changing Shifts cost 0");
+    let cost3 = reg
+        .find_entity(311303)
+        .expect("311303 Wolf's Gravestone cost 3");
+    let paimon = reg.find_entity(322001).expect("322001 Paimon cost 3");
+    let cards = [332004u32; 30];
+
+    let mut game = GameV2::new_game(
+        reg,
+        [1103, 1202, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        0xBA7C_1001,
+    )
+    .expect("valid test game");
+    game.state.phase = retaim_core::v2::types::PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 1 };
+    game.state.players[1].hands.clear();
+    // Slot 0: cost 3 (Empowerment attached -> tunes to Omni), Slot 1: cost 0 normal, Slot 2: cost 3 normal.
+    for (i, d) in [cost3, cost0, paimon].into_iter().enumerate() {
+        let _ = game.state.players[1].hands.push(CardInst {
+            uid: Uid(400 + i as u16),
+            def_idx: d,
+            ..CardInst::default()
+        });
+    }
+    let _ = game.state.players[1].attachments.push(AttachmentInst {
+        uid: Uid(900),
+        host_uid: Uid(400),
+        def_idx: emp_def,
+        layer: 1,
+        ..AttachmentInst::default()
+    });
+    let bits =
+        (1u128 << IDX_TUNE_BASE) | (1u128 << (IDX_TUNE_BASE + 1)) | (1u128 << (IDX_TUNE_BASE + 2));
+    let mut lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+    lp[IDX_TUNE_BASE] = -1.0; // Empowerment slot 0
+    lp[IDX_TUNE_BASE + 1] = -2.0; // cost 0 slot 1
+    lp[IDX_TUNE_BASE + 2] = -0.5; // cost 3 slot 2 (highest prior among normal)
+
+    // 1. Empowerment 206 splits Omni-yield tuning from the 2 normal cards (exactly 2 buckets).
+    let mut out_emp = [(SemanticMoveKey::pack(0, 0, 0, 0), 0u8, 0u8, 0.0f32); MAX_SEMANTIC_EDGES];
+    let n_emp =
+        build_semantic_groups_game(reg, Some(&game), &game.state, bits, &lp, true, &mut out_emp);
+    assert_eq!(n_emp, 2, "Empowerment must split into 2 opp tune buckets");
+    for &(k, _, _, _) in &out_emp[..n_emp] {
+        assert!(is_opp_tune_bucket(k));
+    }
+    let normal_grp = out_emp[..n_emp]
+        .iter()
+        .find(|g| g.0 == OPP_TUNE_COLLAPSED_KEY)
+        .expect("normal opp tune bucket present");
+    assert_eq!(
+        normal_grp.1 as usize,
+        IDX_TUNE_BASE + 2,
+        "normal bucket must keep its own highest-prior slot"
+    );
+    let omni_grp = out_emp[..n_emp]
+        .iter()
+        .find(|g| g.0 != OPP_TUNE_COLLAPSED_KEY)
+        .expect("Empowerment Omni bucket present");
+    assert_eq!(omni_grp.1 as usize, IDX_TUNE_BASE);
+
+    // 2. Without 122041, removing Empowerment collapses all 3 into OPP_TUNE_COLLAPSED_KEY.
+    game.state.players[1].attachments.clear();
+    let mut out_plain = [(SemanticMoveKey::pack(0, 0, 0, 0), 0u8, 0u8, 0.0f32); MAX_SEMANTIC_EDGES];
+    let n_plain = build_semantic_groups_game(
+        reg,
+        Some(&game),
+        &game.state,
+        bits,
+        &lp,
+        true,
+        &mut out_plain,
+    );
+    assert_eq!(n_plain, 1);
+    assert_eq!(out_plain[0].0, OPP_TUNE_COLLAPSED_KEY);
+    assert_eq!(out_plain[0].1 as usize, IDX_TUNE_BASE + 2);
+
+    // 3. With Narwhal 122041 on board, cost-0 and cost-3 split into 2 buckets, while the two cost-3 cards collapse!
+    let _ = game.state.players[1]
+        .combat_statuses
+        .push(CombatStatusInst {
+            uid: Uid(901),
+            def_idx: narwhal_def,
+            entry_status: retaim_core::v2::types::EntryStatusKind::Settled,
+            vars: [0; 6],
+        });
+    let mut out_nar = [(SemanticMoveKey::pack(0, 0, 0, 0), 0u8, 0u8, 0.0f32); MAX_SEMANTIC_EDGES];
+    let n_nar =
+        build_semantic_groups_game(reg, Some(&game), &game.state, bits, &lp, true, &mut out_nar);
+    assert_eq!(
+        n_nar, 2,
+        "Narwhal 122041 must split cost-0 vs cost-3 tuning"
+    );
+    for &(k, _, _, _) in &out_nar[..n_nar] {
+        assert!(is_opp_tune_bucket(k));
+        assert_ne!(k, OPP_TUNE_COLLAPSED_KEY);
+    }
+    let c3_grp = out_nar[..n_nar]
+        .iter()
+        .find(|g| g.0 == opp_tune_bucket_key(reg, &game.state, IDX_TUNE_BASE))
+        .expect("cost-3 bucket present");
+    assert_eq!(
+        c3_grp.1 as usize,
+        IDX_TUNE_BASE + 2,
+        "cost-3 bucket must retain highest-prior slot 2 over slot 0"
+    );
+}
+
+#[test]
+fn batch_j_perspective_sym_eval_negates_swapped_seats() {
+    let reg = &REGISTRY_V2;
+    let bandana = reg.find_entity(312011).expect("312011");
+    let bandana_dense = retaim_core::encoder::ENTITY_ID_BASE + i32::from(bandana);
+
+    let eval = PerspectiveSymEval {
+        score_side: move |_: &[f32], _: &[i32], ceq: &[i32], is_me: bool| {
+            let (s1, s2) = if is_me {
+                (&ceq[4..8], &ceq[8..12])
+            } else {
+                (&ceq[16..20], &ceq[20..24])
+            };
+            if s2.contains(&bandana_dense) {
+                0.75
+            } else if s1.contains(&bandana_dense) {
+                -0.25
+            } else {
+                0.0
+            }
+        },
+    };
+
+    let mut eq_p0 = vec![0i32; CHAR_EQUIP_SLOTS];
+    eq_p0[8] = bandana_dense; // me slot 2 -> +0.75
+    eq_p0[16] = bandana_dense; // opp slot 1 -> -0.25
+    let mut eq_p1 = vec![0i32; CHAR_EQUIP_SLOTS];
+    eq_p1[4] = bandana_dense; // swapped: me slot 1 -> -0.25
+    eq_p1[20] = bandana_dense; // swapped: opp slot 2 -> +0.75
+
+    let obs = vec![0.0f32; ACTOR_OBS_DIM];
+    let tok = vec![0i32; NUM_ENTITY_TOKENS];
+    let mask = vec![1.0f32; ACTION_SPACE_SIZE];
+    let v0 = eval.eval_leaves(&obs, &tok, &eq_p0, &mask, 1)[ACTION_SPACE_SIZE];
+    let v1 = eval.eval_leaves(&obs, &tok, &eq_p1, &mask, 1)[ACTION_SPACE_SIZE];
+    assert!((v0 - 1.0).abs() < 1e-6 && (v0 + v1).abs() < 1e-6);
 }

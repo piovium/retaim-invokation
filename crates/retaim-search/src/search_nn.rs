@@ -5,7 +5,7 @@
 // - Iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, 1024 nodes, <=10 ms, ∀ ChooseActive, DeclareEnd summon kills)
 // - Shared observer prefix + `particle_id`-partitioned opponent nodes over a flat `Vec<SoChild>` arena
 // - Persistent `K = num_worlds.clamp(1, 32)` coherent particles sampled from `OppDeckPosterior` (whole-deck Bayesian template posterior)
-// - 1-edge opponent tuning collapse (`SemanticMoveKey::pack(4, 0, 0, 0)`) keeping observer tuning uncollapsed
+// - Multi-bucket opponent tuning collapse (`OPP_TUNE_BUCKET_DEF = 0xFFE`, keeping Empowerment `206` Omni yield & Narwhal `122041` cost buckets split) keeping observer tuning uncollapsed
 // - Duplicate unattached hand-card prior summing + lowest legal `action_idx` stepping per world
 // - Root evaluated ONCE via `forward_search_with_belief` -> `(prior, V_pub, belief[64])`
 // - Zero-covariate-shift leaf evaluation via decoupled `V_pub(ctx)` (`forward_search`) + FNV-1a cache
@@ -458,10 +458,46 @@ const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
 pub const MAX_PARTICLES: usize = 32;
 const MAX_SEMANTIC_EDGES: usize = 160;
-const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, 0, 0, 0);
+const OPP_TUNE_BUCKET_DEF: u16 = 0xFFE;
+const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, OPP_TUNE_BUCKET_DEF, 0, 0);
 
-// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4095 reserved for sentinel), 3-bit target_slot, and threat-bucket bounds at compile time.
-const _: () = assert!(REGISTRY_V2.entities.len() < 4095);
+#[inline]
+const fn is_opp_tune_bucket(key: SemanticMoveKey) -> bool {
+    (key.0 & 0x7) == 4 && ((key.0 >> 3) & 0xFFF) == (OPP_TUNE_BUCKET_DEF as u64)
+}
+
+#[inline]
+fn opp_tune_bucket_key(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    action_idx: usize,
+) -> SemanticMoveKey {
+    let actor = state.current_actor().unwrap_or(0) & 1;
+    let p = &state.players[actor as usize];
+    let hand_idx = action_idx - IDX_TUNE_BASE;
+    let Some(hc) = p.hands.as_slice().get(hand_idx) else {
+        return OPP_TUNE_COLLAPSED_KEY;
+    };
+    let (eff_cost, tuning_target, _, _) =
+        retaim_core::v2::primitives::effective_card_cost(reg, state, actor, hc.uid, hc.def_idx);
+    // Low 4 bits: tuning target lane (0 = active element, 8 = Omni e.g. Empowerment 206).
+    // Bits 4..8: when Narwhal DeepDevourersDomain (122041) is live, effective cost bucket (1..=15).
+    let tune_lane = (tuning_target as u16) & 0xF;
+    let has_narwhal_domain = p.combat_statuses.as_slice().iter().any(|cs| {
+        reg.entities
+            .get(usize::from(cs.def_idx))
+            .is_some_and(|ed| ed.official_id == 122041)
+    });
+    let cost_bucket = if has_narwhal_domain {
+        (1u16 + u16::from(eff_cost.dice_total().min(14))) << 4
+    } else {
+        0
+    };
+    SemanticMoveKey::pack(4, OPP_TUNE_BUCKET_DEF, 0, tune_lane | cost_bucket)
+}
+
+// Guard 12-bit `SemanticMoveKey` def_idx / skill_idx (4094/4095 reserved for sentinels), 3-bit target_slot, and threat-bucket bounds at compile time.
+const _: () = assert!(REGISTRY_V2.entities.len() < (OPP_TUNE_BUCKET_DEF as usize));
 const _: () = assert!(REGISTRY_V2.skills.len() < 4095);
 const _: () = assert!(REGISTRY_V2.characters.len() < 4095);
 const _: () = assert!(PLAY_TARGETS_PER_CARD <= 8);
@@ -1005,7 +1041,7 @@ fn semantic_move_key_for_node_sub(
     sub_target: u8,
 ) -> SemanticMoveKey {
     if is_opp_node && (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&action_idx) {
-        OPP_TUNE_COLLAPSED_KEY
+        opp_tune_bucket_key(reg, state, action_idx)
     } else {
         SemanticMoveKey::from_state_action_with_order_and_sub(
             reg,
@@ -1119,8 +1155,10 @@ struct SoTree {
 
 /// Group all legal bits in `bits` by semantic key, summing softmax probabilities across
 /// duplicate unattached cards. On opponent-acting nodes (`is_opp_node == true`), collapses
-/// all `ElementalTuning` bits (`57..67`) into a single `OPP_TUNE_COLLAPSED_KEY` edge keeping
-/// the highest-prior legal tuning action index; elsewhere keeps the lowest legal `action_idx`.
+/// `ElementalTuning` bits (`57..67`) into semantic tune buckets via `opp_tune_bucket_key`
+/// (normal tuning collapses to `OPP_TUNE_COLLAPSED_KEY`; Empowerment `206` Omni yield and
+/// Narwhal `122041` cost-sensitive tuning stay split), each keeping its highest-prior legal
+/// tuning action index; elsewhere keeps the lowest legal `action_idx`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn build_semantic_groups_game(
@@ -1157,7 +1195,7 @@ fn build_semantic_groups_game(
     let hand_order_live = !is_opp_node && has_visible_hand_order_effect(reg, state, actor, true);
     let has_multi = game.is_some_and(|g| g.has_multi_rl_target_action(reg, actor));
     let mut n_groups = 0usize;
-    let mut best_tune_p = f32::NEG_INFINITY;
+    let mut best_tune_p = [f32::NEG_INFINITY; MAX_SEMANTIC_EDGES];
     let mut scan = bits;
     while scan != 0 {
         let a = scan.trailing_zeros() as usize;
@@ -1199,15 +1237,15 @@ fn build_semantic_groups_game(
             continue;
         }
         let key = semantic_move_key_for_node_sub(reg, state, a, is_opp_node, hand_order_live, 0);
-        if let Some(existing) = out[..n_groups].iter_mut().find(|g| g.0 == key) {
-            existing.3 += p;
-            if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY && p > best_tune_p {
-                best_tune_p = p;
-                existing.1 = a as u8;
+        if let Some(pos) = out[..n_groups].iter().position(|g| g.0 == key) {
+            out[pos].3 += p;
+            if is_opp_node && is_opp_tune_bucket(key) && p > best_tune_p[pos] {
+                best_tune_p[pos] = p;
+                out[pos].1 = a as u8;
             }
         } else if n_groups < MAX_SEMANTIC_EDGES {
-            if is_opp_node && key == OPP_TUNE_COLLAPSED_KEY {
-                best_tune_p = p;
+            if is_opp_node && is_opp_tune_bucket(key) {
+                best_tune_p[n_groups] = p;
             }
             out[n_groups] = (key, a as u8, 0, p);
             n_groups += 1;
@@ -1824,7 +1862,7 @@ impl SoTree {
             for (r, &(key, rep_a, rep_sub)) in legal_reps[..n_reps].iter().enumerate() {
                 if matched[r] < 0 {
                     let edge_unseen_prior = if is_opp_node {
-                        if key == OPP_TUNE_COLLAPSED_KEY
+                        if is_opp_tune_bucket(key)
                             || (IDX_TUNE_BASE..IDX_DECLARE_END).contains(&(rep_a as usize))
                         {
                             (opp_base_unseen * 0.3).min(0.005)
@@ -1928,10 +1966,15 @@ impl SoTree {
                         if score > best_score {
                             best_score = score;
                             let chosen_act = if is_opp_node
-                                && edge.key == OPP_TUNE_COLLAPSED_KEY
+                                && is_opp_tune_bucket(edge.key)
                                 && (IDX_TUNE_BASE..IDX_DECLARE_END)
                                     .contains(&(edge.action_idx as usize))
                                 && ((cur_bits >> edge.action_idx) & 1) != 0
+                                && opp_tune_bucket_key(
+                                    reg,
+                                    &det_game.state,
+                                    edge.action_idx as usize,
+                                ) == edge.key
                             {
                                 edge.action_idx as usize
                             } else {
@@ -1968,12 +2011,14 @@ impl SoTree {
                     let score = q + u + if na_used { na_deltas[r] } else { 0.0 };
                     if score > best_score {
                         best_score = score;
-                        // For collapsed opp tuning, play the highest-prior legal tuning action if still legal.
+                        // For collapsed opp tuning, play the highest-prior legal tuning action in the same bucket if still legal.
                         let chosen_act = if is_opp_node
-                            && edge.key == OPP_TUNE_COLLAPSED_KEY
+                            && is_opp_tune_bucket(edge.key)
                             && (IDX_TUNE_BASE..IDX_DECLARE_END)
                                 .contains(&(edge.action_idx as usize))
                             && ((cur_bits >> edge.action_idx) & 1) != 0
+                            && opp_tune_bucket_key(reg, &det_game.state, edge.action_idx as usize)
+                                == edge.key
                         {
                             edge.action_idx as usize
                         } else {
@@ -2078,6 +2123,16 @@ fn advance_forced_1_action(reg: &RegistryV2, game: &mut GameV2) -> u128 {
             return bits;
         }
         let only = bits.trailing_zeros() as usize;
+        // Defensive guard (currently unreachable because `WaitingV2::Action` also lists `DeclareEnd`).
+        if matches!(game.state.waiting, WaitingV2::Action { .. }) {
+            let actor = game.state.current_actor().unwrap_or(0);
+            let mut subs = [0u8; 4];
+            if game.has_multi_rl_target_action(reg, actor)
+                && game.legal_sub_targets_for_rl_action(reg, actor, only, &mut subs) > 1
+            {
+                return bits;
+            }
+        }
         if let Some(a) = Action::from_index(only, game.state.waiting.is_choose_active()) {
             game.step_rl(reg, a);
         } else {
@@ -2182,6 +2237,16 @@ fn advance_interior_forced_and_reroll(reg: &RegistryV2, game: &mut GameV2) -> u1
         let bits = game.legal_action_bits(reg);
         if bits.count_ones() == 1 {
             let only = bits.trailing_zeros() as usize;
+            // Defensive guard (currently unreachable because `WaitingV2::Action` also lists `DeclareEnd`).
+            if matches!(game.state.waiting, WaitingV2::Action { .. }) {
+                let actor = game.state.current_actor().unwrap_or(0);
+                let mut subs = [0u8; 4];
+                if game.has_multi_rl_target_action(reg, actor)
+                    && game.legal_sub_targets_for_rl_action(reg, actor, only, &mut subs) > 1
+                {
+                    return bits;
+                }
+            }
             if let Some(a) = Action::from_index(only, game.state.waiting.is_choose_active()) {
                 game.step_rl(reg, a);
                 continue;
