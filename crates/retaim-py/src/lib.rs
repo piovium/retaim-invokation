@@ -1113,8 +1113,18 @@ fn static_sem_table() -> Vec<f32> {
 }
 
 #[pyfunction]
+fn static_sem_v9_table() -> Vec<f32> {
+    retaim_core::v2::generated::vocab::build_static_sem_v9_table()
+}
+
+#[pyfunction]
 fn gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
     retaim_core::v2::gts_bus::build_gts_bus_tables()
+}
+
+#[pyfunction]
+fn gts_bus_v9_tables() -> (Vec<f32>, Vec<f32>) {
+    retaim_core::v2::gts_bus::build_gts_bus_v9_tables()
 }
 
 #[pyfunction]
@@ -1274,6 +1284,21 @@ fn vocab_prefix_hash(prefix_len: usize) -> Option<u64> {
     compute_vocab_prefix_hash(&retaim_core::REGISTRY_V2, prefix_len)
 }
 
+/// Compute append-only prefix FNV-1a 64-bit hash over `DECK_LEGAL` `threat_bucket`s `<= prefix_len`.
+#[pyfunction]
+fn compute_threat_bucket_prefix_hash_py(prefix_len: usize) -> Option<u64> {
+    retaim_core::v2::generated::vocab::compute_threat_bucket_prefix_hash(
+        &retaim_core::REGISTRY_V2,
+        prefix_len,
+    )
+}
+
+/// Compute append-only prefix FNV-1a 64-bit hash over `gts_bus_v9.bin` rows `1..=prefix_len`.
+#[pyfunction]
+fn compute_gts_bus_v9_prefix_hash_py(prefix_len: usize) -> Option<u64> {
+    retaim_core::v2::gts_bus::compute_gts_bus_v9_prefix_hash(prefix_len)
+}
+
 /// Return default lifted `FastOpNums` scalar literals table (`len == FAST_OP_NUMS_LEN`).
 #[pyfunction]
 fn default_fast_op_nums() -> Vec<i32> {
@@ -1396,6 +1421,20 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "GTS_IR_SCHEMA_HASH_HEX",
         format!("{:#018x}", retaim_core::v2::gts_ir::gts_ir_schema_hash()),
     )?;
+    m.add(
+        "THREAT_BUCKET_PREFIX_HASH_HEX",
+        format!(
+            "{:#018x}",
+            retaim_core::v2::generated::vocab::THREAT_BUCKET_PREFIX_HASH
+        ),
+    )?;
+    m.add(
+        "GTS_BUS_V9_PREFIX_HASH_HEX",
+        format!(
+            "{:#018x}",
+            retaim_core::v2::gts_bus::gts_bus_v9_prefix_hash()
+        ),
+    )?;
     m.add("FAST_OP_NUMS_LEN", FAST_OP_NUMS_LEN)?;
     m.add("ACTOR_OBS_DIM", ACTOR_OBS_DIM)?;
     m.add("GLOBAL_FEAT_DIM", GLOBAL_FEAT_DIM)?;
@@ -1454,7 +1493,9 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_gae_eor_hl_targets_ptrs, m)?)?;
     m.add_function(wrap_pyfunction!(dense_to_vocab_lut, m)?)?;
     m.add_function(wrap_pyfunction!(static_sem_table, m)?)?;
+    m.add_function(wrap_pyfunction!(static_sem_v9_table, m)?)?;
     m.add_function(wrap_pyfunction!(gts_bus_tables, m)?)?;
+    m.add_function(wrap_pyfunction!(gts_bus_v9_tables, m)?)?;
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
     m.add_function(wrap_pyfunction!(decode_share_code_chars, m)?)?;
@@ -1465,6 +1506,8 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gts_ir_tokens_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(gts_ir_row_hashes, m)?)?;
     m.add_function(wrap_pyfunction!(vocab_prefix_hash, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_threat_bucket_prefix_hash_py, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_gts_bus_v9_prefix_hash_py, m)?)?;
     m.add_function(wrap_pyfunction!(default_fast_op_nums, m)?)?;
     m.add_function(wrap_pyfunction!(fast_op_num_slots, m)?)?;
     m.add_function(wrap_pyfunction!(official_id_vocab_ids, m)?)?;

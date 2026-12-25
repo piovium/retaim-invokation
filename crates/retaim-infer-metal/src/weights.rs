@@ -11,8 +11,10 @@ use std::path::Path;
 
 use half::{bf16, f16};
 use memmap2::Mmap;
-use retaim_core::v2::generated::vocab::{VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH};
-use retaim_core::v2::gts_bus::GTS_BUS_DIM;
+use retaim_core::v2::generated::vocab::{
+    THREAT_BUCKET_PREFIX_HASH, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH,
+};
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, gts_bus_v9_prefix_hash};
 use retaim_core::v2::gts_ir::gts_ir_schema_hash;
 use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
 use safetensors::{Dtype, SafeTensors};
@@ -69,6 +71,9 @@ pub struct V9Metadata {
     pub vocab_prefix_hash: String,
     pub vocab_active_len: usize,
     pub gts_ir_schema_hash: String,
+    pub schema_hash: String,
+    pub threat_bucket_prefix_hash: String,
+    pub gts_bus_prefix_hash: String,
 }
 
 /// Validated `RetaimNet` checkpoint architecture metadata parsed from `.safetensors` `__metadata__`.
@@ -114,6 +119,21 @@ impl CheckpointMetadata {
     /// Expected hex-formatted `gts_ir_schema_hash` matching embedded `gts_ir_tokens.bin`.
     pub fn expected_gts_ir_schema_hash() -> String {
         format!("{:#018x}", gts_ir_schema_hash())
+    }
+
+    /// Expected `SCHEMA_HASH` matching the compiled `retaim-core` encoder layout.
+    pub fn expected_schema_hash() -> String {
+        format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH)
+    }
+
+    /// Expected hex-formatted `THREAT_BUCKET_PREFIX_HASH` matching `REGISTRY_V2`.
+    pub fn expected_threat_bucket_prefix_hash() -> String {
+        format!("{THREAT_BUCKET_PREFIX_HASH:#018x}")
+    }
+
+    /// Expected hex-formatted `gts_bus_v9` prefix hash matching embedded `gts_bus_v9.bin`.
+    pub fn expected_gts_bus_v9_prefix_hash() -> String {
+        format!("{:#018x}", gts_bus_v9_prefix_hash())
     }
 
     /// Fail-closed validation of `__metadata__` against current `ARCH_NAME` (v6),
@@ -314,6 +334,27 @@ impl CheckpointMetadata {
                     "`gts_ir_schema_hash` mismatch: saved=`{gts_ir_schema_hash_s}` expected=`{expected_sh}`"
                 )));
             }
+            let schema_hash_s = req("schema_hash")?;
+            let expected_enc_sh = Self::expected_schema_hash();
+            if schema_hash_s != expected_enc_sh {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`schema_hash` mismatch: saved=`{schema_hash_s}` expected=`{expected_enc_sh}`"
+                )));
+            }
+            let threat_bucket_prefix_hash_s = req("threat_bucket_prefix_hash")?;
+            let expected_tb_ph = Self::expected_threat_bucket_prefix_hash();
+            if threat_bucket_prefix_hash_s != expected_tb_ph {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`threat_bucket_prefix_hash` mismatch: saved=`{threat_bucket_prefix_hash_s}` expected=`{expected_tb_ph}`"
+                )));
+            }
+            let gts_bus_prefix_hash_s = req("gts_bus_prefix_hash")?;
+            let expected_bus_ph = Self::expected_gts_bus_v9_prefix_hash();
+            if gts_bus_prefix_hash_s != expected_bus_ph {
+                return Err(MetalError::MetadataValidation(format!(
+                    "`gts_bus_prefix_hash` mismatch: saved=`{gts_bus_prefix_hash_s}` expected=`{expected_bus_ph}`"
+                )));
+            }
 
             let id_emb_baked = parse_bool("id_emb_baked", req("id_emb_baked")?)?;
             let use_gts_ir_net = parse_bool("use_gts_ir_net", req("use_gts_ir_net")?)?;
@@ -378,6 +419,9 @@ impl CheckpointMetadata {
                 vocab_prefix_hash: vocab_prefix_hash.to_string(),
                 vocab_active_len,
                 gts_ir_schema_hash: gts_ir_schema_hash_s.to_string(),
+                schema_hash: schema_hash_s.to_string(),
+                threat_bucket_prefix_hash: threat_bucket_prefix_hash_s.to_string(),
+                gts_bus_prefix_hash: gts_bus_prefix_hash_s.to_string(),
             })
         } else {
             None

@@ -40,17 +40,6 @@ const EXACT_TEAM_LOG_BONUS: f32 = 2.5;
 const TECH_SWAP_LOG_PENALTY: f32 = -2.525_728_7;
 /// Maximum penalty discount when an excess seen card matches an unused template card functionally.
 const OT_SIM_MAX_DISCOUNT: f32 = 0.65;
-/// Mask of the 10 empirically dead threat buckets in `v6.0-final` (never pool onto them).
-const DEAD_THREAT_BUCKETS: u32 = (1 << 2)
-    | (1 << 3)
-    | (1 << 11)
-    | (1 << 12)
-    | (1 << 13)
-    | (1 << 14)
-    | (1 << 16)
-    | (1 << 23)
-    | (1 << 24)
-    | (1 << 31);
 /// Burst / tempo staple card IDs eligible for opt-in posterior tilting
 /// (Gambler's, Gladiator's, Lyresong, Narration Footnotes, Blessing From 'M', Cleaning Time).
 pub const BURST_STAPLE_IDS: [OfficialId; 6] = [312004, 312029, 332024, 332052, 332054, 332062];
@@ -1594,8 +1583,9 @@ impl OppDeckPosterior {
 
     /// Reweight top-K template probabilities using ESS-floored Soft/Ridge Meucci Entropy Pooling
     /// driven by the live 32-bucket Belief Head (`root_belief[32..64]`).
-    /// Strictly ignores the 10 dead threat buckets, type-matches binary `{0=absent, 0.5=pile, 1=hand}`
-    /// presence expectations, and enforces `ESS_post >= 0.5 * ESS_prior` via dual-vector scaling.
+    /// Uses all 32 live Constant-Q threat buckets (skipping only non-finite logits), type-matches
+    /// binary `{0=absent, 0.5=pile, 1=hand}` presence expectations, and enforces
+    /// `ESS_post >= 0.5 * ESS_prior` via dual-vector scaling.
     pub fn apply_meucci_ep(
         &mut self,
         root_belief: &[f32; 64],
@@ -1620,9 +1610,6 @@ impl OppDeckPosterior {
         let mut active_mu = [0.0f32; 32];
         let mut n_active = 0usize;
         for b in 0..32usize {
-            if (DEAD_THREAT_BUCKETS & (1u32 << b)) != 0 {
-                continue;
-            }
             let raw = root_belief[32 + b];
             if !raw.is_finite() {
                 continue;
@@ -2782,31 +2769,12 @@ mod tests {
                 .collect::<Vec<f32>>(),
         );
 
-        // Perturbing ONLY the 10 dead buckets must leave posterior 100% invariant.
-        let mut dead_only = base.clone();
-        let mut bel_dead = [0.0f32; 64];
-        for b in 0..32usize {
-            if (DEAD_THREAT_BUCKETS & (1u32 << b)) != 0 {
-                bel_dead[32 + b] = 10.0;
-            }
-        }
-        let mut ref_zero = base.clone();
-        ref_zero.apply_meucci_ep(&[0.0f32; 64], 4, 26);
-        dead_only.apply_meucci_ep(&bel_dead, 4, 26);
-        for (a, b) in ref_zero.candidates.iter().zip(dead_only.candidates.iter()) {
-            assert!(
-                (a.1 - b.1).abs() < 1e-6,
-                "dead bucket shifted posterior: {a:?} vs {b:?}"
-            );
-        }
-
-        // Extreme logits on active buckets must still respect ESS >= 0.5 * ESS_prior and sum to 1.0.
+        // All 32 Constant-Q threat buckets are live (no stale v6 dead-bucket mask):
+        // extreme alternating logits across all 32 buckets must still respect ESS >= 0.5 * ESS_prior and sum to 1.0.
         let mut extreme = base.clone();
         let mut bel_ext = [0.0f32; 64];
         for b in 0..32usize {
-            if (DEAD_THREAT_BUCKETS & (1u32 << b)) == 0 {
-                bel_ext[32 + b] = if b % 2 == 0 { 12.0 } else { -12.0 };
-            }
+            bel_ext[32 + b] = if b % 2 == 0 { 12.0 } else { -12.0 };
         }
         extreme.apply_meucci_ep(&bel_ext, 5, 25);
         let probs: Vec<f32> = extreme.candidates.iter().map(|&(_, p)| p).collect();
@@ -2816,6 +2784,20 @@ mod tests {
         assert!(
             ess_post + 1e-3 >= 0.5 * ess_prior,
             "ESS floor violated: ess_post={ess_post} < 0.5*{ess_prior}"
+        );
+
+        // Verify all 32 buckets contain at least one DECK_LEGAL card in REGISTRY_V2.
+        let mut bucket_hits = [false; 32];
+        for ed in retaim_core::REGISTRY_V2.entities.iter() {
+            if (ed.flags & retaim_core::v2::defs::ent_flag::DECK_LEGAL) != 0
+                && usize::from(ed.threat_bucket) < 32
+            {
+                bucket_hits[usize::from(ed.threat_bucket)] = true;
+            }
+        }
+        assert!(
+            bucket_hits.iter().all(|&h| h),
+            "expected all 32 Constant-Q buckets populated: {bucket_hits:?}"
         );
 
         // Exact hypergeometric multiplicity strictly increases expected hand presence with `c`.

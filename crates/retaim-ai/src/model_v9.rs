@@ -40,8 +40,10 @@ use retaim_core::generated_schema::{
     OPP_ACTIVE_SKILLS_TOK_START, OPP_CHAR_STATUS_TOK_START, OPP_COMBAT_STATUS_TOK_START,
     OPP_DECK_TOK_IDX, OPP_KNOWN_HAND_TOK_START, OPP_SUPPORTS_TOK_START, SELECT_CANDS_TOK_START,
 };
-use retaim_core::v2::generated::vocab::{VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH};
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_tables};
+use retaim_core::v2::generated::vocab::{
+    THREAT_BUCKET_PREFIX_HASH, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH,
+};
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables, gts_bus_v9_prefix_hash};
 use retaim_core::v2::gts_ir::gts_ir_schema_hash;
 use retaim_env::SAFETENSORS_DIMS_STR;
 
@@ -251,6 +253,36 @@ impl RetaimNetV9Config {
             ));
         }
 
+        let expected_enc_sh = format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH);
+        let enc_sh = meta.get("schema_hash").ok_or_else(|| {
+            format!("safetensors missing required `schema_hash` metadata in {path}")
+        })?;
+        if enc_sh != &expected_enc_sh {
+            return Err(format!(
+                "safetensors schema_hash mismatch in {path}: saved=`{enc_sh}` expected=`{expected_enc_sh}`"
+            ));
+        }
+
+        let expected_tb_ph = format!("{THREAT_BUCKET_PREFIX_HASH:#018x}");
+        let tb_ph = meta.get("threat_bucket_prefix_hash").ok_or_else(|| {
+            format!("safetensors missing required `threat_bucket_prefix_hash` metadata in {path}")
+        })?;
+        if tb_ph != &expected_tb_ph {
+            return Err(format!(
+                "safetensors threat_bucket_prefix_hash mismatch in {path}: saved=`{tb_ph}` expected=`{expected_tb_ph}`"
+            ));
+        }
+
+        let expected_bus_ph = format!("{:#018x}", gts_bus_v9_prefix_hash());
+        let bus_ph = meta.get("gts_bus_prefix_hash").ok_or_else(|| {
+            format!("safetensors missing required `gts_bus_prefix_hash` metadata in {path}")
+        })?;
+        if bus_ph != &expected_bus_ph {
+            return Err(format!(
+                "safetensors gts_bus_prefix_hash mismatch in {path}: saved=`{bus_ph}` expected=`{expected_bus_ph}`"
+            ));
+        }
+
         let dims = meta
             .get("dims")
             .ok_or_else(|| format!("safetensors missing required `dims` metadata in {path}"))?;
@@ -303,10 +335,13 @@ impl RetaimNetV9Config {
             ));
         }
         if use_r0_deck_compiler
-            && (r0_d_model == 0 || r0_n_heads == 0 || !r0_d_model.is_multiple_of(r0_n_heads))
+            && (r0_d_model == 0
+                || r0_n_heads == 0
+                || !r0_d_model.is_multiple_of(r0_n_heads)
+                || r0_n_layers == 0)
         {
             return Err(format!(
-                "safetensors {path} invalid R0DeckCompiler dims: r0_d_model={r0_d_model} r0_n_heads={r0_n_heads}"
+                "safetensors {path} invalid R0DeckCompiler dims: r0_d_model={r0_d_model} r0_n_heads={r0_n_heads} r0_n_layers={r0_n_layers}"
             ));
         }
         if use_adt_modes && adt_num_modes == 0 {
@@ -371,7 +406,7 @@ impl RetaimNetV9Config {
             Tensor::<1>::from_data(prio_raw.as_slice(), device).reshape([NUM_ENTITY_TOKENS, 3]);
 
         let (bus_prod, bus_cons) = if self.use_full_bus96 || self.use_r0_deck_compiler {
-            let (raw_prod, raw_cons) = build_gts_bus_tables();
+            let (raw_prod, raw_cons) = build_gts_bus_v9_tables();
             (
                 Tensor::<1>::from_data(raw_prod.as_slice(), device)
                     .reshape([VOCAB_SIZE, BUS_CHANNELS_V9]),
@@ -1447,6 +1482,7 @@ impl RetaimNetV9 {
             || saved.r0_n_heads != self.r0_n_heads
             || saved.r0_n_layers != self.r0_n_layers
             || saved.adt_num_modes != self.adt_num_modes
+            || (saved.id_soft_cap_radius - self.id_soft_cap_radius).abs() > 1e-6
         {
             return Err(format!(
                 "safetensors v9 config mismatch in {path}: saved={saved:?}"
@@ -2541,6 +2577,18 @@ mod tests {
                 "gts_ir_schema_hash".into(),
                 format!("{:#018x}", gts_ir_schema_hash()),
             ),
+            (
+                "schema_hash".into(),
+                format!("{:#018x}", retaim_core::generated_schema::SCHEMA_HASH),
+            ),
+            (
+                "threat_bucket_prefix_hash".into(),
+                format!("{THREAT_BUCKET_PREFIX_HASH:#018x}"),
+            ),
+            (
+                "gts_bus_prefix_hash".into(),
+                format!("{:#018x}", gts_bus_v9_prefix_hash()),
+            ),
             ("dims".into(), SAFETENSORS_DIMS_STR.into()),
             ("d_model".into(), "384".into()),
             ("n_heads".into(), "6".into()),
@@ -2567,5 +2615,22 @@ mod tests {
 
         meta.insert("gts_ir_schema_hash".into(), "0x0000000000000000".into());
         assert!(RetaimNetV9Config::from_safetensors_meta(&meta, "bad.safetensors").is_err());
+
+        for key in [
+            "schema_hash",
+            "threat_bucket_prefix_hash",
+            "gts_bus_prefix_hash",
+        ] {
+            let mut m = meta.clone();
+            m.insert(
+                "gts_ir_schema_hash".into(),
+                format!("{:#018x}", gts_ir_schema_hash()),
+            );
+            m.insert(key.into(), "0x0000000000000000".into());
+            assert!(
+                RetaimNetV9Config::from_safetensors_meta(&m, "bad.safetensors").is_err(),
+                "expected failure when {key} mismatches"
+            );
+        }
     }
 }

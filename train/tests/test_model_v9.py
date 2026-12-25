@@ -110,10 +110,10 @@ class TestModelV9(unittest.TestCase):
         mutated_ir.nbr_rel[2, 0] = 1
         enc.load_ir_data(mutated_ir)
 
-        static_sem = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+        static_sem = torch.tensor(native.static_sem_v9_table(), dtype=torch.float32).view(
             native.VOCAB_SIZE, native.STATIC_SEM_DIM
         )
-        raw_p, raw_c = native.gts_bus_tables()
+        raw_p, raw_c = native.gts_bus_v9_tables()
         bus_p = torch.tensor(raw_p, dtype=torch.float32).view(native.VOCAB_SIZE, 32)
         bus_c = torch.tensor(raw_c, dtype=torch.float32).view(native.VOCAB_SIZE, 32)
 
@@ -397,7 +397,7 @@ class TestModelV9(unittest.TestCase):
             ckpt_p = Path(td) / "v9_arm_b.safetensors"
             export_safetensors_v9(model, ckpt_p, cfg, bake_serving=True, sidecar_path=None)
 
-            sem_orig = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+            sem_orig = torch.tensor(native.static_sem_v9_table(), dtype=torch.float32).view(
                 model.gts_sem.weight.shape
             )
             sem_mut = sem_orig.clone()

@@ -14,6 +14,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { computeGtsBusTables, fitConstantQBuckets } from "./analyze_semantics.ts";
+import {
+  DAMAGE_TYPE_MAP,
+  DICE_TYPE_MAP,
+  computeCleanGtsBusV9Tables,
+  resolveAstEnumOrNum,
+  resolveDiceCountArg,
+} from "./op_semantics.ts";
+import type { SemExportedIr } from "./op_semantics.ts";
 import { emitHooksAndFilters } from "./emit_hooks.ts";
 import type {
   AstNode,
@@ -627,6 +635,28 @@ const DEFAULT_VOCAB_REGISTRY_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../vocab_registry.json",
 );
+const DEFAULT_THREAT_BUCKETS_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../schema/threat_buckets.json",
+);
+
+interface ThreatBucketsJson {
+  version: number;
+  num_buckets: number;
+  dim: number;
+  centroids: number[][];
+  assignments: Record<string, number>;
+}
+
+function fnv1a64Hex(text: string): string {
+  let h = 0xcbf29ce484222325n;
+  const bytes = Buffer.from(text, "utf8");
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= BigInt(bytes[i]!);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return `0x${h.toString(16).padStart(16, "0")}u64`;
+}
 
 const TARGET_BANK_NAMES = [
   "NONE",
@@ -1274,6 +1304,7 @@ function scanFiltersForSem(
   acc: SemAccum,
   isReactionSkill: boolean,
   entById: Map<number, EntityIr>,
+  v9Clean = false,
 ): void {
   if (!filters || filters.length === 0) return;
   for (const f of filters) {
@@ -1295,7 +1326,7 @@ function scanFiltersForSem(
     if (/extension|extState/i.test(src)) acc.filterFlags |= 1 << 14;
     if (/round|phase|dice/i.test(src)) acc.filterFlags |= 1 << 15;
     if (f.ast) {
-      scanAstForSem(f.ast, acc, isReactionSkill, entById);
+      scanAstForSem(f.ast, acc, isReactionSkill, entById, v9Clean);
     }
   }
 }
@@ -1306,11 +1337,12 @@ function scanHookOpsForSem(
   isReactionSkill: boolean,
   entById: Map<number, EntityIr>,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): void {
   if (!hook) return;
   acc.hookOpCount += (hook.ops || []).length;
   acc.hookFilterCount += (hook.filters || []).length;
-  scanFiltersForSem(hook.filters, acc, isReactionSkill, entById);
+  scanFiltersForSem(hook.filters, acc, isReactionSkill, entById, v9Clean);
   if (queryById && hook.queries) {
     for (const qref of hook.queries) {
       if (typeof qref.queryId === "number") {
@@ -1369,8 +1401,12 @@ function scanHookOpsForSem(
       op.op === ":selectAndCreateHandCard"
     ) {
       acc.opDraw = true;
-      if (1 > acc.maxResourceArg) acc.maxResourceArg = 1;
-      if (1 > acc.maxDrawArg) acc.maxDrawArg = 1;
+      const amt =
+        v9Clean && op.op === ":createPileCards"
+          ? (resolveDiceCountArg(op.op, args, false) ?? 1)
+          : 1;
+      if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
+      if (amt > acc.maxDrawArg) acc.maxDrawArg = amt;
       addSpawnRefValue(args[0], entById, acc.spawnedEntIds);
     } else if (op.op === ":generateDice") {
       acc.opDiceGen = true;
@@ -1378,7 +1414,9 @@ function scanHookOpsForSem(
       if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
         acc.elementNum = Math.trunc(diceElem);
       }
-      const amt = numAt(1) ?? numAt(0) ?? 1;
+      const amt = v9Clean
+        ? (resolveDiceCountArg(op.op, args, false) ?? 1)
+        : (numAt(1) ?? numAt(0) ?? 1);
       if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
       if (amt > acc.maxDiceGenArg) acc.maxDiceGenArg = amt;
     } else if (
@@ -1387,17 +1425,26 @@ function scanHookOpsForSem(
       op.op === ":e.deductOmniCost" ||
       op.op === ":e.deductCost" ||
       op.op === ":e.deductVoidCost" ||
+      (v9Clean && op.op === ":e.deductAllCost") ||
       op.op === ":attachCostReduction" ||
       op.op === ":e.addRerollCount"
     ) {
       acc.opDiceGen = true;
-      if (op.op === ":e.deductCost" || op.op === ":e.fixDice") {
+      if (
+        op.op === ":e.deductCost" ||
+        op.op === ":e.fixDice" ||
+        (v9Clean && op.op === ":convertDice")
+      ) {
         const diceElem = numAt(0);
         if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
           acc.elementNum = Math.trunc(diceElem);
         }
       }
-      const amt = op.op === ":e.deductCost" ? (numAt(1) ?? 1) : (numAt(0) ?? 1);
+      const amt = v9Clean
+        ? (resolveDiceCountArg(op.op, args, false) ?? 1)
+        : op.op === ":e.deductCost"
+          ? (numAt(1) ?? 1)
+          : (numAt(0) ?? 1);
       if (amt > acc.maxResourceArg) acc.maxResourceArg = amt;
       if (amt > acc.maxDiceGenArg) acc.maxDiceGenArg = amt;
     } else if (op.op === ":summon") {
@@ -1432,7 +1479,7 @@ function scanHookOpsForSem(
       acc.hasNightsoul = true;
     }
   }
-  scanAstForSem(hook.ast, acc, isReactionSkill, entById);
+  scanAstForSem(hook.ast, acc, isReactionSkill, entById, v9Clean);
 }
 
 function recordDmgElem(elemRaw: number | null, acc: SemAccum): void {
@@ -1776,6 +1823,7 @@ function applyTagsToSem(tags: readonly string[] | undefined, acc: SemAccum): voi
 function applyVarConfigsToSem(
   varConfigs: Record<string, VarConfigIr> | undefined,
   acc: SemAccum,
+  v9Clean = false,
 ): void {
   if (!varConfigs) {
     return;
@@ -1805,7 +1853,7 @@ function applyVarConfigsToSem(
         acc.usageInit = init;
       }
     }
-    if (name === "hintIcon") {
+    if (name === "hintIcon" && !v9Clean) {
       acc.hasHintIcon = true;
     }
     if (name === "duration") {
@@ -1884,18 +1932,22 @@ function scanAstForSem(
   acc: SemAccum,
   isReactionSkill: boolean,
   entById: Map<number, EntityIr>,
+  v9Clean = false,
 ): void {
   if (!node || typeof node !== "object") {
     return;
   }
   if (Array.isArray(node)) {
     for (const item of node) {
-      scanAstForSem(item, acc, isReactionSkill, entById);
+      scanAstForSem(item, acc, isReactionSkill, entById, v9Clean);
     }
     return;
   }
   const n = node as AstNode;
   acc.astNodeCount += 1;
+  if (v9Clean && n.type === "Identifier" && n.name === "hintIcon") {
+    acc.hasHintIcon = true;
+  }
   if (n.type === "Identifier" && /lunar/i.test(n.name)) {
     acc.hasLunar = true;
   } else if (n.type === "Literal") {
@@ -1922,11 +1974,17 @@ function scanAstForSem(
     if (rawName === "damage") {
       acc.opDamage = true;
       acc.dmgOpCount += 1;
-      recordDmgElem(astLiteralNum(args[0]), acc);
+      recordDmgElem(
+        v9Clean ? resolveAstEnumOrNum(args[0], DAMAGE_TYPE_MAP) : astLiteralNum(args[0]),
+        acc,
+      );
       const amt = astLiteralNum(args[1]);
       if (amt !== null && amt > acc.maxDamageArg) {
         acc.maxDamageArg = amt;
       }
+    } else if (v9Clean && rawName === "apply") {
+      recordDmgElem(resolveAstEnumOrNum(args[0], DAMAGE_TYPE_MAP), acc);
+      acc.opReaction = true;
     } else if (
       rawName === "increaseDamage" ||
       rawName === "increaseSkillDamage" ||
@@ -1962,13 +2020,19 @@ function scanAstForSem(
       rawName === "selectAndCreateHandCard"
     ) {
       acc.opDraw = true;
-      const amt = astLiteralNum(args[0]) ?? 1;
+      const amt =
+        v9Clean && rawName === "createPileCards"
+          ? (resolveDiceCountArg(rawName, args, true) ?? 1)
+          : (astLiteralNum(args[0]) ?? 1);
       if (amt > acc.maxResourceArg) {
         acc.maxResourceArg = amt;
       }
-      if (rawName === "drawCards") {
+      if (rawName === "drawCards" || (v9Clean && rawName === "createPileCards")) {
         if (amt > acc.maxDrawArg) {
           acc.maxDrawArg = amt;
+        }
+        if (rawName === "createPileCards") {
+          addSpawnRefAst(args[0], entById, acc.spawnedEntIds);
         }
       } else {
         if (1 > acc.maxDrawArg) {
@@ -1984,12 +2048,26 @@ function scanAstForSem(
       rawName === "deductCost" ||
       rawName === "deductVoidCost" ||
       rawName === "deductElementDice" ||
+      (v9Clean && rawName === "deductAllCost") ||
       rawName === "attachCostReduction" ||
       rawName === "addRerollCount"
     ) {
       acc.opDiceGen = true;
-      const amt =
-        rawName === "generateDice" || rawName === "deductCost"
+      if (
+        v9Clean &&
+        (rawName === "generateDice" ||
+          rawName === "convertDice" ||
+          rawName === "fixDice" ||
+          rawName === "deductCost")
+      ) {
+        const diceElem = resolveAstEnumOrNum(args[0], DICE_TYPE_MAP);
+        if (diceElem !== null && diceElem >= 1 && diceElem <= 7 && acc.elementNum === 0) {
+          acc.elementNum = Math.trunc(diceElem);
+        }
+      }
+      const amt = v9Clean
+        ? (resolveDiceCountArg(rawName, args, true) ?? 1)
+        : rawName === "generateDice" || rawName === "deductCost"
           ? (astLiteralNum(args[1]) ?? astLiteralNum(args[0]) ?? 1)
           : (astLiteralNum(args[0]) ?? 1);
       if (amt > acc.maxResourceArg) {
@@ -2059,7 +2137,7 @@ function scanAstForSem(
 
   for (const val of Object.values(n as unknown as Record<string, unknown>)) {
     if (val && typeof val === "object") {
-      scanAstForSem(val as AstNode | readonly AstNode[], acc, isReactionSkill, entById);
+      scanAstForSem(val as AstNode | readonly AstNode[], acc, isReactionSkill, entById, v9Clean);
     }
   }
 }
@@ -2071,10 +2149,13 @@ function scanSkillForSem(
   skillByMainId?: Map<number, RegisteredSkillIr>,
   allowSkillHop = true,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): void {
   const o = sk.origin || {};
   const st = sk.skillType || o.asSkillType;
-  const skKind = st ? (SKILL_KIND_TO_NUM[st] ?? 7) : (sk.triggerOn && sk.triggerOn !== "initiative" ? 7 : 0);
+  const skKind = v9Clean && !sk.initiativeConfig && sk.triggerOn && sk.triggerOn !== "initiative"
+    ? 7
+    : st ? (SKILL_KIND_TO_NUM[st] ?? 7) : (sk.triggerOn && sk.triggerOn !== "initiative" ? 7 : 0);
   if (skKind > acc.skillKindNum) {
     acc.skillKindNum = skKind;
   }
@@ -2106,6 +2187,9 @@ function scanSkillForSem(
   if (isReactionSkill || o.builtin === "hintSwirled") {
     acc.opReaction = true;
   }
+  if (v9Clean && (o.builtin === "hintSwirled" || o.builtin === "hintChpeDamaged")) {
+    acc.hasHintIcon = true;
+  }
   if (det === "discard" || det === "discardOrTuneCard" || det === "selfDiscard") {
     acc.opDiscard = true;
   }
@@ -2123,7 +2207,7 @@ function scanSkillForSem(
   if (allowSkillHop && typeof o.params?.skill === "number" && skillByMainId) {
     const targetSk = skillByMainId.get(Math.floor(o.params.skill + 1e-6));
     if (targetSk && targetSk.id !== sk.id) {
-      scanSkillForSem(targetSk, acc, entById, undefined, false, queryById);
+      scanSkillForSem(targetSk, acc, entById, undefined, false, queryById, v9Clean);
     }
   }
   if (sk.customEventName && /lunar/i.test(sk.customEventName)) {
@@ -2157,7 +2241,7 @@ function scanSkillForSem(
       }
     }
   }
-  scanHookOpsForSem(sk.hook, acc, isReactionSkill, entById, queryById);
+  scanHookOpsForSem(sk.hook, acc, isReactionSkill, entById, queryById, v9Clean);
 }
 
 function finalizeSemVector(
@@ -2276,10 +2360,11 @@ function buildCharBaseSem(
   entById: Map<number, EntityIr>,
   skillByMainId: Map<number, RegisteredSkillIr>,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(c.tags, acc);
-  applyVarConfigsToSem(c.varConfigs, acc);
+  applyVarConfigsToSem(c.varConfigs, acc, v9Clean);
   acc.maxHealth = c.maxHealth;
   acc.energy = c.maxEnergy || c.specialEnergy?.slotSize || c.specialEnergy?.max || 0;
   acc.numSkills = (c.skills || []).length;
@@ -2293,7 +2378,7 @@ function buildCharBaseSem(
     }
   }
   for (const sk of c.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
   }
   return acc;
 }
@@ -2304,8 +2389,9 @@ function buildCharSemVec(
   entBaseSem: Map<number, SemAccum>,
   skillByMainId: Map<number, RegisteredSkillIr>,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): number[] {
-  const acc = buildCharBaseSem(c, entById, skillByMainId, queryById);
+  const acc = buildCharBaseSem(c, entById, skillByMainId, queryById, v9Clean);
   const spawn = summarizeSpawnedEnts(acc.spawnedEntIds, undefined, entById, entBaseSem);
   return finalizeSemVector([1.0, 0.0, 0.0, 0.0, 0.0], acc, spawn, true, false);
 }
@@ -2317,10 +2403,11 @@ function buildEntityBaseSem(
   skillByMainId: Map<number, RegisteredSkillIr>,
   targetBank: TargetBankName,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(e.tags, acc);
-  applyVarConfigsToSem(e.varConfigs, acc);
+  applyVarConfigsToSem(e.varConfigs, acc, v9Clean);
   // Talent cards inherit owner character's element/weapon/region traits when not explicitly tagged.
   const talentCharId = e.macros?.talent?.characters?.[0];
   if (talentCharId !== undefined) {
@@ -2345,13 +2432,13 @@ function buildEntityBaseSem(
   }
   for (const sh of e.stagedHooks || []) {
     acc.stagedHookCount += 1;
-    scanHookOpsForSem(sh, acc, false, entById, queryById);
+    scanHookOpsForSem(sh, acc, false, entById, queryById, v9Clean);
   }
   for (const sn of e.snippets || []) {
-    scanHookOpsForSem(sn.hook, acc, false, entById, queryById);
+    scanHookOpsForSem(sn.hook, acc, false, entById, queryById, v9Clean);
   }
   for (const sk of e.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
   }
   return acc;
 }
@@ -2392,6 +2479,7 @@ function buildSkillSemVec(
   skillByMainId: Map<number, RegisteredSkillIr>,
   charById: Map<number, CharacterIr>,
   queryById?: Map<number, QueryIr>,
+  v9Clean = false,
 ): number[] {
   const acc = newSemAccum();
   if (ownerChar) {
@@ -2408,20 +2496,22 @@ function buildSkillSemVec(
     acc.disposeWhenUsageIsZero = Boolean(ownerEnt.disposeWhenUsageIsZero);
     acc.disposeOnMasterDefeated = Boolean(ownerEnt.disposeOnMasterDefeated);
     if (sk.skillType === "playCard") {
-      applyVarConfigsToSem(ownerEnt.varConfigs, acc);
+      applyVarConfigsToSem(ownerEnt.varConfigs, acc, v9Clean);
       if (ownerEntTargetBank) {
         acc.targetBankNum = TARGET_BANK_TO_NUM[ownerEntTargetBank] ?? 0;
       }
     }
   }
-  scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById);
+  scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
   const st = sk.skillType || sk.origin?.asSkillType;
-  const skillWeight =
-    st === "normal" || st === "elemental" || st === "burst" || st === "technique"
-      ? 1.0
-      : st === "playCard"
-        ? 0.5
-        : 0.25;
+  const isActiveInitSkill =
+    (st === "normal" || st === "elemental" || st === "burst" || st === "technique") &&
+    (!v9Clean || Boolean(sk.initiativeConfig));
+  const skillWeight = isActiveInitSkill
+    ? 1.0
+    : st === "playCard"
+      ? 0.5
+      : 0.25;
   const spawn = summarizeSpawnedEnts(acc.spawnedEntIds, ownerEnt?.id, entById, entBaseSem);
   return finalizeSemVector([0.0, 0.0, 0.0, 0.0, skillWeight], acc, spawn, false, true);
 }
@@ -2439,6 +2529,7 @@ export async function emitRegistryAndQueries(
   giRepo: string,
   outDir: string,
   vocabRegistryPath: string = DEFAULT_VOCAB_REGISTRY_PATH,
+  threatBucketsPath: string = DEFAULT_THREAT_BUCKETS_PATH,
 ): Promise<void> {
   const ir = JSON.parse(fs.readFileSync(irPath, "utf8")) as GtsIr;
   // Load exact upstream `data.entities` Map insertion order for `allCardDefinitions(...)` parity.
@@ -2772,6 +2863,32 @@ export async function emitRegistryAndQueries(
     }
   }
   const busPre = computeGtsBusTables(ir as unknown as Parameters<typeof computeGtsBusTables>[0], vocabState.entriesObj);
+  // Also compute clean v9 semantics & bus for frozen threat_buckets.json centroids and static_sem_v9.bin
+  // without mutating legacy v6/v7 `static_sem.bin`, `gts_bus.bin`, or existing 493 bucket IDs.
+  const entBaseSemV9 = new Map<number, SemAccum>();
+  for (const e of allEnts) {
+    entBaseSemV9.set(
+      e.id,
+      buildEntityBaseSem(
+        e,
+        entById,
+        charById,
+        skillByMainIdPre,
+        preEntTargetBank.get(e.id) ?? "NONE",
+        queryById,
+        true,
+      ),
+    );
+  }
+  const entSemV9ById = new Map<number, number[]>();
+  for (const e of allEnts) {
+    const base = entBaseSemV9.get(e.id);
+    if (base) {
+      entSemV9ById.set(e.id, buildEntitySemVec(e, base, entById, entBaseSemV9));
+    }
+  }
+  const busV9Pre = computeCleanGtsBusV9Tables(ir as unknown as SemExportedIr, vocabState.entriesObj);
+
   const deckLegalEnts = allEnts.filter(
     (e) =>
       (e.type === "eventCard" || e.type === "equipment" || e.type === "support") &&
@@ -2787,15 +2904,116 @@ export async function emitRegistryAndQueries(
     if (c) v.set(c, STATIC_SEM_DIM + 32);
     return v;
   });
-  const cqRes = fitConstantQBuckets(cqVecs, 32, 1.25);
+  const cqVecsV9 = deckLegalEnts.map((e) => {
+    const v = new Float32Array(STATIC_SEM_DIM + 64);
+    const semRow = entSemV9ById.get(e.id) ?? [];
+    for (let d = 0; d < STATIC_SEM_DIM; d++) v[d] = semRow[d] ?? 0;
+    const p = busV9Pre.entProd2.get(e.id);
+    const c = busV9Pre.entCons2.get(e.id);
+    if (p) v.set(p, STATIC_SEM_DIM);
+    if (c) v.set(c, STATIC_SEM_DIM + 32);
+    return v;
+  });
   const entThreatBucket = new Map<number, number>();
-  for (let i = 0; i < deckLegalEnts.length; i++) {
-    const e = deckLegalEnts[i];
-    if (e) entThreatBucket.set(e.id, cqRes.assign[i] ?? 0);
+  const cqDim = STATIC_SEM_DIM + 64;
+  let cqCounts = new Array<number>(32).fill(0);
+  if (fs.existsSync(threatBucketsPath)) {
+    const tb = JSON.parse(fs.readFileSync(threatBucketsPath, "utf8")) as ThreatBucketsJson;
+    if (tb.num_buckets !== 32 || tb.dim !== cqDim || tb.centroids.length !== 32) {
+      throw new Error(
+        `Invalid ${threatBucketsPath}: expected num_buckets=32, dim=${cqDim}, centroids=32`,
+      );
+    }
+    const assignments: Record<string, number> = { ...tb.assignments };
+    let appended = 0;
+    for (let i = 0; i < deckLegalEnts.length; i++) {
+      const e = deckLegalEnts[i]!;
+      const key = String(e.id);
+      let b = assignments[key];
+      if (b === undefined) {
+        const v = cqVecsV9[i]!;
+        let bestB = 0;
+        let bestDist = Infinity;
+        for (let cb = 0; cb < 32; cb++) {
+          const cent = tb.centroids[cb]!;
+          let d2 = 0;
+          for (let j = 0; j < cqDim; j++) {
+            const diff = (v[j] ?? 0) - (cent[j] ?? 0);
+            d2 += diff * diff;
+          }
+          if (d2 < bestDist) {
+            bestDist = d2;
+            bestB = cb;
+          }
+        }
+        b = bestB;
+        assignments[key] = b;
+        appended += 1;
+      } else if (!Number.isInteger(b) || b < 0 || b >= 32) {
+        throw new Error(`Invalid bucket ${b} for entity ${e.id} in ${threatBucketsPath}`);
+      }
+      entThreatBucket.set(e.id, b);
+      cqCounts[b] = (cqCounts[b] ?? 0) + 1;
+    }
+    if (appended > 0) {
+      const sortedAssign: Record<string, number> = {};
+      for (const k of Object.keys(assignments).sort((a, b) => Number(a) - Number(b))) {
+        sortedAssign[k] = assignments[k]!;
+      }
+      const nextTb: ThreatBucketsJson = {
+        version: tb.version,
+        num_buckets: 32,
+        dim: cqDim,
+        centroids: tb.centroids,
+        assignments: sortedAssign,
+      };
+      fs.mkdirSync(path.dirname(threatBucketsPath), { recursive: true });
+      fs.writeFileSync(threatBucketsPath, `${JSON.stringify(nextTb, null, 2)}\n`);
+    }
+    console.log(`[threat_buckets] loaded frozen ${threatBucketsPath} (appended=${appended})`);
+  } else {
+    const cqRes = fitConstantQBuckets(cqVecs, 32, 1.25);
+    cqCounts = cqRes.counts;
+    const sums = Array.from({ length: 32 }, () => new Float64Array(cqDim));
+    const assignments: Record<string, number> = {};
+    for (let i = 0; i < deckLegalEnts.length; i++) {
+      const e = deckLegalEnts[i]!;
+      const b = cqRes.assign[i] ?? 0;
+      entThreatBucket.set(e.id, b);
+      assignments[String(e.id)] = b;
+      const v = cqVecsV9[i]!;
+      const sum = sums[b]!;
+      for (let j = 0; j < cqDim; j++) sum[j] = (sum[j] ?? 0) + (v[j] ?? 0);
+    }
+    const centroids = sums.map((s, b) => {
+      const n = Math.max(1, cqCounts[b] ?? 0);
+      return Array.from(s, (x) => Number((x / n).toFixed(6)));
+    });
+    const sortedAssign: Record<string, number> = {};
+    for (const k of Object.keys(assignments).sort((a, b) => Number(a) - Number(b))) {
+      sortedAssign[k] = assignments[k]!;
+    }
+    const tb: ThreatBucketsJson = {
+      version: 1,
+      num_buckets: 32,
+      dim: cqDim,
+      centroids,
+      assignments: sortedAssign,
+    };
+    fs.mkdirSync(path.dirname(threatBucketsPath), { recursive: true });
+    fs.writeFileSync(threatBucketsPath, `${JSON.stringify(tb, null, 2)}\n`);
+    console.log(`[threat_buckets] bootstrapped frozen ${threatBucketsPath} (${deckLegalEnts.length} cards)`);
   }
-  const cqDead = cqRes.counts.filter((x) => x === 0).length;
+  const cqDead = cqCounts.filter((x) => x === 0).length;
+  const cqTotal = cqCounts.reduce((a, b) => a + b, 0);
+  const cqEntropy = cqCounts
+    .filter((c) => c > 0)
+    .reduce((h, c) => {
+      const p = c / Math.max(1, cqTotal);
+      return h - p * Math.log2(p);
+    }, 0);
   console.log(
-    `[constant-q] deck_legal=${deckLegalEnts.length} buckets=32 dead=${cqDead}/32 entropy=${cqRes.entropy.toFixed(3)}/5.000 min=${Math.min(...cqRes.counts)} max=${Math.max(...cqRes.counts)}`,
+    `[constant-q] deck_legal=${deckLegalEnts.length} buckets=32 dead=${cqDead}/32 entropy=${cqEntropy.toFixed(3)}/5.000 min=${Math.min(...cqCounts)} max=${Math.max(...cqCounts)}`,
   );
 
   const entRust = allEnts.map((e) => {
@@ -3884,12 +4102,76 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `[STATIC_SEM_V3] collisions: all=${((1 - allSigs.size / Math.max(1, staticSemEntries.length)) * 100).toFixed(1)}% (${allSigs.size}/${staticSemEntries.length}), ents=${((1 - entSigs.size / Math.max(1, allEnts.length)) * 100).toFixed(1)}% (${entSigs.size}/${allEnts.length}), deck_legal=${((1 - deckLegalSigs.size / Math.max(1, deckLegalEnts.length)) * 100).toFixed(1)}% (${deckLegalSigs.size}/${deckLegalEnts.length}), skills=${((1 - skillSigs.size / Math.max(1, skills.length)) * 100).toFixed(1)}% (${skillSigs.size}/${skills.length}), init_skills=${((1 - initSkillSigs.size / Math.max(1, initSkillCount)) * 100).toFixed(1)}% (${initSkillSigs.size}/${initSkillCount})`,
   );
 
+  // Emit clean v9 STATIC_SEM table (`static_sem_v9.bin`) without touching legacy `static_sem.bin`.
+  const staticSemV9Entries: { vocabId: number; row: number[] }[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    const vid = charVocabIds[i];
+    if (c && vid !== undefined) {
+      staticSemV9Entries.push({
+        vocabId: vid,
+        row: buildCharSemVec(c, entById, entBaseSemV9, skillByMainIdPre, queryById, true),
+      });
+    }
+  }
+  for (let i = 0; i < allEnts.length; i++) {
+    const e = allEnts[i];
+    const vid = entVocabIds[i];
+    const row = e ? entSemV9ById.get(e.id) : undefined;
+    if (e && vid !== undefined && row) {
+      staticSemV9Entries.push({ vocabId: vid, row });
+    }
+  }
+  for (let i = 0; i < skills.length; i++) {
+    const s = skills[i];
+    const vid = skillVocabIds[i];
+    if (s && vid !== undefined) {
+      const ownerChar = charById.get(Math.floor(s.mainId / 10));
+      const ownerEnt =
+        entById.get(s.mainId) ??
+        skillOwnerEnt.get(`${s.mainId}.${s.subId}`) ??
+        entById.get(Math.floor(s.mainId / 10));
+      staticSemV9Entries.push({
+        vocabId: vid,
+        row: buildSkillSemVec(
+          s,
+          ownerChar,
+          ownerEnt,
+          ownerEnt ? preEntTargetBank.get(ownerEnt.id) : undefined,
+          entById,
+          entBaseSemV9,
+          skillByMainIdPre,
+          charById,
+          queryById,
+          true,
+        ),
+      });
+    }
+  }
+  staticSemV9Entries.sort((a, b) => a.vocabId - b.vocabId);
+
+  // Append-only threat_bucket prefix hash over ascending vocab_id <= VOCAB_ACTIVE_LEN for DECK_LEGAL ents.
+  const tbPairs: { vid: number; oid: number; bucket: number }[] = [];
+  for (let i = 0; i < allEnts.length; i++) {
+    const e = allEnts[i];
+    const vid = entVocabIds[i];
+    const b = e ? entThreatBucket.get(e.id) : undefined;
+    if (e && vid !== undefined && vid >= 1 && vid <= vocabState.vocabActiveLen && b !== undefined) {
+      tbPairs.push({ vid, oid: e.id, bucket: b });
+    }
+  }
+  tbPairs.sort((a, b) => a.vid - b.vid);
+  const threatBucketPrefixHashHex = fnv1a64Hex(
+    tbPairs.map((p) => `${p.vid}:${p.oid}:${p.bucket}\n`).join(""),
+  );
+
   const vocabLines = [
     HEADER,
     `pub const VOCAB_SIZE: usize = ${VOCAB_SIZE};`,
     `pub const VOCAB_HASH: u64 = ${vocabState.vocabHashHex};`,
     `pub const VOCAB_ACTIVE_LEN: usize = ${vocabState.vocabActiveLen};`,
     `pub const VOCAB_PREFIX_HASH: u64 = ${vocabState.vocabPrefixHashHex};`,
+    `pub const THREAT_BUCKET_PREFIX_HASH: u64 = ${threatBucketPrefixHashHex};`,
     `pub const STATIC_SEM_DIM: usize = ${STATIC_SEM_DIM};`,
     `pub const DENSE_CHAR_ID_BASE: usize = ${DENSE_CHAR_ID_BASE};`,
     `pub const DENSE_ENTITY_ID_BASE: usize = ${DENSE_ENTITY_ID_BASE};`,
@@ -3913,7 +4195,36 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `const _: () = assert!(DENSE_SKILL_ID_BASE + SKILL_VOCAB_ID.len() < DENSE_VOCAB_SIZE);`,
     "",
     `static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");`,
+    `static STATIC_SEM_V9_BIN: &[u8] = include_bytes!("static_sem_v9.bin");`,
     `const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;`,
+    "",
+    `/// Compute append-only FNV-1a-64 prefix hash over \`DECK_LEGAL\` \`(vocab_id, official_id, threat_bucket)\``,
+    `/// entries with \`vocab_id <= prefix_len\`.`,
+    `pub fn compute_threat_bucket_prefix_hash(reg: &crate::v2::defs::RegistryV2, prefix_len: usize) -> Option<u64> {`,
+    `    if prefix_len == 0 || prefix_len >= VOCAB_SIZE {`,
+    `        return None;`,
+    `    }`,
+    `    let mut rows: Vec<(u16, u32, u8)> = Vec::new();`,
+    `    for (i, &vid) in ENTITY_VOCAB_ID.iter().enumerate() {`,
+    `        let v = usize::from(vid);`,
+    `        if v >= 1 && v <= prefix_len {`,
+    `            let ed = &reg.entities[i];`,
+    `            if (ed.flags & crate::v2::defs::ent_flag::DECK_LEGAL) != 0 {`,
+    `                rows.push((vid, ed.official_id, ed.threat_bucket));`,
+    `            }`,
+    `        }`,
+    `    }`,
+    `    rows.sort_unstable_by_key(|r| r.0);`,
+    `    let mut hash = 0xcbf2_9ce4_8422_2325_u64;`,
+    `    for (vid, oid, bucket) in rows {`,
+    `        let line = format!("{vid}:{oid}:{bucket}\\n");`,
+    `        for &b in line.as_bytes() {`,
+    `            hash ^= u64::from(b);`,
+    `            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);`,
+    `        }`,
+    `    }`,
+    `    Some(hash)`,
+    `}`,
     "",
     `/// Compute append-only FNV-1a-64 prefix hash over ascending \`vocab_id = 1..=prefix_len\`.`,
     `/// Returns \`None\` if \`prefix_len\` exceeds the populated vocabulary or contains a gap.`,
@@ -3984,6 +4295,23 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `    table`,
     `}`,
     "",
+    `/// Build the clean v9 \`[VOCAB_SIZE * STATIC_SEM_DIM]\` static semantic prior table (\`static_sem_v9.bin\`).`,
+    `/// Legacy v6/v7 checkpoints continue using \`build_static_sem_table()\` for 0.0 ULP benchmark isolation.`,
+    `pub fn build_static_sem_v9_table() -> Vec<f32> {`,
+    `    debug_assert!(STATIC_SEM_V9_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));`,
+    `    let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];`,
+    `    for rec in STATIC_SEM_V9_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {`,
+    `        let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;`,
+    `        let base = vocab_id * STATIC_SEM_DIM;`,
+    `        if base + STATIC_SEM_DIM <= table.len() {`,
+    `            for (d, bytes) in rec[2..].chunks_exact(4).enumerate() {`,
+    `                table[base + d] = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);`,
+    `            }`,
+    `        }`,
+    `    }`,
+    `    table`,
+    `}`,
+    "",
   ];
 
   const modLines = [
@@ -4020,12 +4348,25 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     }
   }
 
+  const staticSemV9Buf = Buffer.alloc(staticSemV9Entries.length * semRecordBytes);
+  for (let i = 0; i < staticSemV9Entries.length; i++) {
+    const entry = staticSemV9Entries[i];
+    if (!entry) continue;
+    const { vocabId, row } = entry;
+    const off = i * semRecordBytes;
+    staticSemV9Buf.writeUInt16LE(vocabId, off);
+    for (let d = 0; d < STATIC_SEM_DIM; d++) {
+      staticSemV9Buf.writeFloatLE(row[d] ?? 0, off + 2 + d * 4);
+    }
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, "meta.rs"), metaLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "registry.rs"), regLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "queries.rs"), queriesLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "vocab.rs"), vocabLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "static_sem.bin"), staticSemBuf);
+  fs.writeFileSync(path.join(outDir, "static_sem_v9.bin"), staticSemV9Buf);
   fs.writeFileSync(path.join(outDir, "mod.rs"), modLines.join("\n"));
 
   const obtSummary = TARGET_BANK_NAMES.map(
@@ -4058,11 +4399,12 @@ if (
   const irPath = process.argv[2];
   if (!irPath) {
     throw new Error(
-      "Usage: node ts/src/compiler/emit_registry.ts <ir.json> [giRepo] [outDir] [vocabRegistryPath]",
+      "Usage: node ts/src/compiler/emit_registry.ts <ir.json> [giRepo] [outDir] [vocabRegistryPath] [threatBucketsPath]",
     );
   }
   const giRepo = process.argv[3] || "vendor/genius-invokation";
   const outDir = process.argv[4] || "crates/retaim-core/src/v2/generated";
   const vocabRegistryPath = process.argv[5] || DEFAULT_VOCAB_REGISTRY_PATH;
-  await emitRegistryAndQueries(irPath, giRepo, outDir, vocabRegistryPath);
+  const threatBucketsPath = process.argv[6] || DEFAULT_THREAT_BUCKETS_PATH;
+  await emitRegistryAndQueries(irPath, giRepo, outDir, vocabRegistryPath, threatBucketsPath);
 }

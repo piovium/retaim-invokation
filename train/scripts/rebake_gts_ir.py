@@ -37,7 +37,7 @@ from retaim_train.gts_ir_net import (
 
 def _load_static_sem(static_sem_bin_path: str | Path | None) -> torch.Tensor:
     if static_sem_bin_path is None:
-        return torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+        return torch.tensor(native.static_sem_v9_table(), dtype=torch.float32).view(
             VOCAB_SIZE, STATIC_SEM_DIM
         )
     raw = Path(static_sem_bin_path).read_bytes()

@@ -30,7 +30,7 @@ use retaim_core::generated_schema::{
     OPP_ACTIVE_SKILLS_TOK_START, OPP_CHAR_STATUS_TOK_START, OPP_COMBAT_STATUS_TOK_START,
     OPP_DECK_TOK_IDX, OPP_KNOWN_HAND_TOK_START, OPP_SUPPORTS_TOK_START, SELECT_CANDS_TOK_START,
 };
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_tables};
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables};
 
 use crate::engine::{
     ARENA_ALIGN_BYTES, ArenaSlice, BatchTiming, BufferView, ComputeBatch, GemmConfig, MetalEngine,
@@ -701,7 +701,7 @@ impl MetalRetaimV9 {
         let equip_slot_emb_w = take_tensor(&mut store, "equip_slot_emb.weight", &[4, EMB_DIM])?;
 
         let (bus_prod, bus_cons) = if v9.use_full_bus96 || v9.use_r0_deck_compiler {
-            let (prod_f32, cons_f32) = build_gts_bus_tables();
+            let (prod_f32, cons_f32) = build_gts_bus_v9_tables();
             let prod_f16: Vec<f16> = prod_f32.into_iter().map(f16::from_f32).collect();
             let cons_f16: Vec<f16> = cons_f32.into_iter().map(f16::from_f32).collect();
             (

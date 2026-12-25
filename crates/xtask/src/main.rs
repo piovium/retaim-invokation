@@ -913,10 +913,10 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              pnpm --dir vendor/genius-invokation install --frozen-lockfile\n\
              pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build\n\
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
-             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging\n\
+             node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging target/threat_buckets.json.staging\n\
              node ts/src/compiler/analyze_semantics.ts target/gts_ir.json target/gts_bus_tables_v7.bin target/v2_generated_staging/gts_bus.bin target/vocab_registry.json.staging\n\
-             node ts/src/compiler/emit_gts_ir_tokens.ts target/gts_ir.json schema/gts_ir_vocab.toml target/v2_generated_staging/gts_ir_tokens.bin target/vocab_registry.json.staging target/v2_generated_staging/static_sem.bin\n\
-             # Swap staged generated files & vocab_registry.json atomically\n\
+             node ts/src/compiler/emit_gts_ir_tokens.ts target/gts_ir.json schema/gts_ir_vocab.toml target/v2_generated_staging/gts_ir_tokens.bin target/vocab_registry.json.staging target/v2_generated_staging/static_sem_v9.bin\n\
+             # Swap staged generated files, vocab_registry.json, and threat_buckets.json atomically\n\
              cp vendor/genius-invokation/proto/*.proto proto/\n\
              # Update UPSTREAM.toml (commit, short_commit, commit_date, commit_subject, previous_commit)\n\
              # Regenerate crates/retaim-core/src/generated_share_ids.rs\n\
@@ -1019,8 +1019,28 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             )
         })?;
     }
+    let threat_buckets_path = root.join("schema/threat_buckets.json");
+    let threat_buckets_staging_path = root.join("target/threat_buckets.json.staging");
+    if threat_buckets_staging_path.exists() {
+        fs::remove_file(&threat_buckets_staging_path).map_err(|e| {
+            format!(
+                "failed to clear {}: {e}",
+                threat_buckets_staging_path.display()
+            )
+        })?;
+    }
+    if threat_buckets_path.exists() {
+        fs::copy(&threat_buckets_path, &threat_buckets_staging_path).map_err(|e| {
+            format!(
+                "failed to stage {} -> {}: {e}",
+                threat_buckets_path.display(),
+                threat_buckets_staging_path.display()
+            )
+        })?;
+    }
     let staging_str = staging_dir.to_string_lossy().to_string();
     let vocab_staging_str = vocab_staging_path.to_string_lossy().to_string();
+    let tb_staging_str = threat_buckets_staging_path.to_string_lossy().to_string();
     run_step(
         root,
         "node",
@@ -1030,6 +1050,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             &sub_str,
             &staging_str,
             &vocab_staging_str,
+            &tb_staging_str,
         ],
     )?;
     let dense_bus_path = root.join("target/gts_bus_tables_v7.bin");
@@ -1049,7 +1070,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
     )?;
     let grammar_path = root.join("schema/gts_ir_vocab.toml");
     let grammar_str = grammar_path.to_string_lossy().to_string();
-    let staged_static_sem_path = staging_dir.join("static_sem.bin");
+    let staged_static_sem_path = staging_dir.join("static_sem_v9.bin");
     let staged_static_sem_str = staged_static_sem_path.to_string_lossy().to_string();
     let gts_ir_tokens_path = staging_dir.join("gts_ir_tokens.bin");
     let gts_ir_tokens_str = gts_ir_tokens_path.to_string_lossy().to_string();
@@ -1069,9 +1090,12 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
         ("registry.rs", staging_dir.join("registry.rs")),
         ("vocab.rs", staging_dir.join("vocab.rs")),
         ("static_sem.bin", staging_dir.join("static_sem.bin")),
+        ("static_sem_v9.bin", staging_dir.join("static_sem_v9.bin")),
         ("gts_bus.bin", sparse_bus_path),
+        ("gts_bus_v9.bin", staging_dir.join("gts_bus_v9.bin")),
         ("gts_ir_tokens.bin", gts_ir_tokens_path),
         ("vocab_registry.json", vocab_staging_path.clone()),
+        ("threat_buckets.json", threat_buckets_staging_path.clone()),
     ] {
         let meta = fs::metadata(&path)
             .map_err(|e| format!("staged {label} missing at {}: {e}", path.display()))?;
@@ -1098,13 +1122,48 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             "failed to swap staged generated dir into place: {e}"
         ));
     }
+    let vocab_backup_path = root.join("target/vocab_registry.json.backup");
+    if vocab_backup_path.exists() {
+        fs::remove_file(&vocab_backup_path)
+            .map_err(|e| format!("failed to clear {}: {e}", vocab_backup_path.display()))?;
+    }
+    let had_vocab_backup = if vocab_path.exists() {
+        fs::copy(&vocab_path, &vocab_backup_path).map_err(|e| {
+            format!(
+                "failed to back up {} -> {}: {e}",
+                vocab_path.display(),
+                vocab_backup_path.display()
+            )
+        })?;
+        true
+    } else {
+        false
+    };
     if let Err(e) = fs::rename(&vocab_staging_path, &vocab_path) {
         let _ = fs::remove_dir_all(&generated_dir);
         let _ = fs::rename(&backup_dir, &generated_dir);
+        if had_vocab_backup {
+            let _ = fs::remove_file(&vocab_backup_path);
+        }
         return Err(format!(
             "failed to swap staged vocab_registry.json into place: {e}"
         ));
     }
+    if threat_buckets_staging_path.exists()
+        && let Err(e) = fs::rename(&threat_buckets_staging_path, &threat_buckets_path)
+    {
+        if had_vocab_backup {
+            let _ = fs::rename(&vocab_backup_path, &vocab_path);
+        } else {
+            let _ = fs::remove_file(&vocab_path);
+        }
+        let _ = fs::remove_dir_all(&generated_dir);
+        let _ = fs::rename(&backup_dir, &generated_dir);
+        return Err(format!(
+            "failed to swap staged threat_buckets.json into place (rolled back): {e}"
+        ));
+    }
+    let _ = fs::remove_file(&vocab_backup_path);
     let _ = fs::remove_dir_all(&backup_dir);
 
     let vendor_proto_dir = submodule_dir.join("proto");

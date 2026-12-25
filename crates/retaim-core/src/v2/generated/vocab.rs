@@ -8,6 +8,7 @@ pub const VOCAB_SIZE: usize = 8192;
 pub const VOCAB_HASH: u64 = 0x78f5556c2678aa70u64;
 pub const VOCAB_ACTIVE_LEN: usize = 4897;
 pub const VOCAB_PREFIX_HASH: u64 = 0xd9a72956955921e3u64;
+pub const THREAT_BUCKET_PREFIX_HASH: u64 = 0x30576cabfb06c793u64;
 pub const STATIC_SEM_DIM: usize = 64;
 pub const DENSE_CHAR_ID_BASE: usize = 1;
 pub const DENSE_ENTITY_ID_BASE: usize = 200;
@@ -335,7 +336,36 @@ const _: () = assert!(DENSE_ENTITY_ID_BASE + ENTITY_VOCAB_ID.len() < DENSE_SKILL
 const _: () = assert!(DENSE_SKILL_ID_BASE + SKILL_VOCAB_ID.len() < DENSE_VOCAB_SIZE);
 
 static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");
+static STATIC_SEM_V9_BIN: &[u8] = include_bytes!("static_sem_v9.bin");
 const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;
+
+/// Compute append-only FNV-1a-64 prefix hash over `DECK_LEGAL` `(vocab_id, official_id, threat_bucket)`
+/// entries with `vocab_id <= prefix_len`.
+pub fn compute_threat_bucket_prefix_hash(reg: &crate::v2::defs::RegistryV2, prefix_len: usize) -> Option<u64> {
+    if prefix_len == 0 || prefix_len >= VOCAB_SIZE {
+        return None;
+    }
+    let mut rows: Vec<(u16, u32, u8)> = Vec::new();
+    for (i, &vid) in ENTITY_VOCAB_ID.iter().enumerate() {
+        let v = usize::from(vid);
+        if v >= 1 && v <= prefix_len {
+            let ed = &reg.entities[i];
+            if (ed.flags & crate::v2::defs::ent_flag::DECK_LEGAL) != 0 {
+                rows.push((vid, ed.official_id, ed.threat_bucket));
+            }
+        }
+    }
+    rows.sort_unstable_by_key(|r| r.0);
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (vid, oid, bucket) in rows {
+        let line = format!("{vid}:{oid}:{bucket}\n");
+        for &b in line.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    Some(hash)
+}
 
 /// Compute append-only FNV-1a-64 prefix hash over ascending `vocab_id = 1..=prefix_len`.
 /// Returns `None` if `prefix_len` exceeds the populated vocabulary or contains a gap.
@@ -395,6 +425,23 @@ pub fn build_static_sem_table() -> Vec<f32> {
     debug_assert!(STATIC_SEM_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));
     let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];
     for rec in STATIC_SEM_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {
+        let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;
+        let base = vocab_id * STATIC_SEM_DIM;
+        if base + STATIC_SEM_DIM <= table.len() {
+            for (d, bytes) in rec[2..].chunks_exact(4).enumerate() {
+                table[base + d] = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            }
+        }
+    }
+    table
+}
+
+/// Build the clean v9 `[VOCAB_SIZE * STATIC_SEM_DIM]` static semantic prior table (`static_sem_v9.bin`).
+/// Legacy v6/v7 checkpoints continue using `build_static_sem_table()` for 0.0 ULP benchmark isolation.
+pub fn build_static_sem_v9_table() -> Vec<f32> {
+    debug_assert!(STATIC_SEM_V9_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));
+    let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];
+    for rec in STATIC_SEM_V9_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {
         let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;
         let base = vocab_id * STATIC_SEM_DIM;
         if base + STATIC_SEM_DIM <= table.len() {

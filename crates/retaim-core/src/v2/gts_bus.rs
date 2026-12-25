@@ -6,17 +6,17 @@
 // `ts/src/compiler/analyze_semantics.ts` for bit-exact train-serve parity across PyTorch, Burn,
 // and Native Metal (GPU/startup-only, zero CPU L1d hot-loop footprint).
 
-use super::generated::vocab::VOCAB_SIZE;
+use super::generated::vocab::{VOCAB_ACTIVE_LEN, VOCAB_SIZE};
 
 /// Number of universal semantic bus channels (`PROD_BUS` and `CONS_BUS`).
 pub const GTS_BUS_DIM: usize = 32;
 
 static GTS_BUS_BIN: &[u8] = include_bytes!("generated/gts_bus.bin");
+static GTS_BUS_V9_BIN: &[u8] = include_bytes!("generated/gts_bus_v9.bin");
 const GTS_BUS_RECORD_BYTES: usize = 2 + GTS_BUS_DIM * 2 * 4;
 
-/// Build dense `[VOCAB_SIZE * GTS_BUS_DIM]` `prod` and `cons` semantic bus tables.
-pub fn build_gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
-    let (recs, rem) = GTS_BUS_BIN.as_chunks::<GTS_BUS_RECORD_BYTES>();
+fn decode_gts_bus_bin(bin: &[u8]) -> (Vec<f32>, Vec<f32>) {
+    let (recs, rem) = bin.as_chunks::<GTS_BUS_RECORD_BYTES>();
     debug_assert!(rem.is_empty());
     let mut prod = vec![0.0f32; VOCAB_SIZE * GTS_BUS_DIM];
     let mut cons = vec![0.0f32; VOCAB_SIZE * GTS_BUS_DIM];
@@ -37,9 +37,53 @@ pub fn build_gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
     (prod, cons)
 }
 
+/// Build dense `[VOCAB_SIZE * GTS_BUS_DIM]` legacy `v7` `prod` and `cons` semantic bus tables.
+pub fn build_gts_bus_tables() -> (Vec<f32>, Vec<f32>) {
+    decode_gts_bus_bin(GTS_BUS_BIN)
+}
+
+/// Build dense `[VOCAB_SIZE * GTS_BUS_DIM]` clean `v9` `prod` and `cons` semantic bus tables.
+/// Legacy `v7` checkpoints continue using `build_gts_bus_tables()` for 0.0 ULP benchmark isolation.
+pub fn build_gts_bus_v9_tables() -> (Vec<f32>, Vec<f32>) {
+    decode_gts_bus_bin(GTS_BUS_V9_BIN)
+}
+
+/// Compute append-only FNV-1a-64 prefix hash over `gts_bus_v9.bin` rows `vocab_id = 1..=prefix_len`.
+/// Normalizes `-0.0` to `+0.0` so hashes are platform-invariant.
+pub fn compute_gts_bus_v9_prefix_hash(prefix_len: usize) -> Option<u64> {
+    if prefix_len == 0 || prefix_len >= VOCAB_SIZE {
+        return None;
+    }
+    let (prod, cons) = build_gts_bus_v9_tables();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for vid in 1..=prefix_len {
+        let base = vid * GTS_BUS_DIM;
+        for &val in prod[base..base + GTS_BUS_DIM]
+            .iter()
+            .chain(cons[base..base + GTS_BUS_DIM].iter())
+        {
+            let norm = if val == 0.0 { 0.0f32 } else { val };
+            for b in norm.to_le_bytes() {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    Some(hash)
+}
+
+/// Current append-only `gts_bus_v9.bin` prefix hash over `1..=VOCAB_ACTIVE_LEN`.
+pub fn gts_bus_v9_prefix_hash() -> u64 {
+    compute_gts_bus_v9_prefix_hash(VOCAB_ACTIVE_LEN).expect("VOCAB_ACTIVE_LEN within VOCAB_SIZE")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::REGISTRY_V2;
+    use crate::v2::generated::vocab::{
+        THREAT_BUCKET_PREFIX_HASH, build_static_sem_v9_table, compute_threat_bucket_prefix_hash,
+    };
 
     #[test]
     fn gts_bus_tables_have_zero_pad_row_and_broad_vocab_coverage() {
@@ -59,5 +103,82 @@ mod tests {
             non_zero_rows >= 3500,
             "expected broad GTS bus coverage, got {non_zero_rows}"
         );
+    }
+
+    #[test]
+    fn gts_bus_v9_tables_are_32_of_32_live_and_low_noise() {
+        let (prod, cons) = build_gts_bus_v9_tables();
+        assert_eq!(prod.len(), VOCAB_SIZE * GTS_BUS_DIM);
+        assert_eq!(cons.len(), VOCAB_SIZE * GTS_BUS_DIM);
+        assert!(prod[..GTS_BUS_DIM].iter().all(|&x| x == 0.0));
+        assert!(cons[..GTS_BUS_DIM].iter().all(|&x| x == 0.0));
+
+        let mut prod_nz = [0usize; GTS_BUS_DIM];
+        let mut cons_nz = [0usize; GTS_BUS_DIM];
+        let mut non_zero_rows = 0usize;
+        for vid in 1..VOCAB_SIZE {
+            let off = vid * GTS_BUS_DIM;
+            let mut any = false;
+            for d in 0..GTS_BUS_DIM {
+                if prod[off + d] != 0.0 {
+                    prod_nz[d] += 1;
+                    any = true;
+                }
+                if cons[off + d] != 0.0 {
+                    cons_nz[d] += 1;
+                    any = true;
+                }
+            }
+            if any {
+                non_zero_rows += 1;
+            }
+        }
+        assert!(
+            non_zero_rows >= 3500,
+            "expected broad clean v9 bus coverage, got {non_zero_rows}"
+        );
+        for d in 0..GTS_BUS_DIM {
+            assert!(
+                prod_nz[d] > 0 && cons_nz[d] > 0,
+                "v9 bus channel {d} is dead (prod_nz={}, cons_nz={})",
+                prod_nz[d],
+                cons_nz[d]
+            );
+        }
+        let cons7_pct = (cons_nz[7] as f64 * 100.0) / (non_zero_rows as f64);
+        let prod15_pct = (prod_nz[15] as f64 * 100.0) / (non_zero_rows as f64);
+        let cons15_pct = (cons_nz[15] as f64 * 100.0) / (non_zero_rows as f64);
+        let cons18_pct = (cons_nz[18] as f64 * 100.0) / (non_zero_rows as f64);
+        let prod7_pct = (prod_nz[7] as f64 * 100.0) / (non_zero_rows as f64);
+        assert!(
+            cons7_pct < 35.0,
+            "v9 cons[7] (Damage) over-polluted: {cons7_pct:.2}%"
+        );
+        assert!(
+            prod15_pct < 25.0,
+            "v9 prod[15] (EnergyGen) over-polluted: {prod15_pct:.2}%"
+        );
+        assert!(
+            cons15_pct > 5.0,
+            "v9 cons[15] (Energy consumer / Bursts) missing: {cons15_pct:.2}%"
+        );
+        assert!(
+            cons18_pct < 12.0,
+            "v9 cons[18] (Heal) over-polluted: {cons18_pct:.2}%"
+        );
+        assert!(
+            prod7_pct < 25.0,
+            "v9 prod[7] (Phys/Pierce) over-polluted: {prod7_pct:.2}%"
+        );
+
+        let sem_v9 = build_static_sem_v9_table();
+        assert_eq!(sem_v9.len(), VOCAB_SIZE * 64);
+        assert!(sem_v9[..64].iter().all(|&x| x == 0.0));
+
+        assert_eq!(
+            compute_threat_bucket_prefix_hash(&REGISTRY_V2, VOCAB_ACTIVE_LEN),
+            Some(THREAT_BUCKET_PREFIX_HASH)
+        );
+        assert!(compute_gts_bus_v9_prefix_hash(VOCAB_ACTIVE_LEN).is_some());
     }
 }

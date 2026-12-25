@@ -278,6 +278,9 @@ class RetaimNetV9Config:
         vocab_prefix_hash: int | None = None,
         vocab_hash: str | None = None,
         vocab_active_len: int | None = None,
+        schema_hash: str | None = None,
+        threat_bucket_prefix_hash: str | None = None,
+        gts_bus_prefix_hash: str | None = None,
     ) -> dict[str, str]:
         schema_h = (
             f"{gts_ir_schema_hash:#018x}"
@@ -291,12 +294,30 @@ class RetaimNetV9Config:
         )
         vh = vocab_hash if vocab_hash is not None else str(native.VOCAB_HASH_HEX)
         val_len = vocab_active_len if vocab_active_len is not None else (int(native.VOCAB_ACTIVE_LEN) + 1)
+        enc_schema_h = (
+            schema_hash
+            if schema_hash is not None
+            else f"{int(native.SCHEMA_HASH):#018x}"
+        )
+        tb_ph = (
+            threat_bucket_prefix_hash
+            if threat_bucket_prefix_hash is not None
+            else str(native.THREAT_BUCKET_PREFIX_HASH_HEX)
+        )
+        bus_ph = (
+            gts_bus_prefix_hash
+            if gts_bus_prefix_hash is not None
+            else str(native.GTS_BUS_V9_PREFIX_HASH_HEX)
+        )
         return {
             "arch": ARCH_V9_NAME,
             "vocab_hash": vh,
             "vocab_prefix_hash": prefix_h,
             "vocab_active_len": str(val_len),
             "gts_ir_schema_hash": schema_h,
+            "schema_hash": enc_schema_h,
+            "threat_bucket_prefix_hash": tb_ph,
+            "gts_bus_prefix_hash": bus_ph,
             "dims": SAFETENSORS_DIMS_STR,
             "d_model": str(self.d_model),
             "n_heads": str(self.n_heads),
@@ -622,7 +643,12 @@ class RetaimNetV9(nn.Module):
 
         # Non-persistent engine LUT buffers
         dense_lut = torch.tensor(native.dense_to_vocab_lut(), dtype=torch.long)
-        static_sem = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+        raw_sem = (
+            native.static_sem_v9_table()
+            if hasattr(native, "static_sem_v9_table")
+            else native.static_sem_table()
+        )
+        static_sem = torch.tensor(raw_sem, dtype=torch.float32).view(
             VOCAB_SIZE, STATIC_SEM_DIM
         )
         hl_centers = torch.tensor(native.hl_bin_centers(), dtype=torch.float32)
@@ -637,7 +663,11 @@ class RetaimNetV9(nn.Module):
         self.register_buffer("mulligan_bits", mull_bits, persistent=False)
         self.register_buffer("bus96_prio_feat", _build_bus96_prio_feat(), persistent=False)
 
-        if cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_tables"):
+        if cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_v9_tables"):
+            raw_prod, raw_cons = native.gts_bus_v9_tables()
+            bus_prod = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            bus_cons = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+        elif cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_tables"):
             raw_prod, raw_cons = native.gts_bus_tables()
             bus_prod = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
             bus_cons = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
@@ -1631,13 +1661,16 @@ def export_safetensors_v9(
     dtype: torch.dtype = torch.float32,
     bake_serving: bool = True,
     sidecar_path: str | Path | None = None,
+    schema_hash: str | None = None,
+    threat_bucket_prefix_hash: str | None = None,
+    gts_bus_prefix_hash: str | None = None,
 ) -> dict[str, str]:
     """Atomically write FP32 PyTorch v9 weights + fail-closed metadata (and optional IR sidecar)."""
     is_model = isinstance(model_or_sd, RetaimNetV9)
     already_baked = model_or_sd._id_emb_baked if is_model else False
     raw_sd = model_or_sd.state_dict() if is_model else model_or_sd
 
-    schema_hash: int | None = None
+    ir_schema_hash: int | None = None
     prefix_hash: int | None = None
     vocab_hash: str | None = None
     vocab_active_len: int | None = None
@@ -1645,7 +1678,7 @@ def export_safetensors_v9(
 
     if is_model and model_or_sd.gts_encoder is not None:
         enc = model_or_sd.gts_encoder
-        schema_hash = enc.gts_ir_schema_hash
+        ir_schema_hash = enc.gts_ir_schema_hash
         prefix_hash = enc.vocab_prefix_hash
         vocab_hash = f"{enc.vocab_hash:#018x}"
         vocab_active_len = enc.vocab_active_len
@@ -1660,6 +1693,18 @@ def export_safetensors_v9(
                 enc.train()
         if sidecar_path is not None:
             export_gts_encoder_sidecar(enc, sidecar_path)
+
+    eff_tb_ph = threat_bucket_prefix_hash
+    eff_bus_ph = gts_bus_prefix_hash
+    if vocab_active_len is not None:
+        if eff_tb_ph is None and hasattr(native, "compute_threat_bucket_prefix_hash_py"):
+            tb_v = native.compute_threat_bucket_prefix_hash_py(vocab_active_len - 1)
+            if tb_v is not None:
+                eff_tb_ph = f"{int(tb_v):#018x}"
+        if eff_bus_ph is None and hasattr(native, "compute_gts_bus_v9_prefix_hash_py"):
+            bus_v = native.compute_gts_bus_v9_prefix_hash_py(vocab_active_len - 1)
+            if bus_v is not None:
+                eff_bus_ph = f"{int(bus_v):#018x}"
 
     clean: dict[str, torch.Tensor] = {}
     for raw_k, v in raw_sd.items():
@@ -1678,10 +1723,13 @@ def export_safetensors_v9(
 
     meta = cfg.metadata_dict(
         id_emb_baked=(bake_serving or already_baked),
-        gts_ir_schema_hash=schema_hash,
+        gts_ir_schema_hash=ir_schema_hash,
         vocab_prefix_hash=prefix_hash,
         vocab_hash=vocab_hash,
         vocab_active_len=vocab_active_len,
+        schema_hash=schema_hash,
+        threat_bucket_prefix_hash=eff_tb_ph,
+        gts_bus_prefix_hash=eff_bus_ph,
     )
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -1710,6 +1758,9 @@ def load_and_verify_safetensors_v9(
                 "vocab_prefix_hash",
                 "vocab_active_len",
                 "gts_ir_schema_hash",
+                "schema_hash",
+                "threat_bucket_prefix_hash",
+                "gts_bus_prefix_hash",
                 "dims",
                 "d_model",
                 "n_heads",
