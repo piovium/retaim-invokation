@@ -384,9 +384,7 @@ impl SendPtrs {
                 None
             },
             finished_slice_id: if self.finished_slice_id != 0 {
-                Some(unsafe {
-                    slice_mut_from_ptr(self.finished_slice_id, n, "finished_slice_id")?
-                })
+                Some(unsafe { slice_mut_from_ptr(self.finished_slice_id, n, "finished_slice_id")? })
             } else {
                 None
             },
@@ -717,9 +715,8 @@ impl PyBatchEnv {
         let out_tok = unsafe {
             slice_mut_from_ptr::<i32>(tok_i32_ptr, max_out * NUM_ENTITY_TOKENS, "tok_i32")?
         };
-        let out_eq = unsafe {
-            slice_mut_from_ptr::<i32>(eq_i32_ptr, max_out * CHAR_EQUIP_SLOTS, "eq_i32")?
-        };
+        let out_eq =
+            unsafe { slice_mut_from_ptr::<i32>(eq_i32_ptr, max_out * CHAR_EQUIP_SLOTS, "eq_i32")? };
         let out_mask = unsafe {
             slice_mut_from_ptr::<f32>(mask_f32_ptr, max_out * ACTION_SPACE_SIZE, "mask_f32")?
         };
@@ -1391,7 +1388,10 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SAFETENSORS_DIMS_STR", SAFETENSORS_DIMS_STR)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
     m.add("VOCAB_ACTIVE_LEN", VOCAB_ACTIVE_LEN)?;
-    m.add("VOCAB_PREFIX_HASH_HEX", format!("{VOCAB_PREFIX_HASH:#018x}"))?;
+    m.add(
+        "VOCAB_PREFIX_HASH_HEX",
+        format!("{VOCAB_PREFIX_HASH:#018x}"),
+    )?;
     m.add(
         "GTS_IR_SCHEMA_HASH_HEX",
         format!("{:#018x}", retaim_core::v2::gts_ir::gts_ir_schema_hash()),

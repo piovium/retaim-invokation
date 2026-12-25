@@ -702,9 +702,9 @@ impl SearchEvaluator for QueuedModelEvaluator<'_> {
         mask: &[f32],
         bsz: usize,
     ) -> Vec<f32> {
-        if let Some(v) = self
-            .broker
-            .submit_leaves_for(self.model_id, obs, tok, eq, mask, bsz, my_deck)
+        if let Some(v) =
+            self.broker
+                .submit_leaves_for(self.model_id, obs, tok, eq, mask, bsz, my_deck)
         {
             return v;
         }
@@ -736,8 +736,7 @@ impl SearchEvaluator for QueuedModelEvaluator<'_> {
 
 fn parse_deck_arg(item: &Bound<'_, PyAny>) -> PyResult<([u32; 3], [u32; 30])> {
     if let Ok(sc) = item.extract::<String>() {
-        let (chars, cards) =
-            decode_share_code(&REGISTRY_V2, &sc).map_err(PyValueError::new_err)?;
+        let (chars, cards) = decode_share_code(&REGISTRY_V2, &sc).map_err(PyValueError::new_err)?;
         verify_deck_parts(&REGISTRY_V2, &chars, &cards)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         return Ok((chars, cards));
@@ -1807,7 +1806,8 @@ impl PyBatchBlindSearch {
                 *calls += 1;
                 *items += bsz;
                 for (j, req) in reqs[off..end].iter().enumerate() {
-                    let row = out_root[j * ROOT_BELIEF_STRIDE..(j + 1) * ROOT_BELIEF_STRIDE].to_vec();
+                    let row =
+                        out_root[j * ROOT_BELIEF_STRIDE..(j + 1) * ROOT_BELIEF_STRIDE].to_vec();
                     req.resp.deliver(Some(row));
                 }
                 off = end;
@@ -1850,8 +1850,8 @@ impl PyBatchBlindSearch {
                     in_mask[cur_bsz * ACTION_SPACE_SIZE..(cur_bsz + req_b) * ACTION_SPACE_SIZE]
                         .copy_from_slice(&req.mask);
                     if let Some(md_buf) = in_my_deck.as_deref_mut() {
-                        let dst = &mut md_buf
-                            [cur_bsz * MY_DECK_SLOTS..(cur_bsz + req_b) * MY_DECK_SLOTS];
+                        let dst =
+                            &mut md_buf[cur_bsz * MY_DECK_SLOTS..(cur_bsz + req_b) * MY_DECK_SLOTS];
                         if let Some(src) = &req.my_deck {
                             dst.copy_from_slice(src);
                         } else {
