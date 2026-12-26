@@ -508,11 +508,12 @@ impl PyBatchEnv {
         self.inner.reset_fast_op_nums();
     }
 
-    #[pyo3(signature = (sharp_decks_path = None, slice_probs = None))]
+    #[pyo3(signature = (sharp_decks_path = None, slice_probs = None, sharp_mirror_prob = 0.0))]
     fn configure_v9_curriculum(
         &mut self,
         sharp_decks_path: Option<String>,
         slice_probs: Option<[f32; 4]>,
+        sharp_mirror_prob: f32,
     ) -> PyResult<()> {
         if let Some(p) = slice_probs
             && (!p.iter().all(|x| x.is_finite() && *x >= 0.0) || p.iter().sum::<f32>() <= 0.0)
@@ -521,10 +522,16 @@ impl PyBatchEnv {
                 "invalid slice_probs {p:?}: must be finite, non-negative, and sum > 0"
             )));
         }
+        if !sharp_mirror_prob.is_finite() || !(0.0..=1.0).contains(&sharp_mirror_prob) {
+            return Err(PyValueError::new_err(format!(
+                "invalid sharp_mirror_prob {sharp_mirror_prob}: must be finite and in [0.0, 1.0]"
+            )));
+        }
         let sharp_pool = sharp_decks_path
             .as_deref()
             .map(|p| resolve_deck_pool(Some(p)));
-        self.inner.configure_v9_curriculum(sharp_pool, slice_probs);
+        self.inner
+            .configure_v9_curriculum_with_mirror(sharp_pool, slice_probs, sharp_mirror_prob);
         Ok(())
     }
 

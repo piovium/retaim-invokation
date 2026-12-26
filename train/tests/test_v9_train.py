@@ -39,8 +39,10 @@ from retaim_train.train import (
     _compute_ppo_loss,
     alloc_step_host_buf,
     build_optimizers,
+    parse_v9_slice_probs,
     preset_config,
     run_training,
+    validate_train_cfg,
 )
 from retaim_train.verify_parity import collect_diverse_states_v9, export_golden_v9
 
@@ -118,6 +120,24 @@ class TestV9Train(unittest.TestCase):
         adam_groups = opts[1].param_groups
         self.assertTrue(any(abs(g.get("lr_scale", 1.0) - 0.5) < 1e-9 for g in adam_groups))
         self.assertTrue(any(abs(g.get("weight_decay", 0.0) - 0.08) < 1e-9 for g in adam_groups))
+
+    def test_v9_stage2_curriculum_validation(self) -> None:
+        self.assertEqual(parse_v9_slice_probs("0.30,0.05,0.45,0.20"), (0.30, 0.05, 0.45, 0.20))
+        for bad in ("0.5,0.5", "0.30,,0.05,0.45,0.20", "0,0,0,0", "-0.1,0.5,0.3,0.3", "nan,0.5,0.3,0.2"):
+            with self.assertRaises(ValueError):
+                parse_v9_slice_probs(bad)
+        cfg = TrainConfig(
+            arch="v9",
+            v9_curriculum=True,
+            v9_slice_probs=(0.30, 0.05, 0.45, 0.20),
+            v9_sharp_mirror_prob=0.25,
+        )
+        validate_train_cfg(cfg)
+        for bad_mirror in (-0.1, 1.1, float("nan")):
+            with self.assertRaises(ValueError):
+                validate_train_cfg(TrainConfig(arch="v9", v9_sharp_mirror_prob=bad_mirror))
+        with self.assertRaises(ValueError):
+            validate_train_cfg(TrainConfig(arch="v9", v9_slice_probs=(0.0, 0.0, 0.0, 0.0)))
 
     def test_v9_cpu_train_resume_and_eval_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory(prefix="retaim_v9_train_") as td:

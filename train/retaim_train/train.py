@@ -598,6 +598,8 @@ class TrainConfig:
     ppg_char_id_dropout: float = 0.15
     ppg_ir_slot_dropout: float = 0.10
     v9_curriculum: bool = False
+    v9_slice_probs: tuple[float, float, float, float] = (0.25, 0.20, 0.40, 0.15)
+    v9_sharp_mirror_prob: float = 0.0
     sharp_decks_path: str | None = None
     lethal_mine_cap: int = 0
     lethal_mine_coef: float = 0.04
@@ -606,6 +608,19 @@ class TrainConfig:
     gts_ir_aux_coef: float = 0.05
     seed: int = 42
     profile: bool = False
+
+
+def parse_v9_slice_probs(raw: str) -> tuple[float, float, float, float]:
+    """Parse comma-separated 4-slice probabilities into a validated 4-tuple."""
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 4 or any(not p for p in parts):
+        raise ValueError(f"--v9-slice-probs expects 4 non-empty comma-separated floats, got {raw!r}")
+    vals = tuple(float(p) for p in parts)
+    if not all(math.isfinite(x) and x >= 0.0 for x in vals) or sum(vals) <= 0.0:
+        raise ValueError(
+            f"--v9-slice-probs values must be finite, non-negative, and sum > 0, got {vals!r}"
+        )
+    return (vals[0], vals[1], vals[2], vals[3])
 
 
 def validate_train_cfg(cfg: TrainConfig) -> None:
@@ -653,6 +668,18 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
             raise ValueError(f"{name} must be in [0.0, 1.0), got {val}")
     if cfg.lethal_mine_cap < 0:
         raise ValueError(f"lethal_mine_cap must be >= 0, got {cfg.lethal_mine_cap}")
+    if (
+        len(cfg.v9_slice_probs) != 4
+        or not all(math.isfinite(x) and x >= 0.0 for x in cfg.v9_slice_probs)
+        or sum(cfg.v9_slice_probs) <= 0.0
+    ):
+        raise ValueError(
+            f"v9_slice_probs must contain 4 finite non-negative floats summing > 0, got {cfg.v9_slice_probs!r}"
+        )
+    if not math.isfinite(cfg.v9_sharp_mirror_prob) or not (0.0 <= cfg.v9_sharp_mirror_prob <= 1.0):
+        raise ValueError(
+            f"v9_sharp_mirror_prob must be finite and in [0.0, 1.0], got {cfg.v9_sharp_mirror_prob}"
+        )
     if not (0.0 < cfg.gamma <= 1.0):
         raise ValueError(f"gamma must be in (0.0, 1.0], got {cfg.gamma}")
     if cfg.ffn_mult < 1:
@@ -2681,6 +2708,8 @@ def _save_full_checkpoint(
                 "gts_encoder_lr_scale": cfg.gts_encoder_lr_scale,
                 "gts_encoder_grad_clip": cfg.gts_encoder_grad_clip,
                 "v9_curriculum": cfg.v9_curriculum,
+                "v9_slice_probs": list(cfg.v9_slice_probs),
+                "v9_sharp_mirror_prob": cfg.v9_sharp_mirror_prob,
                 "lethal_mine_cap": cfg.lethal_mine_cap,
                 "nrs_aux_coef": cfg.nrs_aux_coef,
                 "r0_aux_coef": cfg.r0_aux_coef,
@@ -3194,9 +3223,16 @@ def run_training(cfg: TrainConfig) -> None:
     )
     is_v9 = cfg.arch == "v9"
     if cfg.v9_curriculum:
-        sharp_spec = _resolve_deck_spec(cfg.sharp_decks_path) if cfg.sharp_decks_path is not None else None
-        env.configure_v9_curriculum(sharp_spec, [0.25, 0.20, 0.40, 0.15])
-        print(f"[Retaim-PT] Configured v9 4-slice curriculum (sharp={sharp_spec or 'default'})")
+        sharp_spec = (
+            str(_resolve_deck_toml_path(cfg.sharp_decks_path)) if cfg.sharp_decks_path is not None else None
+        )
+        env.configure_v9_curriculum(
+            sharp_spec, list(cfg.v9_slice_probs), float(cfg.v9_sharp_mirror_prob)
+        )
+        print(
+            f"[Retaim-PT] Configured v9 4-slice curriculum (sharp={sharp_spec or 'default'}, "
+            f"slices={list(cfg.v9_slice_probs)}, sharp_mirror_prob={cfg.v9_sharp_mirror_prob:.3f})"
+        )
     use_lethal_mine = is_v9 and cfg.lethal_mine_cap > 0
     if use_lethal_mine:
         env.enable_lethal_capture(cfg.lethal_mine_cap)
@@ -5245,17 +5281,52 @@ def run_training(cfg: TrainConfig) -> None:
                     )
                     extra = f" | focus_vs_d2={f_wr_d2 * 100:.1f}%"
                 markout_qv: float | None = None
+                markout_qv_meta: float | None = None
+                in_dist_decks = (
+                    str(_resolve_deck_toml_path(cfg.decks_path))
+                    if cfg.decks_path is not None
+                    else (meta_eval_path if Path(meta_eval_path).exists() else None)
+                )
+                sharp_eval_spec = (
+                    str(_resolve_deck_toml_path(cfg.sharp_decks_path))
+                    if cfg.sharp_decks_path is not None
+                    else None
+                )
+                markout_kwargs: dict[str, Any] = {
+                    "num_roots": 512,
+                    "seed": cfg.seed + done_upd,
+                    "amp_dtype": amp_dtype,
+                    "warmup_steps": (8, 20, 36),
+                    "stochastic_warmup": True,
+                    "independent_envs": True,
+                    "v9_curriculum": cfg.v9_curriculum,
+                    "sharp_decks_path": sharp_eval_spec,
+                    "v9_slice_probs": cfg.v9_slice_probs,
+                    "v9_sharp_mirror_prob": cfg.v9_sharp_mirror_prob,
+                }
                 if done_upd >= health_gate.cfg.markout_min_update:
                     markout_qv = measure_on_policy_1ply_markout(
                         eval_net,
                         device,
-                        meta_eval_path if Path(meta_eval_path).exists() else None,
-                        num_roots=1024,
-                        seed=cfg.seed + done_upd,
-                        amp_dtype=amp_dtype,
+                        in_dist_decks,
+                        **markout_kwargs,
                     )
                     if markout_qv is not None:
                         extra += f" | q-v={markout_qv:+.4f}"
+                    if cfg.v9_curriculum:
+                        markout_qv_meta = measure_on_policy_1ply_markout(
+                            eval_net,
+                            device,
+                            meta_eval_path if Path(meta_eval_path).exists() else None,
+                            num_roots=256,
+                            seed=cfg.seed + done_upd + 7919,
+                            amp_dtype=amp_dtype,
+                            warmup_steps=(8, 20, 36),
+                            stochastic_warmup=True,
+                            independent_envs=True,
+                        )
+                        if markout_qv_meta is not None:
+                            extra += f" | q-v_meta={markout_qv_meta:+.4f}"
                 print(
                     f"  [EVAL upd={done_upd}] rnd(meta={rep.meta_wr * 100:.1f}% mut={rep.mutated_meta_wr * 100:.1f}% "
                     f"unseen={rep.unseen_synergy_wr * 100:.1f}%) | vsSearch(d=2, n={cfg.eval_games}): "
@@ -5276,12 +5347,14 @@ def run_training(cfg: TrainConfig) -> None:
                     raw_qv = measure_on_policy_1ply_markout(
                         eval_net,
                         device,
-                        meta_eval_path if Path(meta_eval_path).exists() else None,
-                        num_roots=1024,
-                        seed=cfg.seed + done_upd,
-                        amp_dtype=amp_dtype,
+                        in_dist_decks,
+                        **markout_kwargs,
                     )
-                    if raw_qv is not None and abs(raw_qv) <= health_gate.cfg.markout_max_abs_gap:
+                    if (
+                        raw_qv is not None
+                        and abs(raw_qv) <= health_gate.cfg.markout_max_abs_gap
+                        and (abs(markout_qv) - abs(raw_qv)) > 0.015
+                    ):
                         print(
                             f"[health_gate] WARN at upd={done_upd}: "
                             f"EMA weight-lag markout (ema={markout_qv:+.4f}, raw={raw_qv:+.4f}); "
@@ -5323,6 +5396,7 @@ def run_training(cfg: TrainConfig) -> None:
                                 "unseen_vs_search_d2_wr": unseen_d2,
                                 "focus_vs_search_d2_wr": f_wr_d2,
                                 "on_policy_q_minus_v": markout_qv,
+                                "on_policy_q_minus_v_meta": markout_qv_meta,
                                 "on_policy_q_minus_v_ema": ema_qv,
                                 "on_policy_q_minus_v_raw": raw_qv,
                             }
@@ -5579,6 +5653,8 @@ def main() -> None:
     parser.add_argument("--block-attnres", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--attnres-groups", type=int)
     parser.add_argument("--v9-curriculum", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--v9-slice-probs", type=str)
+    parser.add_argument("--v9-sharp-mirror-prob", type=float)
     parser.add_argument("--sharp-decks", type=str)
     parser.add_argument("--lethal-mine-cap", type=int)
     parser.add_argument("--lethal-mine-coef", type=float)
@@ -5667,6 +5743,7 @@ def main() -> None:
         ("keep_pfsp_from", "keep_pfsp_from"),
         ("attnres_groups", "attnres_groups"),
         ("sharp_decks_path", "sharp_decks"),
+        ("v9_sharp_mirror_prob", "v9_sharp_mirror_prob"),
         ("lethal_mine_cap", "lethal_mine_cap"),
         ("lethal_mine_coef", "lethal_mine_coef"),
         ("nrs_aux_coef", "nrs_aux_coef"),
@@ -5713,6 +5790,8 @@ def main() -> None:
         cfg.use_block_attnres = bool(args.block_attnres)
     if args.v9_curriculum is not None:
         cfg.v9_curriculum = bool(args.v9_curriculum)
+    if args.v9_slice_probs is not None:
+        cfg.v9_slice_probs = parse_v9_slice_probs(args.v9_slice_probs)
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

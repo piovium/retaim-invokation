@@ -122,6 +122,15 @@ class TestM22bNative(unittest.TestCase):
         env = native.PyBatchEnv(n, 20261225, 0.0, str(META_TOML), 0.0)
         with self.assertRaises(ValueError):
             env.configure_v9_curriculum(None, [0.0, 0.0, 0.0, 0.0])
+        for bad_mirror in (-0.1, 1.5, float("nan")):
+            with self.assertRaises(ValueError):
+                env.configure_v9_curriculum(None, [0.25, 0.20, 0.40, 0.15], bad_mirror)
+        env.configure_v9_curriculum(None, [1.0, 0.0, 0.0, 0.0], 1.0)
+        m_bufs, m_ptrs = _alloc_step_buffers(n)
+        env.encode_all_into_ptrs(m_ptrs)
+        tok = m_bufs["token_ids"]
+        for i in range(n):
+            self.assertEqual(sorted(tok[i, 0:3].tolist()), sorted(tok[i, 3:6].tolist()))
         env.configure_v9_curriculum(None, [0.25, 0.20, 0.40, 0.15])
 
         bufs, ptrs = _alloc_step_buffers(n)

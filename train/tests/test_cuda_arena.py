@@ -14,6 +14,7 @@ from retaim_train.cuda_arena import (
     compute_brier_ece,
     elo_delta_from_score,
     load_eval_net,
+    measure_on_policy_1ply_markout,
     paired_score_ci_95,
     run_cuda_arena_pool,
 )
@@ -94,6 +95,30 @@ class TestCudaArena(unittest.TestCase):
             self.assertIn("v7", arch7)
             for k, v in net7.state_dict().items():
                 self.assertTrue(torch.allclose(v, re7.state_dict()[k], atol=0.0, rtol=0.0), msg=f"v7 mismatch: {k}")
+
+    def test_in_dist_stochastic_multidepth_markout_cpu(self) -> None:
+        meta_path = Path(__file__).resolve().parents[2] / "decks" / "meta.toml"
+        device = torch.device("cpu")
+        net = RetaimNetV7(RetaimNetV7Config(d_model=64, n_heads=4, n_layers=2)).eval()
+        qv = measure_on_policy_1ply_markout(
+            net,
+            device,
+            str(meta_path),
+            num_roots=12,
+            seed=19,
+            amp_dtype=None,
+            warmup_steps=(4, 8),
+            stochastic_warmup=True,
+            v9_curriculum=True,
+            sharp_decks_path=str(meta_path),
+            v9_slice_probs=(0.30, 0.05, 0.45, 0.20),
+            v9_sharp_mirror_prob=0.5,
+            independent_envs=True,
+        )
+        self.assertIsNotNone(qv)
+        assert qv is not None
+        self.assertGreaterEqual(qv, -2.0)
+        self.assertLessEqual(qv, 2.0)
 
 
 if __name__ == "__main__":

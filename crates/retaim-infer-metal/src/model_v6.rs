@@ -1892,6 +1892,47 @@ impl MetalBatchEvaluator {
     pub fn device_name(&self) -> String {
         self.model.borrow().device_name()
     }
+
+    pub fn forward_search_with_belief_batch(
+        &self,
+        actor_obs: &[f32],
+        token_ids: &[i32],
+        char_equip_ids: &[i32],
+        my_deck_ids: Option<&[i32]>,
+        action_mask: &[f32],
+        bsz: usize,
+    ) -> Result<MetalForwardResult, MetalError> {
+        self.model.borrow_mut().forward_search_with_belief(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            my_deck_ids,
+            action_mask,
+            bsz,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_search_with_oracle_batch(
+        &self,
+        actor_obs: &[f32],
+        token_ids: &[i32],
+        char_equip_ids: &[i32],
+        my_deck_ids: Option<&[i32]>,
+        critic_priv: &[f32],
+        action_mask: &[f32],
+        bsz: usize,
+    ) -> Result<MetalForwardResult, MetalError> {
+        self.model.borrow_mut().forward_search_with_oracle(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            my_deck_ids,
+            critic_priv,
+            action_mask,
+            bsz,
+        )
+    }
 }
 
 impl SearchEvaluator for MetalBatchEvaluator {

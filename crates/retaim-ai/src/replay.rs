@@ -66,6 +66,10 @@ pub struct HydratedReplay {
     pub source_hash: String,
     pub turns: Vec<HydratedTurn>,
     pub final_winner: Option<u8>,
+    /// `Some(true)` if the losing seat had 0 alive characters at the terminal snapshot (KO),
+    /// `Some(false)` if the losing seat still had >= 1 alive character (concede/forfeit),
+    /// `None` if undecided, draw, or missing player data.
+    pub ended_by_ko: Option<bool>,
     pub skipped_entries: usize,
 }
 
@@ -876,6 +880,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             source_hash,
             turns: Vec::new(),
             final_winner: None,
+            ended_by_ko: None,
             skipped_entries: 0,
         });
     }
@@ -937,15 +942,57 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
         }
     }
 
-    // Track final winner if recorded.
+    // Track final winner (and KO vs concede outcome) if recorded.
     let mut final_winner: Option<u8> = None;
+    let mut ended_by_ko: Option<bool> = None;
     for entry in log.iter().rev() {
         let Some(sv) = entry.get("s") else { continue };
         let Ok(s) = deref_ref(store, sv) else { break };
         if let Some(w_val) = get_field_ref(store, s, "winner")?
             && let Some(w) = w_val.as_u64()
         {
-            final_winner = Some(if w <= 1 { w as u8 } else { 255 });
+            let win_u8 = if w <= 1 { w as u8 } else { 255 };
+            final_winner = Some(win_u8);
+            if win_u8 <= 1
+                && let Some(p_arr) = get_field_ref(store, s, "players")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| get_array_ref(store, v).ok().flatten())
+                && p_arr.len() >= 2
+                && let Ok(loser_p) = deref_ref(store, &p_arr[(win_u8 ^ 1) as usize])
+                && let Some(chars) = get_field_ref(store, loser_p, "characters")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| get_array_ref(store, v).ok().flatten())
+                && !chars.is_empty()
+            {
+                let mut loser_alive = 0usize;
+                let mut all_chars_valid = true;
+                for ch_raw in chars {
+                    let Ok(ch) = deref_ref(store, ch_raw) else {
+                        all_chars_valid = false;
+                        break;
+                    };
+                    let Some(vv) = get_field_ref(store, ch, "variables").ok().flatten() else {
+                        all_chars_valid = false;
+                        break;
+                    };
+                    let alive = if let Some(a) = get_i32_field(store, vv, "alive").ok().flatten() {
+                        a != 0
+                    } else if let Some(hp) = get_i32_field(store, vv, "health").ok().flatten() {
+                        hp > 0
+                    } else {
+                        all_chars_valid = false;
+                        break;
+                    };
+                    if alive {
+                        loser_alive += 1;
+                    }
+                }
+                if all_chars_valid {
+                    ended_by_ko = Some(loser_alive == 0);
+                }
+            }
             break;
         }
     }
@@ -1178,6 +1225,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
         source_hash,
         turns,
         final_winner,
+        ended_by_ko,
         skipped_entries,
     })
 }
@@ -2237,13 +2285,19 @@ pub fn run_analyze_cli(args: &[String]) {
     }
 }
 
-fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
+fn collect_json_files_filtered(
+    target: &Path,
+    max_files: usize,
+    newest_first: bool,
+    date_from: Option<&str>,
+) -> Vec<PathBuf> {
     if max_files == 0 {
         return Vec::new();
     }
     if fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
         return vec![target.to_path_buf()];
     }
+    let prefix_filter = date_from.filter(|s| !s.is_empty());
     let mut files = Vec::new();
     let Ok(rd) = fs::read_dir(target) else {
         return files;
@@ -2253,12 +2307,33 @@ fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
         if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
             && p.extension().is_some_and(|e| e == "json")
         {
+            if let Some(prefix) = prefix_filter {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    continue;
+                }
+                let nb = name.as_bytes();
+                let pb = prefix.as_bytes();
+                if nb.len() < pb.len() || &nb[..pb.len()] < pb {
+                    continue;
+                }
+            }
             files.push(p);
         }
     }
-    files.sort();
+    if newest_first {
+        files.sort_by(|a, b| b.cmp(a));
+    } else {
+        files.sort();
+    }
     files.truncate(max_files);
     files
+}
+
+fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
+    collect_json_files_filtered(target, max_files, false, None)
 }
 
 pub fn run_puzzle_mine_cli(args: &[String]) {
@@ -2560,12 +2635,13 @@ pub fn run_eval_replays_cli(args: &[String]) {
         "--precision",
         "--max-files",
         "--min-round",
+        "--date-from",
         "--out",
     ];
-    let bool_flags = ["--native-metal"];
+    let bool_flags = ["--native-metal", "--oldest-first"];
     let (target_str, flag_args) = split_positional_and_flags(args, &value_flags).unwrap_or_else(|e| {
         eprintln!(
-            "Usage: retaim-ai eval-replays <file_or_dir> --checkpoint <path> [--native-metal] [--precision <f16|bf16|f32>] [--max-files 200] [--min-round 1] [--out <json>]\nError: {e}"
+            "Usage: retaim-ai eval-replays <file_or_dir> --checkpoint <path> [--native-metal] [--precision <f16|bf16|f32>] [--max-files 200] [--min-round 1] [--date-from YYYYMMDD] [--oldest-first] [--out <json>]\nError: {e}"
         );
         std::process::exit(1);
     });
@@ -2579,19 +2655,31 @@ pub fn run_eval_replays_cli(args: &[String]) {
         std::process::exit(1);
     });
     let native_metal = flag_args.iter().any(|a| a == "--native-metal");
+    let oldest_first = flag_args.iter().any(|a| a == "--oldest-first");
     let precision = arg_val(&full_args, "--precision");
     let max_files: usize = parse_arg(&full_args, "--max-files").unwrap_or(200);
     let min_round: u8 = parse_arg(&full_args, "--min-round").unwrap_or(1);
+    let date_from = arg_val(&full_args, "--date-from");
     let out_path = arg_val(&full_args, "--out").map(PathBuf::from);
 
     let eval = load_eval_for_analyze(&ckpt, native_metal, precision.as_deref());
-    let files = collect_json_files(Path::new(&target_str), max_files);
+    let files = collect_json_files_filtered(
+        Path::new(&target_str),
+        max_files,
+        !oldest_first,
+        date_from.as_deref(),
+    );
 
     let mut scanned = 0usize;
     let mut skipped_non_log = 0usize;
     let mut skipped_undecided = 0usize;
     let mut decisive_games_with_turns = 0usize;
     let mut decisive_r0_no_turns = 0usize;
+    let mut decisive_ko_games = 0usize;
+    let mut decisive_concede_games = 0usize;
+    let mut decisive_unknown_end_games = 0usize;
+    let mut r12_behind_games = 0usize;
+    let mut r5p_games = 0usize;
     let mut all_acc = CalibrationAccum::default();
     let mut r12_acc = CalibrationAccum::default();
     let mut r12_behind_acc = CalibrationAccum::default();
@@ -2617,6 +2705,8 @@ pub fn run_eval_replays_cli(args: &[String]) {
             continue;
         };
         let mut game_had_turn = false;
+        let mut game_had_r12_behind = false;
+        let mut game_had_r5p = false;
         for (ti, turn) in replay.turns.iter().enumerate() {
             if turn.round < min_round {
                 continue;
@@ -2627,9 +2717,11 @@ pub fn run_eval_replays_cli(args: &[String]) {
             all_acc.add_value(p_win, y);
             let is_r12_behind = turn.round <= 2 && p_win < 0.4;
             if is_r12_behind {
+                game_had_r12_behind = true;
                 r12_behind_acc.add_value(p_win, y);
             }
             if turn.round >= 5 {
+                game_had_r5p = true;
                 r5p_acc.add_value(p_win, y);
             }
             let bucket = if turn.round <= 2 {
@@ -2654,11 +2746,28 @@ pub fn run_eval_replays_cli(args: &[String]) {
         }
         if game_had_turn {
             decisive_games_with_turns += 1;
+            match replay.ended_by_ko {
+                Some(true) => decisive_ko_games += 1,
+                Some(false) => decisive_concede_games += 1,
+                None => decisive_unknown_end_games += 1,
+            }
+            if game_had_r12_behind {
+                r12_behind_games += 1;
+            }
+            if game_had_r5p {
+                r5p_games += 1;
+            }
         } else {
             decisive_r0_no_turns += 1;
         }
     }
 
+    let sort_order = if oldest_first {
+        "oldest_first"
+    } else {
+        "newest_first"
+    };
+    let r5p_low_sample = r5p_games < 15;
     let ckpt_stem_name = Path::new(&ckpt)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -2666,11 +2775,19 @@ pub fn run_eval_replays_cli(args: &[String]) {
     let report = json!({
         "checkpoint_name": ckpt_stem_name,
         "min_round": min_round,
+        "sort_order": sort_order,
+        "date_from": date_from,
         "scanned_logs": scanned,
         "skipped_non_log": skipped_non_log,
         "skipped_undecided": skipped_undecided,
         "decisive_games": decisive_games_with_turns,
+        "decisive_ko_games": decisive_ko_games,
+        "decisive_concede_games": decisive_concede_games,
+        "decisive_unknown_end_games": decisive_unknown_end_games,
         "decisive_r0_no_turns": decisive_r0_no_turns,
+        "r1_2_behind_games": r12_behind_games,
+        "r5p_games": r5p_games,
+        "r5p_low_sample": r5p_low_sample,
         "selection_bias_note": "Excludes undecided/abandoned/truncated logs (winner=None), biasing toward shorter decisive matches (e.g. R1-R4).",
         "overall": all_acc.to_json(),
         "r1_2": r12_acc.to_json(),
@@ -2682,9 +2799,13 @@ pub fn run_eval_replays_cli(args: &[String]) {
     let r12b = &report["r1_2_behind"];
     let r5p = &report["r5p"];
     println!(
-        "[EvalReplays] ckpt={} games={} (r0_no_turns={}, undecided={}, non_log={}) turns={} | brier={:.4} BSS={:+.4} logloss={:.4} ECE={:.4} | unique_inferred={}/{} top1={:.2}% top3={:.2}%",
+        "[EvalReplays] ckpt={} order={} games={} (ko={} concede={} unk={} r0_no_turns={}, undecided={}, non_log={}) turns={} | brier={:.4} BSS={:+.4} logloss={:.4} ECE={:.4} | unique_inferred={}/{} top1={:.2}% top3={:.2}%",
         ckpt_stem_name,
+        sort_order,
         decisive_games_with_turns,
+        decisive_ko_games,
+        decisive_concede_games,
+        decisive_unknown_end_games,
         decisive_r0_no_turns,
         skipped_undecided,
         skipped_non_log,
@@ -2699,12 +2820,16 @@ pub fn run_eval_replays_cli(args: &[String]) {
         ov["top3_agreement"].as_f64().unwrap_or(0.0) * 100.0,
     );
     if r12b["n_turns"].as_u64().unwrap_or(0) > 0 || r5p["n_turns"].as_u64().unwrap_or(0) > 0 {
+        let r5p_tag = if r5p_low_sample { " [LOW_SAMPLE]" } else { "" };
         println!(
-            "[EvalReplays] slices: r1_2_behind(p<0.4) n={} mean_y={:.3} brier={:.4} ECE={:.4} | r5p n={} mean_y={:.3} brier={:.4} ECE={:.4}",
+            "[EvalReplays] slices: r1_2_behind(p<0.4) games={} n={} mean_y={:.3} brier={:.4} ECE={:.4} | r5p games={}{} n={} mean_y={:.3} brier={:.4} ECE={:.4}",
+            r12_behind_games,
             r12b["n_turns"].as_u64().unwrap_or(0),
             r12b["mean_y"].as_f64().unwrap_or(0.0),
             r12b["brier_score"].as_f64().unwrap_or(0.0),
             r12b["ece_10bin"].as_f64().unwrap_or(0.0),
+            r5p_games,
+            r5p_tag,
             r5p["n_turns"].as_u64().unwrap_or(0),
             r5p["mean_y"].as_f64().unwrap_or(0.0),
             r5p["brier_score"].as_f64().unwrap_or(0.0),
@@ -3150,6 +3275,126 @@ mod tests {
         assert_eq!(
             knit_desc,
             "打出「快快缝补术」（目标：我方召唤物「冰灵珠」）"
+        );
+    }
+
+    #[test]
+    fn collect_json_files_filtered_orders_and_filters_date_prefix() {
+        let dir =
+            std::env::temp_dir().join(format!("retaim_eval_replays_filter_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "20261219-010000_room1.json",
+            "20261224-020000_room2.json",
+            "20261226-030000_room3.json",
+            "2026122中.json",
+            "notes_20261226.json",
+            "ignore.txt",
+        ] {
+            fs::write(dir.join(name), "{}").unwrap();
+        }
+        let newest = collect_json_files_filtered(&dir, 10, true, Some("20261224"));
+        let newest_names: Vec<_> = newest
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            newest_names,
+            vec![
+                "2026122中.json",
+                "20261226-030000_room3.json",
+                "20261224-020000_room2.json",
+            ]
+        );
+
+        let oldest = collect_json_files_filtered(&dir, 2, false, None);
+        let oldest_names: Vec<_> = oldest
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            oldest_names,
+            vec!["20261219-010000_room1.json", "20261224-020000_room2.json"]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hydrate_distinguishes_ko_from_concede() {
+        let make_log = |loser_alive: i32| {
+            serde_json::json!({
+                "store": [],
+                "log": [{
+                    "s": {
+                        "phase": "gameEnd",
+                        "roundNumber": 3,
+                        "currentTurn": 0,
+                        "winner": 0,
+                        "players": [
+                            {
+                                "who": 0,
+                                "characters": [
+                                    {"id": -1, "definition": {"$$": "characters", "id": 1101}, "variables": {"alive": 1, "health": 5}}
+                                ]
+                            },
+                            {
+                                "who": 1,
+                                "characters": [
+                                    {"id": -2, "definition": {"$$": "characters", "id": 1401}, "variables": {"alive": loser_alive, "health": if loser_alive == 0 { 0 } else { 8 }}}
+                                ]
+                            }
+                        ]
+                    },
+                    "e": [],
+                    "r": false
+                }]
+            })
+            .to_string()
+        };
+        let ko = hydrate_serialized_log(&REGISTRY_V2, &make_log(0)).expect("hydrate ko");
+        assert_eq!(ko.final_winner, Some(0));
+        assert_eq!(ko.ended_by_ko, Some(true));
+
+        let concede = hydrate_serialized_log(&REGISTRY_V2, &make_log(1)).expect("hydrate concede");
+        assert_eq!(concede.final_winner, Some(0));
+        assert_eq!(concede.ended_by_ko, Some(false));
+
+        let draw_log = serde_json::json!({
+            "store": [],
+            "log": [{"s": {"phase": "gameEnd", "roundNumber": 3, "currentTurn": 0, "winner": 2, "players": []}, "e": [], "r": false}]
+        })
+        .to_string();
+        assert_eq!(
+            hydrate_serialized_log(&REGISTRY_V2, &draw_log)
+                .unwrap()
+                .ended_by_ko,
+            None
+        );
+
+        let missing_vars = serde_json::json!({
+            "store": [],
+            "log": [{
+                "s": {
+                    "phase": "gameEnd",
+                    "roundNumber": 3,
+                    "currentTurn": 0,
+                    "winner": 0,
+                    "players": [
+                        {"who": 0, "characters": [{"id": -1, "definition": {"$$": "characters", "id": 1101}, "variables": {"alive": 1}}]},
+                        {"who": 1, "characters": [{"id": -2, "definition": {"$$": "characters", "id": 1401}}]}
+                    ]
+                },
+                "e": [],
+                "r": false
+            }]
+        })
+        .to_string();
+        assert_eq!(
+            hydrate_serialized_log(&REGISTRY_V2, &missing_vars)
+                .unwrap()
+                .ended_by_ko,
+            None
         );
     }
 }

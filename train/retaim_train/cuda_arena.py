@@ -225,7 +225,7 @@ def load_eval_net(
 
 
 @torch.no_grad()
-def _compute_on_policy_1ply_markout(
+def _compute_on_policy_1ply_markout_weighted(
     net: EvalNet,
     device: torch.device,
     buf: dict[str, torch.Tensor],
@@ -234,18 +234,22 @@ def _compute_on_policy_1ply_markout(
     num_roots: int,
     top_k: int = 4,
     amp_dtype: torch.dtype | None = None,
-) -> float | None:
-    """Compute on-policy `E_{a~pi}[Q_1ply(s, a) - V_pub(s)]` over active Side-A prefix roots."""
+    all_active_roots: bool = False,
+) -> tuple[float, int]:
+    """Return `(sum_gap, count)` for on-policy `E_{a~pi}[Q_1ply(s, a) - V_pub(s)]`."""
     n = min(num_roots, len(finished))
     if n <= 0:
-        return None
-    next_actors = buf["next_actors"][:n].tolist()
-    valid_root_cpu = torch.tensor(
-        [(not finished[i]) and (next_actors[i] == (i % 2)) for i in range(n)],
-        dtype=torch.bool,
-    )
+        return (0.0, 0)
+    if all_active_roots:
+        valid_root_cpu = torch.tensor([not finished[i] for i in range(n)], dtype=torch.bool)
+    else:
+        next_actors = buf["next_actors"][:n].tolist()
+        valid_root_cpu = torch.tensor(
+            [(not finished[i]) and (next_actors[i] == (i % 2)) for i in range(n)],
+            dtype=torch.bool,
+        )
     if not bool(valid_root_cpu.any().item()):
-        return None
+        return (0.0, 0)
 
     obs_t = buf["obs"][:n].to(device)
     tok_t = buf["tok"][:n].to(device)
@@ -313,9 +317,37 @@ def _compute_on_policy_1ply_markout(
     e_q = (w_norm * q_eff).sum(dim=-1)
 
     keep_roots = valid_root_cpu.to(device) & has_child
-    if not bool(keep_roots.any().item()):
-        return None
-    return float((e_q[keep_roots] - v_pub[keep_roots]).mean().item())
+    cnt = int(keep_roots.sum().item())
+    if cnt == 0:
+        return (0.0, 0)
+    return (float((e_q[keep_roots] - v_pub[keep_roots]).sum().item()), cnt)
+
+
+@torch.no_grad()
+def _compute_on_policy_1ply_markout(
+    net: EvalNet,
+    device: torch.device,
+    buf: dict[str, torch.Tensor],
+    env: native.PyBatchEnv,
+    finished: list[bool],
+    num_roots: int,
+    top_k: int = 4,
+    amp_dtype: torch.dtype | None = None,
+    all_active_roots: bool = False,
+) -> float | None:
+    """Compute on-policy `E_{a~pi}[Q_1ply(s, a) - V_pub(s)]` over active roots."""
+    s_sum, s_cnt = _compute_on_policy_1ply_markout_weighted(
+        net,
+        device,
+        buf,
+        env,
+        finished,
+        num_roots=num_roots,
+        top_k=top_k,
+        amp_dtype=amp_dtype,
+        all_active_roots=all_active_roots,
+    )
+    return (s_sum / s_cnt) if s_cnt > 0 else None
 
 
 @torch.no_grad()
@@ -326,17 +358,59 @@ def measure_on_policy_1ply_markout(
     num_roots: int = 64,
     seed: int = 42,
     amp_dtype: torch.dtype | None = torch.bfloat16,
-    warmup_steps: int = 8,
+    warmup_steps: int | tuple[int, ...] = 8,
     top_k: int = 4,
+    *,
+    stochastic_warmup: bool = False,
+    v9_curriculum: bool = False,
+    sharp_decks_path: str | None = None,
+    v9_slice_probs: list[float] | tuple[float, ...] | None = None,
+    v9_sharp_mirror_prob: float = 0.0,
+    independent_envs: bool = False,
 ) -> float | None:
     """Self-contained helper for Gate 6: step `num_roots` envs and measure `E_pi[Q_1ply - V_pub]`."""
+    raw_steps = (warmup_steps,) if isinstance(warmup_steps, int) else warmup_steps
+    checkpoints = sorted({int(s) for s in raw_steps if int(s) >= 0})
+    if not checkpoints:
+        return None
+    checkpoints_set = set(checkpoints)
+    max_step = checkpoints[-1]
+
     n = max(2, num_roots + (num_roots % 2))
-    env = native.PyBatchEnv.paired_eval(n, seed, decks_path)
+    use_independent = v9_curriculum or independent_envs
+    if use_independent:
+        env = native.PyBatchEnv(n, seed, 0.0, decks_path, 0.0, 0.0, None, 0.0, 1.0)
+        if v9_curriculum:
+            probs_arg = [float(x) for x in v9_slice_probs] if v9_slice_probs is not None else None
+            env.configure_v9_curriculum(sharp_decks_path, probs_arg, float(v9_sharp_mirror_prob))
+        all_active_roots = True
+    else:
+        env = native.PyBatchEnv.paired_eval(n, seed, decks_path)
+        all_active_roots = False
+
     buf, ptrs = _alloc_eval_host(n)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * n
-    for _ in range(warmup_steps):
-        if all(finished):
+    gen = torch.Generator(device="cpu").manual_seed(int(seed) + 0x51A7) if stochastic_warmup else None
+    total_sum = 0.0
+    total_cnt = 0
+
+    for step in range(max_step + 1):
+        if step in checkpoints_set:
+            s_sum, s_cnt = _compute_on_policy_1ply_markout_weighted(
+                net,
+                device,
+                buf,
+                env,
+                finished,
+                num_roots=n,
+                top_k=top_k,
+                amp_dtype=amp_dtype,
+                all_active_roots=all_active_roots,
+            )
+            total_sum += s_sum
+            total_cnt += s_cnt
+        if step == max_step or all(finished):
             break
         obs_t = buf["obs"].to(device)
         tok_t = buf["tok"].to(device)
@@ -354,7 +428,22 @@ def measure_on_policy_1ply_markout(
                 lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
             else:
                 lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
-        acts = lp_t.argmax(dim=-1).to(torch.int64).cpu().contiguous()
+        if stochastic_warmup and gen is not None:
+            lp_masked = torch.where(msk_t > 0.5, lp_t.float(), torch.full_like(lp_t.float(), -1e9))
+            probs = torch.softmax(lp_masked, dim=-1).cpu()
+            probs = torch.where(torch.isfinite(probs), probs, torch.zeros_like(probs))
+            row_sums = probs.sum(dim=-1)
+            argmax_acts = lp_masked.argmax(dim=-1).to(torch.int64).cpu()
+            safe_probs = probs.clone()
+            bad_rows = row_sums <= 0.0
+            if bool(bad_rows.any().item()):
+                safe_probs[bad_rows] = 0.0
+                safe_probs[bad_rows, argmax_acts[bad_rows]] = 1.0
+            acts = torch.multinomial(safe_probs, 1, generator=gen).squeeze(-1).to(torch.int64).contiguous()
+            if bool(bad_rows.any().item()):
+                acts[bad_rows] = argmax_acts[bad_rows]
+        else:
+            acts = lp_t.argmax(dim=-1).to(torch.int64).cpu().contiguous()
         for i in range(n):
             if finished[i]:
                 acts[i] = 67
@@ -363,16 +452,7 @@ def measure_on_policy_1ply_markout(
         for i in range(n):
             if dones[i]:
                 finished[i] = True
-    return _compute_on_policy_1ply_markout(
-        net,
-        device,
-        buf,
-        env,
-        finished,
-        num_roots=n,
-        top_k=top_k,
-        amp_dtype=amp_dtype,
-    )
+    return (total_sum / total_cnt) if total_cnt > 0 else None
 
 
 @torch.no_grad()

@@ -1207,6 +1207,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
     let last_my_who = std::cell::Cell::new(None::<usize>);
     let last_round = std::cell::Cell::new(None::<i32>);
     let session = std::cell::RefCell::new(ShadowSession::new(0, Some(cfg.deck.clone())));
+    let fallback_my_deck_ids = crate::stdio_bot::build_fallback_my_deck_ids(Some(cfg.deck));
     let match_eval_cache = std::cell::RefCell::new(MatchEvalCache::with_capacity(2048));
     let search_carryover = std::cell::RefCell::new(SearchCarryover::default());
     let match_room_guard: std::cell::RefCell<Option<retaim_search::evaluator::InMatchRoomGuard>> =
@@ -1341,16 +1342,18 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     for (dst, &ok) in mask_f32.iter_mut().zip(bool_mask.iter()) {
                         *dst = if ok { 1.0 } else { 0.0 };
                     }
-                    let md_opt = view.shadow_game.as_ref().map(|shadow| {
-                        let mut md_buf = [0i32; MY_DECK_SLOTS];
-                        retaim_core::encoder::encode_my_deck_ids(shadow, &mut md_buf);
-                        md_buf
-                    });
+                    let md_buf = if let Some(shadow) = view.shadow_game.as_ref() {
+                        let mut buf = [0i32; MY_DECK_SLOTS];
+                        retaim_core::encoder::encode_my_deck_ids(shadow, &mut buf);
+                        buf
+                    } else {
+                        fallback_my_deck_ids
+                    };
                     let (lp_vec, _val) = eval.eval_policy_and_value_deck(
                         view.actor_obs.as_slice(),
                         view.token_ids.as_slice(),
                         view.char_equip_ids.as_slice(),
-                        md_opt.as_ref().map(|b| b.as_slice()),
+                        Some(md_buf.as_slice()),
                         mask_f32.as_slice(),
                     );
                     let best = checkpoint::argmax_masked(&lp_vec, &mask_f32);
@@ -2155,19 +2158,202 @@ fn check_tensor_close(name: &str, got: &[f32], expected: &[f32], tol: f32) -> f3
     max_diff
 }
 
-fn run_verify_parity(ckpt_path: &str, golden_path: &str, tol: f32, precision: Option<&str>) {
+fn run_verify_parity(
+    ckpt_path: &str,
+    golden_path: &str,
+    tol: f32,
+    precision: Option<&str>,
+    native_metal: bool,
+) {
     use burn::tensor::FloatDType;
     use retaim_core::encoder::{
         ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
     };
+
+    let ckpt_p = Path::new(ckpt_path);
+    let golden_p = Path::new(golden_path);
+    if native_metal {
+        if let Some(p) = precision
+            && !p.eq_ignore_ascii_case("f16")
+        {
+            panic!(
+                "verify-parity --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+            );
+        }
+        let eval = MetalBatchEvaluator::from_file(ckpt_p)
+            .unwrap_or_else(|e| panic!("failed to load native Metal checkpoint {ckpt_path}: {e}"));
+        let mmeta = eval.metadata();
+        let g_hdr = read_safetensors_header(golden_p).expect("read golden safetensors header");
+        let (obs_shape, obs_v) =
+            read_safetensors_tensor_f32(golden_p, &g_hdr, "actor_obs").unwrap();
+        let bsz = obs_shape[0];
+        assert_eq!(obs_shape, vec![bsz, ACTOR_OBS_DIM]);
+        let (tok_shape, tok_v) =
+            read_safetensors_tensor_i32(golden_p, &g_hdr, "token_ids").unwrap();
+        assert_eq!(tok_shape, vec![bsz, NUM_ENTITY_TOKENS]);
+        let (eq_shape, eq_v) =
+            read_safetensors_tensor_i32(golden_p, &g_hdr, "char_equip_ids").unwrap();
+        assert_eq!(eq_shape, vec![bsz, CHAR_EQUIP_SLOTS]);
+        let (msk_shape, msk_v) =
+            read_safetensors_tensor_f32(golden_p, &g_hdr, "action_mask").unwrap();
+        assert_eq!(msk_shape, vec![bsz, ACTION_SPACE_SIZE]);
+        let (_, ref_lp) = read_safetensors_tensor_f32(golden_p, &g_hdr, "log_probs").unwrap();
+        let (_, ref_val) = read_safetensors_tensor_f32(golden_p, &g_hdr, "value").unwrap();
+        let (_, ref_bel) = read_safetensors_tensor_f32(golden_p, &g_hdr, "belief").unwrap();
+        let md_v_opt = g_hdr.json.get("my_deck_ids").map(|_| {
+            let (md_shape, md_v) =
+                read_safetensors_tensor_i32(golden_p, &g_hdr, "my_deck_ids").unwrap();
+            assert_eq!(md_shape, vec![bsz, MY_DECK_SLOTS]);
+            md_v
+        });
+
+        let max_chunk = retaim_infer_metal::MAX_METAL_BATCH;
+        let mut got_lp = Vec::with_capacity(bsz * ACTION_SPACE_SIZE);
+        let mut got_val = Vec::with_capacity(bsz);
+        let mut got_bel = Vec::with_capacity(bsz * PRIVILEGED_DIM);
+        let t0 = Instant::now();
+        for start in (0..bsz).step_by(max_chunk) {
+            let end = (start + max_chunk).min(bsz);
+            let cb = end - start;
+            let md_slice = md_v_opt
+                .as_deref()
+                .map(|v| &v[start * MY_DECK_SLOTS..end * MY_DECK_SLOTS]);
+            let res = eval
+                .forward_search_with_belief_batch(
+                    &obs_v[start * ACTOR_OBS_DIM..end * ACTOR_OBS_DIM],
+                    &tok_v[start * NUM_ENTITY_TOKENS..end * NUM_ENTITY_TOKENS],
+                    &eq_v[start * CHAR_EQUIP_SLOTS..end * CHAR_EQUIP_SLOTS],
+                    md_slice,
+                    &msk_v[start * ACTION_SPACE_SIZE..end * ACTION_SPACE_SIZE],
+                    cb,
+                )
+                .unwrap_or_else(|e| panic!("native Metal belief batch failed: {e}"));
+            got_lp.extend_from_slice(&res.log_probs);
+            got_val.extend_from_slice(&res.p_win);
+            if let Some(bel) = res.belief.as_deref() {
+                got_bel.extend_from_slice(bel);
+            }
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let mut max_lp_diff = 0.0f32;
+        let mut worst_lp = (0usize, 0usize);
+        let mut argmax_hits = 0usize;
+        for b in 0..bsz {
+            let mut got_best = (0usize, f32::NEG_INFINITY);
+            let mut ref_best = (0usize, f32::NEG_INFINITY);
+            for a in 0..ACTION_SPACE_SIZE {
+                let idx = b * ACTION_SPACE_SIZE + a;
+                let is_legal = msk_v[idx] > 0.5;
+                if is_legal {
+                    assert!(
+                        got_lp[idx].is_finite(),
+                        "non-finite native-metal log_prob on legal action ({b}, {a}): {}",
+                        got_lp[idx]
+                    );
+                    let d = (got_lp[idx] - ref_lp[idx]).abs();
+                    if d > max_lp_diff {
+                        max_lp_diff = d;
+                        worst_lp = (b, a);
+                    }
+                    if got_lp[idx] > got_best.1 {
+                        got_best = (a, got_lp[idx]);
+                    }
+                    if ref_lp[idx] > ref_best.1 {
+                        ref_best = (a, ref_lp[idx]);
+                    }
+                } else {
+                    assert!(
+                        got_lp[idx] < -1e6,
+                        "illegal action ({b}, {a}) not masked on native-metal: {}",
+                        got_lp[idx]
+                    );
+                }
+            }
+            if got_best.0 == ref_best.0 {
+                argmax_hits += 1;
+            } else {
+                let gap = (ref_lp[b * ACTION_SPACE_SIZE + ref_best.0]
+                    - ref_lp[b * ACTION_SPACE_SIZE + got_best.0])
+                    .abs();
+                assert!(
+                    gap < tol,
+                    "native-metal argmax mismatch on sample {b}: got={} ({}) vs ref={} ({}), ref_gap={gap:.3e} >= tol={tol:.3e}",
+                    got_best.0,
+                    got_best.1,
+                    ref_best.0,
+                    ref_best.1
+                );
+            }
+        }
+        assert!(
+            max_lp_diff < tol,
+            "native-metal parity FAIL on `log_probs`: max_abs_diff={max_lp_diff:.3e} >= tol={tol:.3e} at {worst_lp:?}"
+        );
+        let max_val_diff = check_tensor_close("value", &got_val, &ref_val, tol);
+        let max_bel_diff = check_tensor_close("belief", &got_bel, &ref_bel, tol);
+
+        let mut extra_msg = String::new();
+        if g_hdr.json.get("critic_priv").is_some()
+            && (g_hdr.json.get("p_win_val_oracle").is_some()
+                || g_hdr.json.get("oracle_win_val").is_some())
+        {
+            let (priv_shape, priv_v) =
+                read_safetensors_tensor_f32(golden_p, &g_hdr, "critic_priv").unwrap();
+            assert_eq!(priv_shape, vec![bsz, PRIVILEGED_DIM]);
+            let mut got_pwin_o = Vec::with_capacity(bsz);
+            let mut got_owin_o = Vec::with_capacity(bsz);
+            for start in (0..bsz).step_by(max_chunk) {
+                let end = (start + max_chunk).min(bsz);
+                let cb = end - start;
+                let md_slice = md_v_opt
+                    .as_deref()
+                    .map(|v| &v[start * MY_DECK_SLOTS..end * MY_DECK_SLOTS]);
+                let res = eval
+                    .forward_search_with_oracle_batch(
+                        &obs_v[start * ACTOR_OBS_DIM..end * ACTOR_OBS_DIM],
+                        &tok_v[start * NUM_ENTITY_TOKENS..end * NUM_ENTITY_TOKENS],
+                        &eq_v[start * CHAR_EQUIP_SLOTS..end * CHAR_EQUIP_SLOTS],
+                        md_slice,
+                        &priv_v[start * PRIVILEGED_DIM..end * PRIVILEGED_DIM],
+                        &msk_v[start * ACTION_SPACE_SIZE..end * ACTION_SPACE_SIZE],
+                        cb,
+                    )
+                    .unwrap_or_else(|e| panic!("native Metal oracle batch failed: {e}"));
+                got_pwin_o.extend_from_slice(&res.p_win);
+                if let Some(ow) = res.oracle_win.as_deref() {
+                    got_owin_o.extend_from_slice(ow);
+                }
+            }
+            if g_hdr.json.get("p_win_val_oracle").is_some() {
+                let (_, r) =
+                    read_safetensors_tensor_f32(golden_p, &g_hdr, "p_win_val_oracle").unwrap();
+                let d = check_tensor_close("p_win_val_oracle", &got_pwin_o, &r, tol);
+                extra_msg.push_str(&format!(" pwin_val={d:.2e}"));
+            }
+            if g_hdr.json.get("oracle_win_val").is_some() {
+                let (_, r) =
+                    read_safetensors_tensor_f32(golden_p, &g_hdr, "oracle_win_val").unwrap();
+                let d = check_tensor_close("oracle_win_val", &got_owin_o, &r, tol);
+                extra_msg.push_str(&format!(" owin_val={d:.2e}"));
+            }
+        }
+        println!(
+            "[verify-parity] PASS backend=native-metal(fp16) device={} arch={} ckpt={ckpt_path} d={} h={} L={} B={bsz} tol={tol:.1e} ms={elapsed_ms:.2} | max_abs_diff: log_probs={max_lp_diff:.2e} value={max_val_diff:.2e} belief={max_bel_diff:.2e}{extra_msg} | argmax={argmax_hits}/{bsz}",
+            eval.device_name(),
+            mmeta.arch,
+            mmeta.d_model,
+            mmeta.heads,
+            mmeta.layers,
+        );
+        return;
+    }
 
     let cpu_device = init_optimal_device();
     let target_dtype = match precision {
         Some(spec) => checkpoint::parse_precision_dtype(spec).unwrap_or_else(|e| panic!("{e}")),
         None => FloatDType::F32,
     };
-    let ckpt_p = Path::new(ckpt_path);
-    let golden_p = Path::new(golden_path);
     let ckpt_hdr = read_safetensors_header(ckpt_p).expect("read checkpoint safetensors header");
     let meta = safetensors_metadata(&ckpt_hdr);
     let is_v9 = meta.get("arch").is_some_and(|a| a == ARCH_V9_NAME);
@@ -3218,15 +3404,17 @@ fn main() {
                 "verify-parity",
                 args.get(2..).unwrap_or(&[]),
                 &["--checkpoint", "--golden", "--tol", "--precision"],
-                &[],
+                &["--native-metal"],
             );
+            let native_metal = args.iter().any(|a| a == "--native-metal");
             let ckpt = arg_val(&args, "--checkpoint")
                 .expect("verify-parity requires --checkpoint <model.safetensors>");
             let golden = arg_val(&args, "--golden")
                 .expect("verify-parity requires --golden <golden.safetensors>");
-            let tol: f32 = parse_arg(&args, "--tol").unwrap_or(1e-4);
+            let tol: f32 =
+                parse_arg(&args, "--tol").unwrap_or(if native_metal { 2e-2 } else { 1e-4 });
             let precision = arg_val(&args, "--precision");
-            run_verify_parity(&ckpt, &golden, tol, precision.as_deref());
+            run_verify_parity(&ckpt, &golden, tol, precision.as_deref(), native_metal);
         }
         _ => {
             eprintln!(
@@ -4164,5 +4352,22 @@ mod tests {
         assert!(!side_b.meucci_ep);
         assert!(!side_b.rpo_mcts);
         assert!(!side_b.mg_round_cutoff);
+    }
+
+    #[test]
+    fn verify_parity_cli_accepts_native_metal_flag() {
+        let ok = [
+            "--checkpoint".to_string(),
+            "m.safetensors".to_string(),
+            "--golden".to_string(),
+            "g.safetensors".to_string(),
+            "--native-metal".to_string(),
+        ];
+        crate::validate_cli_flags(
+            "verify-parity",
+            &ok,
+            &["--checkpoint", "--golden", "--tol", "--precision"],
+            &["--native-metal"],
+        );
     }
 }

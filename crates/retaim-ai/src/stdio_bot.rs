@@ -117,7 +117,7 @@ fn value_to_p_win(v_pub: f32) -> f32 {
 /// Precompute sorted ascending `ENTITY_ID_BASE + def_idx` starting deck IDs from the unshuffled
 /// `reset.deck.cards` list so `RetaimNetV9`'s R0 deck compiler stays populated even if
 /// `view.shadow_game` is `None`.
-fn build_fallback_my_deck_ids(deck: Option<&DeckPayload>) -> [i32; MY_DECK_SLOTS] {
+pub(crate) fn build_fallback_my_deck_ids(deck: Option<&DeckPayload>) -> [i32; MY_DECK_SLOTS] {
     let mut out = [0i32; MY_DECK_SLOTS];
     let Some(d) = deck else {
         return out;

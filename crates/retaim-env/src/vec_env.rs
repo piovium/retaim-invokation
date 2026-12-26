@@ -100,10 +100,20 @@ pub struct V9CurriculumConfig {
     band_cum_weights: [Vec<f32>; 4],
     band_total_weights: [f32; 4],
     slice_cdf: [f32; 4],
+    sharp_mirror_prob: f32,
 }
 
 impl V9CurriculumConfig {
     pub fn build(deck_pool: &DeckPool, sharp_pool: DeckPool, slice_probs: [f32; 4]) -> Self {
+        Self::build_with_mirror(deck_pool, sharp_pool, slice_probs, 0.0)
+    }
+
+    pub fn build_with_mirror(
+        deck_pool: &DeckPool,
+        sharp_pool: DeckPool,
+        slice_probs: [f32; 4],
+        sharp_mirror_prob: f32,
+    ) -> Self {
         let mut probs = slice_probs;
         let sum: f32 = probs.iter().copied().sum();
         if !sum.is_finite() || sum <= 0.0 {
@@ -159,12 +169,19 @@ impl V9CurriculumConfig {
             band_total_weights[b] = bacc;
         }
 
+        let eff_mirror = if sharp_mirror_prob.is_finite() {
+            sharp_mirror_prob.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
         Self {
             sharp_pool,
             quantile_bands,
             band_cum_weights,
             band_total_weights,
             slice_cdf,
+            sharp_mirror_prob: eff_mirror,
         }
     }
 
@@ -615,19 +632,28 @@ fn spawn_match_v9(
 
     let (c0, k0, c1, k1, focus_seat) = match slice_id {
         0 => {
-            // Slice 0: Sharp-vs-Sharp (50% clean / 50% mutate_deck_tech(2..4))
-            let sample_sharp = |r: &mut MinStdRng| {
-                let d = cfg.sharp_pool.sample(r);
-                if (r.next_u32() & 1) == 0 {
-                    (d.characters, d.cards)
-                } else {
-                    let m = mutate_deck_tech(&REGISTRY_V2, d, r, 2, 4);
-                    (m.characters, m.cards)
-                }
-            };
-            let (a_c, a_k) = sample_sharp(&mut rng);
-            let (b_c, b_k) = sample_sharp(&mut rng);
-            (a_c, a_k, b_c, b_k, 255)
+            // Slice 0: Sharp-vs-Sharp (optional exact-30 mirror; otherwise 50% clean / 50% mutate_deck_tech(2..4))
+            // Gate the RNG draw behind `> 0.0` so `sharp_mirror_prob == 0.0` stays bit-identical to Stage-1.
+            if cfg.sharp_mirror_prob >= 1.0
+                || (cfg.sharp_mirror_prob > 0.0
+                    && (rng.next_u32() as f32 / 2_147_483_647.0) < cfg.sharp_mirror_prob)
+            {
+                let d = cfg.sharp_pool.sample(&mut rng);
+                (d.characters, d.cards, d.characters, d.cards, 255)
+            } else {
+                let sample_sharp = |r: &mut MinStdRng| {
+                    let d = cfg.sharp_pool.sample(r);
+                    if (r.next_u32() & 1) == 0 {
+                        (d.characters, d.cards)
+                    } else {
+                        let m = mutate_deck_tech(&REGISTRY_V2, d, r, 2, 4);
+                        (m.characters, m.cards)
+                    }
+                };
+                let (a_c, a_k) = sample_sharp(&mut rng);
+                let (b_c, b_k) = sample_sharp(&mut rng);
+                (a_c, a_k, b_c, b_k, 255)
+            }
         }
         1 => {
             // Slice 1: SynthDeckV2-vs-SynthDeckV2 same tier (25% exact-30 mirror, 75% intra-tier)
@@ -1118,9 +1144,20 @@ impl RustBatchEnv {
         sharp_pool: Option<DeckPool>,
         slice_probs: Option<[f32; 4]>,
     ) {
+        self.configure_v9_curriculum_with_mirror(sharp_pool, slice_probs, 0.0);
+    }
+
+    /// Enable the 4-slice balanced v9 curriculum with an optional exact-30 mirror probability in Slice 0.
+    pub fn configure_v9_curriculum_with_mirror(
+        &mut self,
+        sharp_pool: Option<DeckPool>,
+        slice_probs: Option<[f32; 4]>,
+        sharp_mirror_prob: f32,
+    ) {
         let sp = sharp_pool.unwrap_or_else(DeckPool::builtin_meta);
         let probs = slice_probs.unwrap_or([0.25, 0.20, 0.40, 0.15]);
-        let cfg = V9CurriculumConfig::build(&self.deck_pool, sp, probs);
+        let cfg =
+            V9CurriculumConfig::build_with_mirror(&self.deck_pool, sp, probs, sharp_mirror_prob);
         let pool = &self.deck_pool;
         let mix = self.mix_random;
         let mutate = self.mutate_ratio;
@@ -3275,5 +3312,46 @@ mod tests {
             saw_ko,
             "expected at least one finished game with first_ko telemetry"
         );
+    }
+
+    #[test]
+    fn v9_curriculum_sharp_mirror_prob_controls_exact_mirrors() {
+        let n = 32usize;
+        let pool = DeckPool::builtin_v73();
+        let mut env_mirror = RustBatchEnv::with_decks(n, 12345, 0.0, pool.clone(), 0.0);
+        env_mirror.configure_v9_curriculum_with_mirror(None, Some([1.0, 0.0, 0.0, 0.0]), 1.0);
+        for slot in &env_mirror.envs {
+            assert_eq!(slot.slice_id, 0);
+            let p0 = &slot.game.state.players[0];
+            let p1 = &slot.game.state.players[1];
+            assert_eq!(p0.initial_char_ids, p1.initial_char_ids);
+            assert_eq!(p0.initial_pile_defs.len(), p1.initial_pile_defs.len());
+            let mut d0 = p0.initial_pile_defs.as_slice().to_vec();
+            let mut d1 = p1.initial_pile_defs.as_slice().to_vec();
+            d0.sort_unstable();
+            d1.sort_unstable();
+            assert_eq!(d0, d1);
+        }
+
+        // `sharp_mirror_prob = 0.0` must stay bit-identical to `configure_v9_curriculum`.
+        let mut env_a = RustBatchEnv::with_decks(n, 54321, 0.0, pool.clone(), 0.0);
+        env_a.configure_v9_curriculum(None, Some([0.25, 0.20, 0.40, 0.15]));
+        let mut env_b = RustBatchEnv::with_decks(n, 54321, 0.0, pool, 0.0);
+        env_b.configure_v9_curriculum_with_mirror(None, Some([0.25, 0.20, 0.40, 0.15]), 0.0);
+        for (sa, sb) in env_a.envs.iter().zip(env_b.envs.iter()) {
+            assert_eq!(sa.slice_id, sb.slice_id);
+            assert_eq!(
+                sa.game.state.players[0].initial_char_ids,
+                sb.game.state.players[0].initial_char_ids
+            );
+            assert_eq!(
+                sa.game.state.players[1].initial_char_ids,
+                sb.game.state.players[1].initial_char_ids
+            );
+            assert_eq!(
+                sa.game.state.players[0].initial_pile_defs.as_slice(),
+                sb.game.state.players[0].initial_pile_defs.as_slice()
+            );
+        }
     }
 }

@@ -1069,6 +1069,7 @@ async function main() {
         botAMeta = botAMeta ?? botA.lastMeta;
         botBMeta = botBMeta ?? botB.lastMeta;
         absorbErrors(pair, 0, g1);
+        if (aborted) break;
 
         if (g1.fault && args.onError !== "forfeit") {
           abortedPairs += 1;
@@ -1104,6 +1105,7 @@ async function main() {
         botAMeta = botAMeta ?? botA.lastMeta;
         botBMeta = botBMeta ?? botB.lastMeta;
         absorbErrors(pair, 1, g2);
+        if (aborted) break;
 
         if (g2.fault && args.onError !== "forfeit") {
           abortedPairs += 1;

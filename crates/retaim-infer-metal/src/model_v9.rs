@@ -48,7 +48,10 @@ pub const R0_DECK_QUERIES: usize = 4;
 pub const MY_DECK_TOK_IDX: usize = retaim_core::encoder::MY_DECK_TOK_IDX;
 pub const MY_DECK_SLOTS: usize = retaim_core::encoder::MY_DECK_SLOTS;
 
-const MAX_R0_V9_CACHE_ENTRIES: usize = 256;
+// 10 active blind KOTH rooms * (1 own + 32 opp particles) = 330 distinct keys;
+// 2048 prevents FIFO thrashing (~12 MiB logical at D=384; 4 separate SharedBuffers
+// per entry so up to ~128 MiB page-aligned on Apple Silicon 16 KiB pages).
+const MAX_R0_V9_CACHE_ENTRIES: usize = 2048;
 const MAX_ATTNRES_SLOTS: usize = 16;
 
 const V9_DEEP_L8_SCHEDULE: [(bool, bool); 8] = [
