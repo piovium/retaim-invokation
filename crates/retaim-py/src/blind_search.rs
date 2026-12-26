@@ -1356,12 +1356,13 @@ impl PyBatchBlindSearch {
                                 break;
                             };
                             let cand = a_raw.max(0) as usize;
-                            let a =
-                                if cand < ACTION_SPACE_SIZE && ((env.legal_bits >> cand) & 1) != 0 {
-                                    cand
-                                } else {
-                                    env.legal_bits.trailing_zeros() as usize
-                                };
+                            let a = if cand < ACTION_SPACE_SIZE
+                                && ((env.legal_bits >> cand) & 1) != 0
+                            {
+                                cand
+                            } else {
+                                env.legal_bits.trailing_zeros() as usize
+                            };
                             (a, 0)
                         } else {
                             let sseed = env

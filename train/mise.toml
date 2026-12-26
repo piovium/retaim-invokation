@@ -18,8 +18,10 @@ run = [
 ]
 
 [tasks.verify-py]
-description = "Lint and run Python unit tests (ruff + unittest)"
+description = "Lint and run Python unit tests (retaim-py fmt/clippy + ruff + unittest)"
 run = [
+  "cargo fmt --manifest-path ../crates/retaim-py/Cargo.toml --check",
+  "cargo clippy --manifest-path ../crates/retaim-py/Cargo.toml --lib -- -D warnings",
   "uv run ruff check retaim_train scripts tests",
   "uv run python -m unittest discover -s tests -v",
 ]
