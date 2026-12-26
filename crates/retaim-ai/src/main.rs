@@ -20,6 +20,7 @@ mod model_v7;
 mod model_v9;
 mod replay;
 mod search_nn;
+mod stdio_bot;
 
 use std::env;
 use std::fs::{self, File};
@@ -2639,6 +2640,10 @@ fn main() {
         replay::run_eval_replays_cli(args.get(2..).unwrap_or(&[]));
         return;
     }
+    if cmd == "stdio-bot" {
+        stdio_bot::run_stdio_bot_cli(args.get(2..).unwrap_or(&[]));
+        return;
+    }
     if cmd == "train" {
         eprintln!(
             "Burn `retaim-ai train` has been removed; train with PyTorch CUDA in `train/` (e.g. `cd train && uv run python -m retaim_train.train --help`)."
@@ -2647,7 +2652,7 @@ fn main() {
     }
     if !matches!(cmd, "eval" | "bot" | "arena" | "verify-parity") {
         eprintln!(
-            "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
+            "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
         );
         std::process::exit(1);
     }
