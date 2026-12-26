@@ -1823,48 +1823,54 @@ impl OppDeckPosterior {
             false
         };
 
+        let mut filled_from_mps = false;
         if use_mps_sample && let Some(ref mps) = self.mps_blend {
             let sampled_oids =
                 sample_exact_remaining_cached(&mps.r0_chain, &self.seen_counts, legend_taken, rng);
-            let mut mps_rem: Vec<(OfficialId, usize)> = Vec::with_capacity(sampled_oids.len());
-            for oid in sampled_oids {
-                if let Some(&ai) = avail_idx.get(&oid) {
-                    let slot = avail[ai];
-                    if slot.rem_copies > 0 && !(slot.is_legend && legend_taken) {
-                        mps_rem.push((oid, ai));
+            if !sampled_oids.is_empty() {
+                let mut mps_rem: Vec<(OfficialId, usize)> = Vec::with_capacity(sampled_oids.len());
+                for oid in sampled_oids {
+                    if let Some(&ai) = avail_idx.get(&oid) {
+                        let slot = avail[ai];
+                        if slot.rem_copies > 0 && !(slot.is_legend && legend_taken) {
+                            mps_rem.push((oid, ai));
+                        }
                     }
                 }
-            }
-            if let Some(bw) = belief_hand_weights
-                && bw.len() == avail.len()
-            {
-                let mut keyed: Vec<(f32, OfficialId, usize)> = Vec::with_capacity(mps_rem.len());
+                if let Some(bw) = belief_hand_weights
+                    && bw.len() == avail.len()
+                {
+                    let mut keyed: Vec<(f32, OfficialId, usize)> =
+                        Vec::with_capacity(mps_rem.len());
+                    for (oid, ai) in mps_rem {
+                        let w = bw[ai].clamp(0.5, 1.5);
+                        let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                        let key = -u_k.ln() / w;
+                        keyed.push((key, oid, ai));
+                    }
+                    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    mps_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
+                } else {
+                    rng.shuffle(&mut mps_rem);
+                }
                 for (oid, ai) in mps_rem {
-                    let w = bw[ai].clamp(0.5, 1.5);
-                    let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
-                    let key = -u_k.ln() / w;
-                    keyed.push((key, oid, ai));
+                    if out.len() >= remaining_budget {
+                        break;
+                    }
+                    let slot = &mut avail[ai];
+                    if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                        continue;
+                    }
+                    slot.rem_copies -= 1;
+                    if slot.is_legend {
+                        legend_taken = true;
+                    }
+                    out.push(oid);
                 }
-                keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-                mps_rem = keyed.into_iter().map(|(_, oid, ai)| (oid, ai)).collect();
-            } else {
-                rng.shuffle(&mut mps_rem);
+                filled_from_mps = true;
             }
-            for (oid, ai) in mps_rem {
-                if out.len() >= remaining_budget {
-                    break;
-                }
-                let slot = &mut avail[ai];
-                if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
-                    continue;
-                }
-                slot.rem_copies -= 1;
-                if slot.is_legend {
-                    legend_taken = true;
-                }
-                out.push(oid);
-            }
-        } else if !self.candidates.is_empty() {
+        }
+        if !filled_from_mps && !self.candidates.is_empty() {
             let u = stratified_u.map_or_else(
                 || (rng.next_u32() as f32) / 2_147_483_647.0,
                 |(_, ut)| ut.clamp(0.0, 1.0 - f32::EPSILON),

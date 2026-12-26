@@ -1437,30 +1437,41 @@ impl<const CHI: usize> R0ContractedChain<CHI> {
         let mut cur_q = 0usize;
 
         for (j, site) in self.leg_sites.iter().enumerate() {
+            if cur_q > 1 {
+                return Vec::new();
+            }
             let c0 = scratch.leg_c0[j];
             let c1 = scratch.leg_c1[j];
             let v0 = vec_mat_mul(&cur_vec, &site.m0);
             let w0 = if c0 > 0.0 {
-                dot_vec(&v0, &scratch.beta_leg[j + 1][cur_q]) * c0
+                let w = dot_vec(&v0, &scratch.beta_leg[j + 1][cur_q]) * c0;
+                if w.is_finite() && w > 0.0 { w } else { 0.0 }
             } else {
                 0.0
             };
             let (v1, w1) = if cur_q == 0 && c1 > 0.0 {
                 let v1 = vec_mat_mul(&cur_vec, &site.m1);
-                let w1 = dot_vec(&v1, &scratch.beta_leg[j + 1][1]) * c1;
-                (v1, w1)
+                let w = dot_vec(&v1, &scratch.beta_leg[j + 1][1]) * c1;
+                (v1, if w.is_finite() && w > 0.0 { w } else { 0.0 })
             } else {
                 ([0.0f32; CHI], 0.0)
             };
-            let tot = (w0 + w1).max(1e-30);
-            let u = (rng.next_u32() as f32) / 2_147_483_647.0;
-            let chosen_n: u8 = if u * tot < w0 { 0 } else { 1 };
-            if chosen_n == 1 {
+            let tot = w0 + w1;
+            if !(tot > 0.0 && tot.is_finite()) {
+                return Vec::new();
+            }
+            let r =
+                ((rng.next_u32() as f32) / 2_147_483_648.0).clamp(0.0, 1.0 - f32::EPSILON) * tot;
+            let chosen_n: u8 = if w0 > 0.0 && (w1 <= 0.0 || r < w0) {
+                cur_vec = normalize_vec(v0);
+                0
+            } else if w1 > 0.0 && cur_q == 0 {
                 cur_vec = normalize_vec(v1);
                 cur_q = 1;
+                1
             } else {
-                cur_vec = normalize_vec(v0);
-            }
+                return Vec::new();
+            };
             for _ in scratch.leg_seen[j]..chosen_n {
                 out.push(site.official_id);
             }
@@ -1469,6 +1480,9 @@ impl<const CHI: usize> R0ContractedChain<CHI> {
         cur_vec = normalize_vec(vec_mat_mul(&cur_vec, &self.lead_non));
 
         for (j, site) in self.non_sites.iter().enumerate() {
+            if cur_q > DECK_SIZE {
+                return Vec::new();
+            }
             let c0 = scratch.non_c0[j];
             let c1 = scratch.non_c1[j];
             let c2 = scratch.non_c2[j];
@@ -1477,38 +1491,44 @@ impl<const CHI: usize> R0ContractedChain<CHI> {
             let (v0, w0) = if c0 > 0.0 {
                 let v = vec_mat_mul(&cur_vec, &site.m0);
                 let w = dot_vec(&v, &b[cur_q]) * c0;
-                (v, w)
+                (v, if w.is_finite() && w > 0.0 { w } else { 0.0 })
             } else {
                 ([0.0f32; CHI], 0.0)
             };
             let (v1, w1) = if c1 > 0.0 && cur_q < DECK_SIZE {
                 let v = vec_mat_mul(&cur_vec, &site.m1);
                 let w = dot_vec(&v, &b[cur_q + 1]) * c1;
-                (v, w)
+                (v, if w.is_finite() && w > 0.0 { w } else { 0.0 })
             } else {
                 ([0.0f32; CHI], 0.0)
             };
             let (v2, w2) = if c2 > 0.0 && cur_q + 2 <= DECK_SIZE {
                 let v = vec_mat_mul(&cur_vec, &site.m2);
                 let w = dot_vec(&v, &b[cur_q + 2]) * c2;
-                (v, w)
+                (v, if w.is_finite() && w > 0.0 { w } else { 0.0 })
             } else {
                 ([0.0f32; CHI], 0.0)
             };
 
-            let tot = (w0 + w1 + w2).max(1e-30);
-            let r = ((rng.next_u32() as f32) / 2_147_483_647.0) * tot;
-            let chosen_n: u8 = if r < w0 {
+            let tot = w0 + w1 + w2;
+            if !(tot > 0.0 && tot.is_finite()) {
+                return Vec::new();
+            }
+            let r =
+                ((rng.next_u32() as f32) / 2_147_483_648.0).clamp(0.0, 1.0 - f32::EPSILON) * tot;
+            let chosen_n: u8 = if w0 > 0.0 && (r < w0 || (w1 <= 0.0 && w2 <= 0.0)) {
                 cur_vec = normalize_vec(v0);
                 0
-            } else if r < w0 + w1 {
+            } else if w1 > 0.0 && cur_q < DECK_SIZE && (r < w0 + w1 || w2 <= 0.0) {
                 cur_vec = normalize_vec(v1);
                 cur_q += 1;
                 1
-            } else {
+            } else if w2 > 0.0 && cur_q + 2 <= DECK_SIZE {
                 cur_vec = normalize_vec(v2);
                 cur_q += 2;
                 2
+            } else {
+                return Vec::new();
             };
             for _ in scratch.non_seen[j]..chosen_n {
                 out.push(site.official_id);
@@ -2450,5 +2470,97 @@ mod tests {
         assert!(log_z_diff < 1e-4, "v2 log_z diff {log_z_diff}");
         assert!((sum_rem - 25.0).abs() < 1e-3, "v2 sum_rem {sum_rem}");
         assert!(max_top5_diff < 1e-4, "v2 top5 diff {max_top5_diff}");
+    }
+
+    #[test]
+    fn sample_exact_remaining_zero_mass_or_impossible_evidence_returns_empty_without_panic() {
+        let n_leg = 2usize;
+        let n_non = 18usize;
+        let total = n_leg + n_non;
+        let mut sites = Vec::with_capacity(total);
+        for k in 0..total {
+            let is_legend = k < n_leg;
+            let mut w0 = [[0.0f32; MPS_CHI]; MPS_CHI];
+            let mut w1 = [[0.0f32; MPS_CHI]; MPS_CHI];
+            let mut w2 = [[0.0f32; MPS_CHI]; MPS_CHI];
+            for r in 0..MPS_CHI {
+                w0[r][r] = 1.0;
+                w1[r][r] = 1.0;
+                if !is_legend {
+                    w2[r][r] = 1.0;
+                }
+            }
+            sites.push(MpsSiteCore::<MPS_CHI> {
+                official_id: 300_000 + k as u32,
+                max_copies: if is_legend { 1 } else { 2 },
+                is_legend,
+                w0,
+                w1,
+                w2,
+            });
+        }
+        let model = U1Z2MpsModel::<MPS_CHI> {
+            sites,
+            n_legend_sites: n_leg,
+            team_encoder: None,
+        };
+        let chain = model.precontract_r0(
+            [1.0 / (MPS_CHI as f32); MPS_CHI],
+            &vec![true; total],
+            &vec![1.0; total],
+            &vec![1.0; total],
+        );
+
+        let mut rng = MinStdRng::new(42);
+        let mut scratch = MpsSweepScratch::default();
+
+        // 1. Impossible evidence: 16 non-legend cards x 2 copies = 32 > DECK_SIZE (30).
+        let overfull_seen: Vec<(OfficialId, u8)> = (0..16)
+            .map(|i| (300_000 + (n_leg + i) as u32, 2u8))
+            .collect();
+        for _ in 0..20 {
+            let s = chain.sample_exact_remaining_with_legend_forbid(
+                &overfull_seen,
+                true,
+                &mut scratch,
+                &mut rng,
+            );
+            assert!(s.is_empty(), "expected empty fallback on >DECK_SIZE seen");
+        }
+
+        // 2. Zeroed backward tables in both `beta_leg` and `beta_non` must return empty cleanly.
+        let valid_seen = [(300_002u32, 1u8)];
+        let _ = chain.run_forward_and_backward_ex(&valid_seen, false, &mut scratch);
+        scratch.beta_non.fill([[0.0f32; MPS_CHI]; Q_STATES]);
+        assert!(
+            chain
+                .sample_exact_remaining_from_scratch(&scratch, &mut rng)
+                .is_empty()
+        );
+        let _ = chain.run_forward_and_backward_ex(&valid_seen, false, &mut scratch);
+        scratch.beta_leg.fill([[0.0f32; MPS_CHI]; 2]);
+        assert!(
+            chain
+                .sample_exact_remaining_from_scratch(&scratch, &mut rng)
+                .is_empty()
+        );
+
+        // 3. Exact 30-copy boundary with zero `w2` continuation across 100 seeds.
+        let _ = chain.run_forward_and_backward_ex(&valid_seen, false, &mut scratch);
+        for site_beta in &mut scratch.beta_non {
+            for row in site_beta.iter_mut() {
+                *row = [0.0f32; MPS_CHI];
+            }
+            site_beta[DECK_SIZE] = [1.0f32; MPS_CHI];
+            site_beta[DECK_SIZE - 1] = [1.0f32; MPS_CHI];
+        }
+        scratch.non_c0.fill(1.0);
+        scratch.non_c1.fill(1.0);
+        scratch.non_c2.fill(1.0);
+        scratch.non_seen.fill(0);
+        for seed in 1..=100u32 {
+            let mut r = MinStdRng::new(seed);
+            let _ = chain.sample_exact_remaining_from_scratch(&scratch, &mut r);
+        }
     }
 }
