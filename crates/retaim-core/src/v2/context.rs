@@ -477,6 +477,13 @@ pub fn eval_detailed_event(
             CurrentEventRo::Queued(QueuedEventV2::SimplePhase { who, .. }),
         ) => {
             let p = &state.players[*who as usize];
+            // Match runtime/skill.ts: a disabled skill cannot replace the turn.
+            // Rejecting only the subsequent skill request leaves the replacement live.
+            if p.active_slot()
+                .is_none_or(|slot| super::resolver::is_skill_disabled(reg, &p.characters[slot]))
+            {
+                return false;
+            }
             let act_uid = p.active_char_uid;
             let act_area = EntityArea {
                 who: *who,
