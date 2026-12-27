@@ -808,6 +808,49 @@ fn start_action_game_v2(p0_chars: [u32; 3], p1_chars: [u32; 3], seed: u32) -> Ga
     g
 }
 
+#[test]
+fn frozen_midare_ranzan_returns_control_after_opponent_declares_end() {
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{CharEntityInst, WaitingV2};
+
+    let reg = &REGISTRY_V2;
+    let midare = reg.find_entity(115051).unwrap();
+    for frozen in [false, true] {
+        let mut game = start_action_game_v2([1103, 1202, 1403], [1505, 1201, 1501], 42);
+        for def_idx in [Some(midare), frozen.then(|| reg.find_entity(106).unwrap())]
+            .into_iter()
+            .flatten()
+        {
+            let uid = game.state.alloc_uid();
+            game.state.players[1].characters[0]
+                .entities
+                .push(CharEntityInst {
+                    uid,
+                    def_idx,
+                    vars: compute_inserted_vars(
+                        reg.entities[usize::from(def_idx)].var_configs,
+                        None,
+                        &[],
+                        false,
+                    ),
+                    ..CharEntityInst::default()
+                });
+        }
+        game.state.players[1].listen_dirty = true;
+        ensure_listen_masks(reg, &mut game.state);
+        game.step_rl(reg, Action::DeclareEnd);
+        assert_eq!(game.state.waiting, WaitingV2::Action { who: 1 });
+        // Only a successful normal attack should consume Midare Ranzan.
+        assert_eq!(
+            game.state.players[1].characters[0]
+                .entities
+                .iter()
+                .any(|e| e.def_idx == midare),
+            frozen
+        );
+    }
+}
+
 fn fill_omni(g: &mut GameV2, who: usize, n: u8) {
     g.state.players[who].dice = retaim_core::v2::state::DicePoolV2::EMPTY;
     g.state.players[who]
