@@ -342,9 +342,21 @@ def expectile_loss(pred: torch.Tensor, target: torch.Tensor, tau: float = 0.15) 
     return (weight * diff.square()).mean()
 
 
-def adt_mode_entropy(mode_probs: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+def adt_mode_entropy(
+    mode_probs: torch.Tensor,
+    eps: float = 1e-8,
+    mask: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Compute batch-marginal mode entropy $H(\\bar{q})$ for ADT collapse monitoring."""
-    q_bar = mode_probs.float().mean(dim=0).clamp_min(eps)
+    mp = mode_probs.float()
+    if mask is not None:
+        w = (mask.float() > 0.5).float()
+        denom = w.sum()
+        q_bar = ((mp * w.unsqueeze(-1)).sum(dim=0) / denom.clamp_min(1.0)).clamp_min(eps)
+        ent = -(q_bar * torch.log(q_bar)).sum()
+        return torch.where(denom > 0.0, ent, mp.sum() * 0.0)
+    else:
+        q_bar = mp.mean(dim=0).clamp_min(eps)
     return -(q_bar * torch.log(q_bar)).sum()
 
 

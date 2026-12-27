@@ -384,7 +384,32 @@ PRESETS: tuple[str, ...] = (
     "blackwell-v9-fast",
     "blackwell-v9-base",
     "blackwell-v9-deep",
+    "blackwell-v10-p1-fast",
+    "blackwell-v10-fast",
+    "blackwell-v10-base",
+    "blackwell-v10-deep",
 )
+
+
+def compute_hp_shaping_scale(
+    global_steps: int,
+    *,
+    is_resume: bool = False,
+    continuous_on_resume: bool = False,
+    start_update: int = 0,
+    fallback_steps_per_update: int = 0,
+) -> float:
+    """Linearly decay potential-based `hp_shaping` from 1.0 -> 0.0 over `HP_SHAPING_DECAY_STEPS`."""
+    if is_resume and not continuous_on_resume:
+        return 0.0
+    eff_steps = (
+        global_steps
+        if (global_steps > 0 or start_update == 0)
+        else (start_update * fallback_steps_per_update)
+    )
+    if eff_steps >= HP_SHAPING_DECAY_STEPS:
+        return 0.0
+    return max(0.0, min(1.0, 1.0 - eff_steps / HP_SHAPING_DECAY_STEPS))
 
 
 def _compute_effective_ema_decay(
@@ -606,6 +631,15 @@ class TrainConfig:
     nrs_aux_coef: float = 0.125
     r0_aux_coef: float = 0.10
     gts_ir_aux_coef: float = 0.05
+    # v10 Batch B trainer/RL controls (all default False for v9 backwards compatibility)
+    use_iaac_pwin_teacher: bool = False
+    r0_balance_seats: bool = False
+    ppg_deferred_anchor: bool = False
+    preserve_bc_on_kl_stop: bool = False
+    stratify_adv_by_sp: bool = False
+    resume_continuous_hp_shaping: bool = False
+    mask_adt_entropy: bool = False
+    pfsp_fp32_snapshots: bool = False
     seed: int = 42
     profile: bool = False
 
@@ -1116,6 +1150,33 @@ def preset_config(preset: str) -> TrainConfig:
                 if is_fast
                 else ("checkpoints/pt_bw_d384_l8_v9_deep" if is_deep else "checkpoints/pt_bw_d384_l6_v9_base")
             ),
+        )
+    if preset == "blackwell-v10-p1-fast":
+        base = preset_config("blackwell-v9-fast")
+        return replace(
+            base,
+            preset=preset,
+            use_iaac_pwin_teacher=True,
+            sp_only_value_loss=False,
+            stratify_adv_by_sp=True,
+            save_path="checkpoints/pt_bw_v10_p1_fast",
+        )
+    if preset in ("blackwell-v10-fast", "blackwell-v10-base", "blackwell-v10-deep"):
+        v9_name = preset.replace("-v10-", "-v9-")
+        base = preset_config(v9_name)
+        return replace(
+            base,
+            preset=preset,
+            sp_only_value_loss=False,
+            use_iaac_pwin_teacher=True,
+            r0_balance_seats=True,
+            ppg_deferred_anchor=True,
+            preserve_bc_on_kl_stop=True,
+            stratify_adv_by_sp=True,
+            resume_continuous_hp_shaping=True,
+            mask_adt_entropy=True,
+            pfsp_fp32_snapshots=True,
+            save_path=base.save_path.replace("_v9_", "_v10_"),
         )
     raise ValueError(f"Unknown preset: {preset}")
 
@@ -1808,6 +1869,7 @@ def _compute_v7_structured_aux_loss(
     downside_tgt: torch.Tensor | None,
     val_mask: torch.Tensor | None = None,
     val_denom: torch.Tensor | None = None,
+    mask_adt_entropy: bool = False,
 ) -> torch.Tensor | None:
     """Compute optional `RetaimNetV7` structured auxiliary losses (strict zero-op `None` for v6)."""
     belief_static = getattr(out, "belief_static", None)
@@ -1853,7 +1915,7 @@ def _compute_v7_structured_aux_loss(
         )
 
     if mode_probs is not None:
-        _add(-V7_ADT_ENT_COEF * adt_mode_entropy(mode_probs).mean())
+        _add(-V7_ADT_ENT_COEF * adt_mode_entropy(mode_probs, mask=lm if mask_adt_entropy else None).mean())
 
     return loss
 
@@ -1861,18 +1923,34 @@ def _compute_v7_structured_aux_loss(
 class R0EpisodeBuffer:
     """Bounded CPU ring buffer of finished-episode R0 opening states for `v9` PPG aux."""
 
-    def __init__(self, num_envs: int, max_cap: int = 8192) -> None:
+    def __init__(
+        self,
+        num_envs: int,
+        max_cap: int = 8192,
+        *,
+        balance_seats: bool = False,
+    ) -> None:
         self.num_envs = num_envs
         self.max_cap = max_cap
+        self.balance_seats = bool(balance_seats)
         self._cur_tok: list[torch.Tensor | None] = [None] * num_envs
         self._cur_md: list[torch.Tensor | None] = [None] * num_envs
         self._cur_actor: list[int] = [0] * num_envs
+        self._cur_tok_pair: list[list[torch.Tensor | None]] = [[None, None] for _ in range(num_envs)]
+        self._cur_md_pair: list[list[torch.Tensor | None]] = [[None, None] for _ in range(num_envs)]
         self._pending: set[int] = set(range(num_envs))
         self._rows: list[tuple[torch.Tensor, torch.Tensor, int, int, int, int]] = []
         self._write_idx: int = 0
 
     def __len__(self) -> int:
         return len(self._rows)
+
+    def _push_row(self, rec: tuple[torch.Tensor, torch.Tensor, int, int, int, int]) -> None:
+        if len(self._rows) < self.max_cap:
+            self._rows.append(rec)
+        else:
+            self._rows[self._write_idx] = rec
+            self._write_idx = (self._write_idx + 1) % self.max_cap
 
     def capture_start(
         self,
@@ -1881,6 +1959,17 @@ class R0EpisodeBuffer:
         md: torch.Tensor,
         actor: int,
     ) -> None:
+        if self.balance_seats:
+            seat = int(actor) & 1
+            if self._cur_tok_pair[env_idx][seat] is None:
+                self._cur_tok_pair[env_idx][seat] = tok[:6].detach().to(device="cpu", dtype=torch.int32, copy=True)
+                self._cur_md_pair[env_idx][seat] = md.detach().to(device="cpu", dtype=torch.int32, copy=True)
+            if (
+                self._cur_tok_pair[env_idx][0] is not None
+                and self._cur_tok_pair[env_idx][1] is not None
+            ):
+                self._pending.discard(env_idx)
+            return
         if self._cur_tok[env_idx] is None:
             self._cur_tok[env_idx] = tok[:6].detach().to(device="cpu", dtype=torch.int32, copy=True)
             self._cur_md[env_idx] = md.detach().to(device="cpu", dtype=torch.int32, copy=True)
@@ -1895,23 +1984,35 @@ class R0EpisodeBuffer:
         ko_who: int,
         *,
         record: bool = True,
+        learner_seat: int | None = None,
     ) -> None:
+        if self.balance_seats:
+            if record:
+                seats = (0, 1) if learner_seat is None else (int(learner_seat) & 1,)
+                for seat in seats:
+                    tok_s = self._cur_tok_pair[env_idx][seat]
+                    md_s = self._cur_md_pair[env_idx][seat]
+                    if tok_s is not None and md_s is not None:
+                        self._push_row((tok_s, md_s, seat, int(winner), int(fin_round), int(ko_who)))
+            self._cur_tok_pair[env_idx][0] = None
+            self._cur_tok_pair[env_idx][1] = None
+            self._cur_md_pair[env_idx][0] = None
+            self._cur_md_pair[env_idx][1] = None
+            self._pending.add(env_idx)
+            return
         tok0 = self._cur_tok[env_idx]
         md0 = self._cur_md[env_idx]
         if record and tok0 is not None and md0 is not None:
-            rec = (
-                tok0,
-                md0,
-                self._cur_actor[env_idx],
-                int(winner),
-                int(fin_round),
-                int(ko_who),
+            self._push_row(
+                (
+                    tok0,
+                    md0,
+                    self._cur_actor[env_idx],
+                    int(winner),
+                    int(fin_round),
+                    int(ko_who),
+                )
             )
-            if len(self._rows) < self.max_cap:
-                self._rows.append(rec)
-            else:
-                self._rows[self._write_idx] = rec
-                self._write_idx = (self._write_idx + 1) % self.max_cap
         self._cur_tok[env_idx] = None
         self._cur_md[env_idx] = None
         self._pending.add(env_idx)
@@ -2092,6 +2193,8 @@ def _compute_ppg_aux_loss(
     ppg_ir_slot_dropout: float = 0.0,
     nrs_aux_coef: float = 0.125,
     gts_ir_aux_coef: float = 0.05,
+    use_iaac_pwin_teacher: bool = False,
+    mask_adt_entropy: bool = False,
 ) -> torch.Tensor:
     """Lean-PPG auxiliary distillation phase: train critic/belief/EOR while anchoring policy via KL."""
     use_amp = amp_dtype is not None and obs.is_cuda
@@ -2138,7 +2241,12 @@ def _compute_ppg_aux_loss(
     ) * in_mc_weight
     v_oracle_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss
 
-    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(out.oracle_win_logit.detach())
+    teacher_win_logit = (
+        out.oracle_win_iaac_logit
+        if (use_iaac_pwin_teacher and is_v9 and opp_hand is not None)
+        else out.oracle_win_logit
+    )
+    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(teacher_win_logit.detach())
     v_pub_loss = (
         (F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * win_mask).sum()
         / win_denom
@@ -2191,7 +2299,9 @@ def _compute_ppg_aux_loss(
             ).mean(dim=1)
             ppg_loss = ppg_loss + V9_BELIEF_STATIC_COEF * ((bs_row * lm).sum() / lm_denom)
         if out.mode_probs is not None:
-            ppg_loss = ppg_loss - V9_ADT_ENT_COEF * adt_mode_entropy(out.mode_probs).mean()
+            ppg_loss = ppg_loss - V9_ADT_ENT_COEF * adt_mode_entropy(
+                out.mode_probs, mask=lm if mask_adt_entropy else None
+            ).mean()
         if cur_nrs is not None and actor_ids is not None and nrs_aux_coef > 0.0:
             ppg_loss = ppg_loss + nrs_aux_coef * _compute_nrs_aux_loss(out.nrs_pred, cur_nrs, actor_ids, lm)
         if out.ir_hidden is not None and raw_m.gts_encoder is not None and gts_ir_aux_coef > 0.0:
@@ -2202,6 +2312,7 @@ def _compute_ppg_aux_loss(
         v7_aux_loss = _compute_v7_structured_aux_loss(
             out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
             val_mask=val_mask, val_denom=val_denom,
+            mask_adt_entropy=mask_adt_entropy,
         )
         if v7_aux_loss is not None:
             ppg_loss = ppg_loss + v7_aux_loss
@@ -2239,6 +2350,8 @@ def _compute_ppo_loss(
     mc_grounded: torch.Tensor | None = None,
     in_mc_weight: float | torch.Tensor = 1.0,
     my_deck: torch.Tensor | None = None,
+    use_iaac_pwin_teacher: bool = False,
+    mask_adt_entropy: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
     raw_m = model._orig_mod if hasattr(model, "_orig_mod") else model
@@ -2297,8 +2410,13 @@ def _compute_ppo_loss(
     ) * in_mc_weight
     v_oracle_loss = v_oracle_hl_loss + 0.5 * oracle_win_loss
 
-    # 2. Decoupled public win head: w * exact z_t + (1 - w) * sg(sigmoid(oracle_win_logit))
-    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(out.oracle_win_logit.detach())
+    # 2. Decoupled public win head: w * exact z_t + (1 - w) * sg(sigmoid(teacher_win_logit))
+    teacher_win_logit = (
+        out.oracle_win_iaac_logit
+        if (use_iaac_pwin_teacher and is_v9 and opp_hand is not None)
+        else out.oracle_win_logit
+    )
+    p_win_tgt = pwin_z_weight * z_t + (1.0 - pwin_z_weight) * torch.sigmoid(teacher_win_logit.detach())
     v_pub_loss = (
         (F.binary_cross_entropy_with_logits(out.p_win_logit, p_win_tgt, reduction="none") * win_mask).sum()
         / win_denom
@@ -2357,11 +2475,14 @@ def _compute_ppo_loss(
             ).mean(dim=1)
             total_loss = total_loss + V9_BELIEF_STATIC_COEF * ((bs_row * lm).sum() / lm_denom)
         if out.mode_probs is not None:
-            total_loss = total_loss - V9_ADT_ENT_COEF * adt_mode_entropy(out.mode_probs).mean()
+            total_loss = total_loss - V9_ADT_ENT_COEF * adt_mode_entropy(
+                out.mode_probs, mask=lm if mask_adt_entropy else None
+            ).mean()
     else:
         v7_aux_loss = _compute_v7_structured_aux_loss(
             out, priv_f32, belief_col_w, v_old, ret, lm, lm_denom, downside_tgt,
             val_mask=val_mask, val_denom=val_denom,
+            mask_adt_entropy=mask_adt_entropy,
         )
         if v7_aux_loss is not None:
             total_loss = total_loss + v7_aux_loss
@@ -2884,7 +3005,7 @@ def run_training(cfg: TrainConfig) -> None:
 
     pfsp_pool = StratifiedPfspPool(
         max_total=cfg.pfsp_pool_size,
-        snap_dtype=amp_dtype if amp_dtype is not None else torch.float32,
+        snap_dtype=torch.float32 if cfg.pfsp_fp32_snapshots else (amp_dtype if amp_dtype is not None else torch.float32),
     )
     start_update = 0
     global_steps = 0
@@ -3273,7 +3394,7 @@ def run_training(cfg: TrainConfig) -> None:
     h_nrs_cpu = torch.empty((t_steps, n), dtype=torch.uint32) if is_v9 else None
     gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.int32) if is_v9 else None
     r0_buf = (
-        R0EpisodeBuffer(n, max_cap=8192)
+        (R0EpisodeBuffer(n, max_cap=8192, balance_seats=True) if cfg.r0_balance_seats else R0EpisodeBuffer(n, max_cap=8192))
         if (is_v9 and cfg.r0_aux_coef > 0.0 and cfg.ppg_every > 0)
         else None
     )
@@ -3350,6 +3471,11 @@ def run_training(cfg: TrainConfig) -> None:
     h_oh_def = (
         torch.empty((t_steps, n, OPP_HAND_SLOTS), dtype=torch.int32)
         if (cfg.deferred_mc_value and cfg.use_critic_opp_hand)
+        else None
+    )
+    h_mask_def = (
+        torch.empty((t_steps, n, ACTION_SPACE_SIZE), dtype=torch.bool)
+        if (cfg.deferred_mc_value and cfg.ppg_deferred_anchor)
         else None
     )
     in_mc_weight_t = torch.ones((), device=device, dtype=torch.float32)
@@ -3610,7 +3736,12 @@ def run_training(cfg: TrainConfig) -> None:
             else:
                 d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
         d_ow_loss = F.binary_cross_entropy_with_logits(d_ow_l, d_z)
-        d_pw_tgt = cfg.pwin_z_weight * d_z + (1.0 - cfg.pwin_z_weight) * torch.sigmoid(d_ow_l.detach())
+        d_teacher_l = (
+            d_iaac_l
+            if (cfg.use_iaac_pwin_teacher and is_v9 and d_iaac_l is not None and d_oh is not None)
+            else d_ow_l
+        )
+        d_pw_tgt = cfg.pwin_z_weight * d_z + (1.0 - cfg.pwin_z_weight) * torch.sigmoid(d_teacher_l.detach())
         d_pw_loss = F.binary_cross_entropy_with_logits(d_pw_l, d_pw_tgt)
         d_base = 0.5 * d_ow_loss + d_pw_loss
         if d_iaac_l is not None:
@@ -3622,6 +3753,57 @@ def run_training(cfg: TrainConfig) -> None:
     def_val_bwd_step = (
         _maybe_compile(_def_val_bwd_raw, cfg.compile_mode, device)
         if cfg.deferred_mc_value
+        else None
+    )
+
+    def _def_ppg_bwd_raw(d_obs, d_tok, d_eq, d_priv, d_z, d_mask, d_anc_lp, def_w, d_md=None, d_oh=None):
+        use_amp = amp_dtype is not None and d_obs.is_cuda
+        d_iaac_l = None
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+            if is_v9:
+                d_ow_l, d_iaac_l, d_pw_l, d_lp = model.forward_deferred_ppg_heads(
+                    d_obs,
+                    d_tok,
+                    d_eq,
+                    d_priv,
+                    d_mask,
+                    my_deck_ids=d_md,
+                    opp_hand_ids=d_oh,
+                    use_live_encoder=True,
+                    ir_slot_dropout=cfg.ppg_ir_slot_dropout,
+                    ppg_id_dropout=cfg.ppg_id_dropout,
+                    ppg_char_id_dropout=cfg.ppg_char_id_dropout,
+                    apply_deck_dropout=True,
+                )
+            elif d_md is not None:
+                d_lp, _ = model.forward_policy(d_obs, d_tok, d_eq, d_mask, my_deck_ids=d_md)
+                d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv, my_deck_ids=d_md)
+            else:
+                d_lp, _ = model.forward_policy(d_obs, d_tok, d_eq, d_mask)
+                d_ow_l, d_pw_l = model.forward_win_heads(d_obs, d_tok, d_eq, d_priv)
+        d_ow_loss = F.binary_cross_entropy_with_logits(d_ow_l, d_z)
+        d_teacher_l = (
+            d_iaac_l
+            if (cfg.use_iaac_pwin_teacher and is_v9 and d_iaac_l is not None and d_oh is not None)
+            else d_ow_l
+        )
+        d_pw_tgt = cfg.pwin_z_weight * d_z + (1.0 - cfg.pwin_z_weight) * torch.sigmoid(d_teacher_l.detach())
+        d_pw_loss = F.binary_cross_entropy_with_logits(d_pw_l, d_pw_tgt)
+        d_base = 0.5 * d_ow_loss + d_pw_loss
+        if d_iaac_l is not None:
+            d_base = d_base + V9_IAAC_WIN_COEF * F.binary_cross_entropy_with_logits(d_iaac_l, d_z)
+        m_bool = d_mask > 0.5
+        anc_f = torch.where(m_bool, d_anc_lp.float(), torch.zeros_like(d_lp))
+        cur_f = torch.where(m_bool, d_lp.float(), torch.zeros_like(d_lp))
+        anc_p = torch.where(m_bool, torch.exp(anc_f), torch.zeros_like(d_lp))
+        d_bc_kl = (anc_p * (anc_f - cur_f)).sum(dim=1).mean()
+        d_loss = (d_base * cfg.vf_coef + d_bc_kl * cfg.ppg_beta_kl) * def_w
+        (d_loss * inv_ga).backward()
+        return d_loss.detach()
+
+    def_ppg_bwd_step = (
+        _maybe_compile(_def_ppg_bwd_raw, cfg.compile_mode, device)
+        if (cfg.deferred_mc_value and cfg.ppg_deferred_anchor and cfg.ppg_every > 0)
         else None
     )
 
@@ -3642,6 +3824,8 @@ def run_training(cfg: TrainConfig) -> None:
             mc_grounded=mcg_m,
             in_mc_weight=in_mc_weight_t,
             my_deck=md_m,
+            use_iaac_pwin_teacher=cfg.use_iaac_pwin_teacher,
+            mask_adt_entropy=cfg.mask_adt_entropy,
         )
         (loss * inv_ga).backward()
         return metrics.clone()
@@ -3680,6 +3864,8 @@ def run_training(cfg: TrainConfig) -> None:
             ppg_ir_slot_dropout=cfg.ppg_ir_slot_dropout,
             nrs_aux_coef=cfg.nrs_aux_coef,
             gts_ir_aux_coef=cfg.gts_ir_aux_coef,
+            use_iaac_pwin_teacher=cfg.use_iaac_pwin_teacher,
+            mask_adt_entropy=cfg.mask_adt_entropy,
         )
         (aux_loss * inv_ga).backward()
         return aux_loss.detach()
@@ -3871,6 +4057,8 @@ def run_training(cfg: TrainConfig) -> None:
                 h_md_def[t, sl].copy_(buf["my_deck"])
             if h_oh_def is not None:
                 h_oh_def[t, sl].copy_(buf["opp_hand"])
+            if h_mask_def is not None:
+                h_mask_def[t, sl].copy_(buf["mask"] > 0.5)
         if r0_buf is not None and r0_buf._pending:
             start_i = sl.start or 0
             stop_i = sl.stop if sl.stop is not None else n
@@ -3940,8 +4128,15 @@ def run_training(cfg: TrainConfig) -> None:
             w = int(winners[loc].item())
             fr = int(f_rounds[loc].item())
             if r0_buf is not None:
-                is_sp_env = not (cfg.sp_only_value_loss and opp_idx is not None and gi < pfsp_envs_total)
-                r0_buf.finish_env(gi, w, fr, int(buf["fin_ko_who"][loc].item()), record=is_sp_env)
+                is_pfsp_env = opp_idx is not None and gi < pfsp_envs_total
+                is_sp_env = not (cfg.sp_only_value_loss and is_pfsp_env)
+                if cfg.r0_balance_seats:
+                    l_seat = (1 - env_opp_seat[gi]) if (is_pfsp_env and not cfg.sp_only_value_loss) else None
+                    r0_buf.finish_env(
+                        gi, w, fr, int(buf["fin_ko_who"][loc].item()), record=is_sp_env, learner_seat=l_seat
+                    )
+                else:
+                    r0_buf.finish_env(gi, w, fr, int(buf["fin_ko_who"][loc].item()), record=is_sp_env)
             rounds_sum += fr
             if fr <= 3:
                 round_bins[0] += 1
@@ -4039,12 +4234,13 @@ def run_training(cfg: TrainConfig) -> None:
                 warmup_updates=eff_warmup,
             )
 
-            # Linearly anneal potential-based `hp_shaping` -> 0.0 over first 25M absolute steps
-            # (and disable immediately on `--resume`).
-            shape_scale = (
-                0.0
-                if (cfg.resume_path is not None or global_steps >= HP_SHAPING_DECAY_STEPS)
-                else max(0.0, min(1.0, 1.0 - global_steps / HP_SHAPING_DECAY_STEPS))
+            # Linearly anneal potential-based `hp_shaping` -> 0.0 over first 25M absolute steps.
+            shape_scale = compute_hp_shaping_scale(
+                global_steps,
+                is_resume=cfg.resume_path is not None,
+                continuous_on_resume=cfg.resume_continuous_hp_shaping,
+                start_update=start_update,
+                fallback_steps_per_update=n * t_steps,
             )
             env.set_hp_shaping(cfg.hp_shaping * shape_scale)
 
@@ -4505,6 +4701,7 @@ def run_training(cfg: TrainConfig) -> None:
                 cfg.mg_gae,
                 cfg.mg_lambda_coarse,
                 cfg.mg_lambda_fine,
+                cfg.stratify_adv_by_sp,
             )
             ema_adv_std = float(gae_sum["ema_adv_std"])
             adv_scale = float(gae_sum["adv_scale"])
@@ -4539,6 +4736,7 @@ def run_training(cfg: TrainConfig) -> None:
                     valid_env_mask=def_valid_env_mask,
                     my_deck=h_md_def,
                     opp_hand=h_oh_def,
+                    mask=h_mask_def,
                 )
                 n_in = def_stats["in_grounded"]
                 n_def = def_stats["deferred_drained"]
@@ -4601,7 +4799,7 @@ def run_training(cfg: TrainConfig) -> None:
             # Pre-stage deferred exact-MC batch on GPU with 100% static minibatch shape `d_mb_static`
             # and fold its backward directly into each PPO step (convex gradient mix, zero extra
             # unanchored backbone AdamW steps, zero single-sample tail steps, zero scaler halving).
-            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = d_md_g = d_oh_g = def_idx_table = None
+            d_obs_g = d_tok_g = d_eq_g = d_priv_g = d_z_g = d_md_g = d_oh_g = d_mask_g = def_idx_table = None
             def_mb_cursor = 0
             if def_ready_batch is not None and def_mc_weight > 0.0 and def_val_bwd_step is not None:
                 d_n = int(def_ready_batch["z_mc"].shape[0])
@@ -4623,6 +4821,8 @@ def run_training(cfg: TrainConfig) -> None:
                     d_md_g = def_ready_batch["my_deck"].to(device, non_blocking=use_cuda)
                 if "opp_hand" in def_ready_batch:
                     d_oh_g = def_ready_batch["opp_hand"].to(device, non_blocking=use_cuda)
+                if "mask" in def_ready_batch:
+                    d_mask_g = def_ready_batch["mask"].to(device, dtype=torch.bool, non_blocking=use_cuda)
             zg_check_step = 1 if (cfg.use_critic_opp_hand and (train_n // eff_mb) >= 2) else 0
             if update == start_update + 1:
                 probe_n = min(512, train_n)
@@ -4673,6 +4873,7 @@ def run_training(cfg: TrainConfig) -> None:
                             f"> {warn_thresh:.4f} (amp={use_infer_amp})"
                         )
             nan_count_gpu = torch.zeros((), device=device, dtype=torch.int32)
+            bc_applied = False
             for epoch in range(cfg.ppo_epochs):
                 epochs_run = epoch + 1
                 perm = torch.randperm(train_n, device=device)
@@ -4793,13 +4994,30 @@ def run_training(cfg: TrainConfig) -> None:
                     ep_mbs += 1
                     micro_idx += 1
                     if is_last_micro:
-                        # Fold 1u-fresh 9-ply Lethal-Mine BC eagerly into the LAST PPO minibatch
-                        # (before clip & opt.step) so SlicedSOAP step counters stay 100% locked.
+                        # Evaluate KL early-stop trigger BEFORE BC so `preserve_bc_on_kl_stop`
+                        # folds the 9-ply lethal-mine BC batch into the terminating PPO step
+                        # (zero standalone opt.step, zero SlicedSOAP desync, zero extra syncs).
+                        next_ep_opt_steps = ep_opt_steps + 1
+                        kl_trip_intra = False
+                        kl_trip_inter = False
+                        if (next_ep_opt_steps % 4 == 0) and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
+                            kl_trip_intra = True
+                        elif (
+                            start + mb >= train_n
+                            and epoch + 1 < cfg.ppo_epochs
+                            and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL
+                        ):
+                            kl_trip_inter = True
+                        will_stop_after_step = kl_trip_intra or kl_trip_inter
+                        is_final_ppo_step = (epoch == cfg.ppo_epochs - 1 and start + mb >= train_n) or (
+                            cfg.preserve_bc_on_kl_stop and will_stop_after_step
+                        )
+                        ran_bc_this_step = False
                         if (
                             use_lethal_mine
                             and cfg.lethal_mine_coef > 0.0
-                            and epoch == cfg.ppo_epochs - 1
-                            and start + mb >= train_n
+                            and (not bc_applied)
+                            and is_final_ppo_step
                         ):
                             if lethal_fut is not None:
                                 lethal_stats = lethal_fut.result()
@@ -4828,6 +5046,7 @@ def run_training(cfg: TrainConfig) -> None:
                                     )
                                 bc_loss = F.nll_loss(bc_lp.float(), bc_tgt) * cfg.lethal_mine_coef
                                 bc_loss.backward()
+                                ran_bc_this_step = True
                         gn = _clip_grads_v9_or_default(model, raw_model, cfg)
                         if update == start_update + 1 and opt_step_count == 0:
                             g_val = float(gn.item())
@@ -4854,6 +5073,8 @@ def run_training(cfg: TrainConfig) -> None:
                             if zero_sync_scaler._scale is not None:
                                 zero_sync_scaler._scale.fill_(1.0)
                             gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
+                            if ran_bc_this_step:
+                                bc_applied = True
                             opt_step_count += 1
                             ep_opt_steps += 1
                         else:
@@ -4869,21 +5090,22 @@ def run_training(cfg: TrainConfig) -> None:
                                     raise RuntimeError(
                                         f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                                     )
+                                if kl_trip_inter:
+                                    early_stopped = True
+                                    break
                                 continue
                             for opt in optimizers:
                                 opt.step()
                             gnorm_acc.add_(gn.detach())
+                            if ran_bc_this_step:
+                                bc_applied = True
                             opt_step_count += 1
                             ep_opt_steps += 1
-                        # Enforce intra-epoch PPO_TARGET_KL guard every 4 optimizer steps across BOTH
-                        # `zero_sync_scaler` and standard paths (covers `ppo_epochs == 1` + `SlicedSOAP`).
-                        if (ep_opt_steps % 4 == 0) and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
+                        # Enforce intra-epoch PPO_TARGET_KL guard after opt.step() executes (H2).
+                        if kl_trip_intra or kl_trip_inter:
                             early_stopped = True
                             break
                 if early_stopped:
-                    break
-                if epoch + 1 < cfg.ppo_epochs and (ep_akl.item() / max(1, ep_mbs)) > PPO_TARGET_KL:
-                    early_stopped = True
                     break
             if zero_sync_scaler is not None:
                 upd_nan_skips = _check_nan_skips_abort(nan_count_gpu, update)
@@ -4899,7 +5121,30 @@ def run_training(cfg: TrainConfig) -> None:
                 if compact_idx is not None:
                     ppg_perm = compact_idx.index_select(0, ppg_perm)
                 # Freeze post-PPO policy anchor log-probs in `.eval()` so `id_dropout` noise
-                # never pollutes `bc_kl`.
+                # never pollutes `bc_kl`. When `ppg_deferred_anchor` is enabled (B7), pre-draw
+                # only the `n_ppg_mbs * d_mb_static` deferred indices needed by PPG to save 4-8x
+                # anchor compute/VRAM with zero Dynamo recompiles.
+                ppg_def_idx_table: torch.Tensor | None = None
+                d_anchor_lp_g: torch.Tensor | None = None
+                use_def_ppg_anc = (
+                    def_ppg_bwd_step is not None
+                    and d_obs_g is not None
+                    and d_tok_g is not None
+                    and d_eq_g is not None
+                    and d_priv_g is not None
+                    and d_z_g is not None
+                    and d_mask_g is not None
+                    and d_mb_static > 0
+                    and d_obs_g.shape[0] > 0
+                )
+                if use_def_ppg_anc:
+                    assert d_obs_g is not None
+                    n_ppg_mbs = max(1, (train_n + mb - 1) // mb)
+                    need_ppg_d = n_ppg_mbs * d_mb_static
+                    ppg_def_idx_table = torch.randint(0, d_obs_g.shape[0], (need_ppg_d,), device=device)
+                    d_anchor_lp_g = torch.empty(
+                        (need_ppg_d, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype
+                    )
                 anchor_lp_buf = torch.empty((train_n, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
                 prev_training = raw_model.training
                 raw_model.eval()
@@ -4928,6 +5173,36 @@ def run_training(cfg: TrainConfig) -> None:
                                 anchor_lp_buf[p0 : p0 + mb] = torch.where(m_p > 0.5, alp.float(), 0.0).to(
                                     reg_gpu_dtype
                                 )
+                        if (
+                            ppg_def_idx_table is not None
+                            and d_anchor_lp_g is not None
+                            and d_obs_g is not None
+                            and d_tok_g is not None
+                            and d_eq_g is not None
+                            and d_mask_g is not None
+                        ):
+                            n_def_anc = int(ppg_def_idx_table.shape[0])
+                            for dp0 in range(0, n_def_anc, mb):
+                                dp_idx = ppg_def_idx_table[dp0 : dp0 + mb]
+                                dm_p = d_mask_g.index_select(0, dp_idx).float()
+                                do_p = d_obs_g.index_select(0, dp_idx)
+                                dt_p = d_tok_g.index_select(0, dp_idx)
+                                de_p = d_eq_g.index_select(0, dp_idx)
+                                dmd_p = d_md_g.index_select(0, dp_idx) if d_md_g is not None else None
+                                if ppg_anchor_step is not None and dp_idx.shape[0] == mb:
+                                    mark_step()
+                                    d_anchor_lp_g[dp0 : dp0 + mb] = ppg_anchor_step(do_p, dt_p, de_p, dm_p, dmd_p)
+                                else:
+                                    with torch.amp.autocast(
+                                        "cuda", dtype=amp_dtype, enabled=use_cuda and amp_dtype is not None
+                                    ):
+                                        if dmd_p is not None:
+                                            dalp, _ = raw_model.forward_policy(do_p, dt_p, de_p, dm_p, my_deck_ids=dmd_p)
+                                        else:
+                                            dalp, _ = raw_model.forward_policy(do_p, dt_p, de_p, dm_p)
+                                    d_anchor_lp_g[dp0 : dp0 + dp_idx.shape[0]] = torch.where(
+                                        dm_p > 0.5, dalp.float(), 0.0
+                                    ).to(reg_gpu_dtype)
                 finally:
                     raw_model.train(prev_training)
                 assert ppg_aux_step is not None
@@ -4965,6 +5240,34 @@ def run_training(cfg: TrainConfig) -> None:
                         act_id_p,
                     )
                     if (
+                        def_ppg_bwd_step is not None
+                        and ppg_def_idx_table is not None
+                        and d_anchor_lp_g is not None
+                        and d_obs_g is not None
+                        and d_tok_g is not None
+                        and d_eq_g is not None
+                        and d_priv_g is not None
+                        and d_z_g is not None
+                        and d_mask_g is not None
+                    ):
+                        p_step = p0 // mb
+                        d_s = p_step * d_mb_static
+                        d_e = d_s + d_mb_static
+                        d_idx_p = ppg_def_idx_table[d_s:d_e]
+                        mark_step()
+                        def_ppg_bwd_step(
+                            d_obs_g.index_select(0, d_idx_p),
+                            d_tok_g.index_select(0, d_idx_p),
+                            d_eq_g.index_select(0, d_idx_p),
+                            d_priv_g.index_select(0, d_idx_p),
+                            d_z_g.index_select(0, d_idx_p),
+                            d_mask_g.index_select(0, d_idx_p).float(),
+                            d_anchor_lp_g[d_s:d_e],
+                            def_mc_weight_t,
+                            d_md_g.index_select(0, d_idx_p) if d_md_g is not None else None,
+                            d_oh_g.index_select(0, d_idx_p) if d_oh_g is not None else None,
+                        )
+                    elif (
                         def_val_bwd_step is not None
                         and d_obs_g is not None
                         and d_tok_g is not None
@@ -5185,6 +5488,10 @@ def run_training(cfg: TrainConfig) -> None:
                     "pwin_bias_s1": float(gae_sum["pwin_bias_s1"]),
                     "mc_brier_s0": float(gae_sum["mc_brier_s0"]),
                     "mc_brier_s1": float(gae_sum["mc_brier_s1"]),
+                    "adv_mean_sp": float(gae_sum["adv_mean_sp"]),
+                    "adv_mean_pfsp": float(gae_sum["adv_mean_pfsp"]),
+                    "pwin_brier_mc_sp": float(gae_sum["pwin_brier_mc_sp"]),
+                    "pwin_bias_sp": float(gae_sum["pwin_bias_sp"]),
                     "ema_adv_std": ema_adv_std,
                     "lr": cur_lr,
                     "ent_coef": cur_ent_coef,
@@ -5306,6 +5613,9 @@ def run_training(cfg: TrainConfig) -> None:
                     "seed": cfg.seed + done_upd,
                     "amp_dtype": amp_dtype,
                     "warmup_steps": (8, 20, 36),
+                    "top_k": 8,
+                    "unbiased_tail": True,
+                    "tail_seed": cfg.seed + done_upd * 17,
                     "stochastic_warmup": True,
                     "independent_envs": True,
                     "v9_curriculum": cfg.v9_curriculum,
@@ -5331,6 +5641,9 @@ def run_training(cfg: TrainConfig) -> None:
                             seed=cfg.seed + done_upd + 7919,
                             amp_dtype=amp_dtype,
                             warmup_steps=(8, 20, 36),
+                            top_k=8,
+                            unbiased_tail=True,
+                            tail_seed=cfg.seed + done_upd * 17 + 7919,
                             stochastic_warmup=True,
                             independent_envs=True,
                         )
@@ -5601,6 +5914,14 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         help="Enable cross-rollout deferred exact-MC value supervision (0%% self-bootstrap & 0%% T=128 bias)",
     )
+    parser.add_argument("--iaac-pwin-teacher", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--r0-balance-seats", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--ppg-deferred-anchor", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--preserve-bc-on-kl-stop", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--stratify-adv-by-sp", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--resume-continuous-hp-shaping", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--mask-adt-entropy", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--pfsp-fp32-snapshots", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--frozen-opp", type=str, help="Frozen v6/v7/v9 .safetensors opponent for BR exploiter probes")
     parser.add_argument("--frozen-opp-ratio", type=float, help="Fraction of envs playing --frozen-opp (default 1.0)")
     parser.add_argument("--hp-shaping", type=float)
@@ -5789,6 +6110,19 @@ def main() -> None:
         cfg.use_critic_opp_hand = bool(args.critic_opp_hand)
     if args.deferred_mc_value is not None:
         cfg.deferred_mc_value = bool(args.deferred_mc_value)
+    for field_name, arg_name in (
+        ("use_iaac_pwin_teacher", "iaac_pwin_teacher"),
+        ("r0_balance_seats", "r0_balance_seats"),
+        ("ppg_deferred_anchor", "ppg_deferred_anchor"),
+        ("preserve_bc_on_kl_stop", "preserve_bc_on_kl_stop"),
+        ("stratify_adv_by_sp", "stratify_adv_by_sp"),
+        ("resume_continuous_hp_shaping", "resume_continuous_hp_shaping"),
+        ("mask_adt_entropy", "mask_adt_entropy"),
+        ("pfsp_fp32_snapshots", "pfsp_fp32_snapshots"),
+    ):
+        val = getattr(args, arg_name)
+        if val is not None:
+            setattr(cfg, field_name, bool(val))
     if args.no_gts_ir_net and args.use_gts_ir_net:
         raise ValueError("--no-gts-ir-net and --use-gts-ir-net are mutually exclusive")
     if args.no_gts_ir_net:

@@ -35,7 +35,7 @@ use retaim_env::decks::{
 use retaim_env::parse_upstream_field;
 use retaim_env::rl_targets::{
     ADV_SCALE_MAX, ADV_SCALE_MIN, EMA_ADV_DECAY, GaeTargetsInput, GaeTargetsOutput, HL_NUM_BINS,
-    HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets_opts, hl_bin_centers_f32,
+    HL_VMAX, HL_VMIN, compute_gae_eor_hl_targets_full, hl_bin_centers_f32,
 };
 use retaim_env::vec_env::{EnvStepSlices, ObsOutSlices, RustBatchEnv};
 use retaim_env::{ARCH_NAME, SAFETENSORS_DIMS_STR};
@@ -1014,7 +1014,7 @@ impl PyBatchEnv {
     fin_hp_diff_ptr, fin_alive_ptr, next_vals_ptr, next_pwins_ptr,
     boot_actors_ptr, boot_rounds_ptr, boot_hp_diff_ptr, boot_alive_ptr,
     packed_targets_ptr, hl_targets_ptr, aux_eor_ko_ptr, aux_char_surv_ptr,
-    mg_gae=false, mg_lambda_coarse=0.99, mg_lambda_fine=0.92
+    mg_gae=false, mg_lambda_coarse=0.99, mg_lambda_fine=0.92, stratify_adv_by_sp=false
 ))]
 fn compute_gae_eor_hl_targets_ptrs(
     py: Python<'_>,
@@ -1050,6 +1050,7 @@ fn compute_gae_eor_hl_targets_ptrs(
     mg_gae: bool,
     mg_lambda_coarse: f32,
     mg_lambda_fine: f32,
+    stratify_adv_by_sp: bool,
 ) -> PyResult<Py<PyAny>> {
     let bt = n * t_steps;
     let inp = GaeTargetsInput {
@@ -1088,7 +1089,14 @@ fn compute_gae_eor_hl_targets_ptrs(
         aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt * 6, "aux_char_surv")? },
     };
     let summary = py.detach(move || {
-        compute_gae_eor_hl_targets_opts(inp, out, mg_gae, mg_lambda_coarse, mg_lambda_fine)
+        compute_gae_eor_hl_targets_full(
+            inp,
+            out,
+            mg_gae,
+            mg_lambda_coarse,
+            mg_lambda_fine,
+            stratify_adv_by_sp,
+        )
     });
     let d = pyo3::types::PyDict::new(py);
     d.set_item("ema_adv_std", summary.ema_adv_std)?;
@@ -1107,6 +1115,10 @@ fn compute_gae_eor_hl_targets_ptrs(
     d.set_item("pwin_bias_s1", summary.pwin_bias_s1)?;
     d.set_item("mc_brier_s0", summary.mc_brier_s0)?;
     d.set_item("mc_brier_s1", summary.mc_brier_s1)?;
+    d.set_item("adv_mean_sp", summary.adv_mean_sp)?;
+    d.set_item("adv_mean_pfsp", summary.adv_mean_pfsp)?;
+    d.set_item("pwin_brier_mc_sp", summary.pwin_brier_mc_sp)?;
+    d.set_item("pwin_bias_sp", summary.pwin_bias_sp)?;
     Ok(d.into_any().unbind())
 }
 

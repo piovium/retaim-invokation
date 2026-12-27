@@ -27,7 +27,8 @@ class DeferredMcBuffer:
         self.num_envs = num_envs
         self.max_pending_per_env = max_pending_per_env
         self.max_ready_cap = max_ready_cap
-        # Each pending entry is a list of compact CPU chunks: (obs, tok, eq, priv, actor, my_deck, opp_hand)
+        # Each pending entry is a list of compact CPU chunks:
+        # (obs, tok, eq, priv, actor, my_deck, opp_hand, mask_bool)
         self._pending: list[
             list[
                 tuple[
@@ -36,6 +37,7 @@ class DeferredMcBuffer:
                     torch.Tensor,
                     torch.Tensor,
                     torch.Tensor,
+                    torch.Tensor | None,
                     torch.Tensor | None,
                     torch.Tensor | None,
                 ]
@@ -49,6 +51,7 @@ class DeferredMcBuffer:
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
+                torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
             ]
@@ -69,11 +72,12 @@ class DeferredMcBuffer:
         act_c: torch.Tensor,
         md_c: torch.Tensor | None = None,
         oh_c: torch.Tensor | None = None,
+        msk_c: torch.Tensor | None = None,
     ) -> None:
         length = int(obs_c.shape[0])
         if length <= 0:
             return
-        self._pending[env_idx].append((obs_c, tok_c, eq_c, priv_c, act_c, md_c, oh_c))
+        self._pending[env_idx].append((obs_c, tok_c, eq_c, priv_c, act_c, md_c, oh_c, msk_c))
         self._pending_lens[env_idx] += length
         while self._pending_lens[env_idx] > self.max_pending_per_env and self._pending[env_idx]:
             dropped = self._pending[env_idx].pop(0)
@@ -93,6 +97,7 @@ class DeferredMcBuffer:
         valid_env_mask: torch.Tensor | None = None,
         my_deck: torch.Tensor | None = None,
         opp_hand: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None, dict[str, int]]:
         """Process one `[T, N, ...]` CPU rollout and return grounded mask + drained MC batch.
 
@@ -137,12 +142,12 @@ class DeferredMcBuffer:
                     first_t = ts[0]
                     if float(eff_env_mask[first_t, i].item()) > 0.5:
                         w = int(winner[first_t, i].item())
-                        for p_obs, p_tok, p_eq, p_priv, p_act, p_md, p_oh in self._pending[i]:
+                        for p_obs, p_tok, p_eq, p_priv, p_act, p_md, p_oh, p_msk in self._pending[i]:
                             if w in (0, 1):
                                 z_mc = (p_act == w).to(torch.float32)
                             else:
                                 z_mc = torch.full((p_act.shape[0],), 0.5, dtype=torch.float32)
-                            self._ready.append((p_obs, p_tok, p_eq, p_priv, z_mc, p_md, p_oh))
+                            self._ready.append((p_obs, p_tok, p_eq, p_priv, z_mc, p_md, p_oh, p_msk))
                             self._ready_steps += int(p_obs.shape[0])
                         while self._ready_steps > self.max_ready_cap and self._ready:
                             old_chunk = self._ready.popleft()
@@ -165,6 +170,11 @@ class DeferredMcBuffer:
                         actor[tail_start:t_steps, i].contiguous().clone(),
                         my_deck[tail_start:t_steps, i].contiguous().clone() if my_deck is not None else None,
                         opp_hand[tail_start:t_steps, i].contiguous().clone() if opp_hand is not None else None,
+                        (
+                            mask[tail_start:t_steps, i]
+                            if mask.dtype == torch.bool
+                            else (mask[tail_start:t_steps, i] > 0.5)
+                        ).contiguous().clone() if mask is not None else None,
                     )
                 elif bool(keep_tail.any().item()):
                     idx_keep = keep_tail.nonzero(as_tuple=False).squeeze(-1) + tail_start
@@ -177,6 +187,11 @@ class DeferredMcBuffer:
                         actor[idx_keep, i].contiguous().clone(),
                         my_deck[idx_keep, i].contiguous().clone() if my_deck is not None else None,
                         opp_hand[idx_keep, i].contiguous().clone() if opp_hand is not None else None,
+                        (
+                            mask[idx_keep, i]
+                            if mask.dtype == torch.bool
+                            else (mask[idx_keep, i] > 0.5)
+                        ).contiguous().clone() if mask is not None else None,
                     )
 
         # Drain up to `T * N` transitions into one flat batch.
@@ -188,6 +203,7 @@ class DeferredMcBuffer:
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
+                torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
             ]
@@ -203,7 +219,7 @@ class DeferredMcBuffer:
                 drained_n += h_len
             else:
                 take = max_drain - drained_n
-                h_obs, h_tok, h_eq, h_priv, h_z, h_md, h_oh = self._ready.popleft()
+                h_obs, h_tok, h_eq, h_priv, h_z, h_md, h_oh, h_msk = self._ready.popleft()
                 self._ready_steps -= h_len
                 drained_chunks.append(
                     (
@@ -214,6 +230,7 @@ class DeferredMcBuffer:
                         h_z[:take],
                         h_md[:take] if h_md is not None else None,
                         h_oh[:take] if h_oh is not None else None,
+                        h_msk[:take] if h_msk is not None else None,
                     )
                 )
                 self._ready.appendleft(
@@ -225,6 +242,7 @@ class DeferredMcBuffer:
                         h_z[take:],
                         h_md[take:] if h_md is not None else None,
                         h_oh[take:] if h_oh is not None else None,
+                        h_msk[take:] if h_msk is not None else None,
                     )
                 )
                 self._ready_steps += h_len - take
@@ -243,6 +261,8 @@ class DeferredMcBuffer:
                 ready_batch["my_deck"] = torch.cat([c[5] for c in drained_chunks if c[5] is not None], dim=0)
             if all(c[6] is not None for c in drained_chunks):
                 ready_batch["opp_hand"] = torch.cat([c[6] for c in drained_chunks if c[6] is not None], dim=0)
+            if all(c[7] is not None for c in drained_chunks):
+                ready_batch["mask"] = torch.cat([c[7] for c in drained_chunks if c[7] is not None], dim=0)
 
         in_grounded = int((mc_grounded * (keep_mask > 0.5).to(torch.float32)).sum().item())
         stats = {

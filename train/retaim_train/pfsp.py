@@ -136,7 +136,7 @@ def copy_state_into_net_(
 
 
 class StratifiedPfspPool:
-    def __init__(self, max_total: int = 24, snap_dtype: torch.dtype = torch.bfloat16) -> None:
+    def __init__(self, max_total: int = 24, snap_dtype: torch.dtype = torch.float32) -> None:
         self.max_total = max_total
         self.snap_dtype = snap_dtype
         self.anchors: list[PfspEntry] = []

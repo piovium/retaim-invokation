@@ -137,6 +137,10 @@ pub struct GaeTargetsSummary {
     pub pwin_bias_s1: f32,
     pub mc_brier_s0: f32,
     pub mc_brier_s1: f32,
+    pub adv_mean_sp: f32,
+    pub adv_mean_pfsp: f32,
+    pub pwin_brier_mc_sp: f32,
+    pub pwin_bias_sp: f32,
 }
 
 pub struct GaeTargetsInput<'a> {
@@ -194,6 +198,20 @@ pub fn compute_gae_eor_hl_targets_opts(
     mg_gae: bool,
     mg_lambda_coarse: f32,
     mg_lambda_fine: f32,
+) -> GaeTargetsSummary {
+    compute_gae_eor_hl_targets_full(inp, out, mg_gae, mg_lambda_coarse, mg_lambda_fine, false)
+}
+
+/// Full variant additionally supporting `stratify_adv_by_sp`: centers SP (`sp_mask > 0.5`)
+/// and PFSP (`sp_mask <= 0.5`) learner moves by their respective group means with pooled
+/// within-group variance so asymmetric PFSP win rates cannot bias SP advantages.
+pub fn compute_gae_eor_hl_targets_full(
+    inp: GaeTargetsInput<'_>,
+    out: GaeTargetsOutput<'_>,
+    mg_gae: bool,
+    mg_lambda_coarse: f32,
+    mg_lambda_fine: f32,
+    stratify_adv_by_sp: bool,
 ) -> GaeTargetsSummary {
     let n = inp.n;
     let t_steps = inp.t_steps;
@@ -504,14 +522,29 @@ pub fn compute_gae_eor_hl_targets_opts(
     let mut mc_cnt_seat = [0.0f32; 2];
     let mut mc_brier_seat = [0.0f32; 2];
     let mut mc_bias_seat = [0.0f32; 2];
+    let mut adv_sum_sp = 0.0f32;
+    let mut sp_cnt = 0.0f32;
+    let mut adv_sum_pfsp = 0.0f32;
+    let mut pfsp_cnt = 0.0f32;
+    let mut mc_cnt_sp = 0.0f32;
+    let mut mc_brier_sp = 0.0f32;
+    let mut mc_bias_sp = 0.0f32;
     for i in 0..batch_total {
         let lm = inp.learner_mask_buf[i];
         let seat = usize::from(inp.actor_id_buf[i] & 1);
+        let is_sp = inp.sp_mask_buf[i] > 0.5;
         adv_sum += advantages[i] * lm;
         lm_sum += lm;
         if lm > 0.5 {
             adv_sum_seat[seat] += advantages[i];
             lm_sum_seat[seat] += 1.0;
+            if is_sp {
+                adv_sum_sp += advantages[i];
+                sp_cnt += 1.0;
+            } else {
+                adv_sum_pfsp += advantages[i];
+                pfsp_cnt += 1.0;
+            }
             let p = inp.pwin_buf[i];
             let z = z_targets[i];
             let d = p - z;
@@ -532,6 +565,11 @@ pub fn compute_gae_eor_hl_targets_opts(
                 mc_cnt_seat[seat] += 1.0;
                 mc_brier_seat[seat] += sq;
                 mc_bias_seat[seat] += d;
+                if is_sp {
+                    mc_cnt_sp += 1.0;
+                    mc_brier_sp += sq;
+                    mc_bias_sp += d;
+                }
             } else {
                 boot_cnt += 1.0;
                 boot_brier_sum += sq;
@@ -540,9 +578,31 @@ pub fn compute_gae_eor_hl_targets_opts(
     }
     let lm_denom = lm_sum.max(1.0);
     let adv_mean = adv_sum / lm_denom;
+    let adv_mean_sp = if sp_cnt > 0.0 {
+        adv_sum_sp / sp_cnt
+    } else {
+        0.0
+    };
+    let adv_mean_pfsp = if pfsp_cnt > 0.0 {
+        adv_sum_pfsp / pfsp_cnt
+    } else {
+        0.0
+    };
+    // Guard H3: single-group batches (100% SP or 100% PFSP) fall back bit-identically.
+    let use_strat = stratify_adv_by_sp && sp_cnt > 0.0 && pfsp_cnt > 0.0;
     let mut adv_var_sum = 0.0f32;
-    for (&a, &lm) in advantages.iter().zip(inp.learner_mask_buf.iter()) {
-        let d = a - adv_mean;
+    for i in 0..batch_total {
+        let lm = inp.learner_mask_buf[i];
+        let mu = if use_strat {
+            if inp.sp_mask_buf[i] > 0.5 {
+                adv_mean_sp
+            } else {
+                adv_mean_pfsp
+            }
+        } else {
+            adv_mean
+        };
+        let d = advantages[i] - mu;
         adv_var_sum += d * d * lm;
     }
     let adv_std = (adv_var_sum / lm_denom + 1e-8).sqrt();
@@ -608,12 +668,31 @@ pub fn compute_gae_eor_hl_targets_opts(
     } else {
         0.0
     };
+    let pwin_brier_mc_sp = if mc_cnt_sp > 0.0 {
+        mc_brier_sp / mc_cnt_sp
+    } else {
+        0.0
+    };
+    let pwin_bias_sp = if mc_cnt_sp > 0.0 {
+        mc_bias_sp / mc_cnt_sp
+    } else {
+        0.0
+    };
 
     hl_gauss_targets_into(&returns, out.hl_targets);
     let pack_row = |i: usize, dst: &mut [f32]| {
         let lm = inp.learner_mask_buf[i];
+        let scope_mean = if use_strat {
+            if inp.sp_mask_buf[i] > 0.5 {
+                adv_mean_sp
+            } else {
+                adv_mean_pfsp
+            }
+        } else {
+            adv_mean
+        };
         let norm_adv = if lm > 0.5 {
-            (advantages[i] - adv_mean) / adv_scale
+            (advantages[i] - scope_mean) / adv_scale
         } else {
             0.0
         };
@@ -662,6 +741,10 @@ pub fn compute_gae_eor_hl_targets_opts(
         pwin_bias_s1,
         mc_brier_s0,
         mc_brier_s1,
+        adv_mean_sp,
+        adv_mean_pfsp,
+        pwin_brier_mc_sp,
+        pwin_bias_sp,
     }
 }
 
@@ -875,5 +958,97 @@ mod tests {
             (r0 - r1).abs() < 1e-5 && (r1 - r2).abs() < 1e-5,
             "r0={r0} r1={r1} r2={r2}"
         );
+    }
+
+    #[test]
+    fn stratify_adv_by_sp_zeroes_group_means_and_removes_between_group_std() {
+        // 4 terminal 1-step envs: 2 SP (adv = -1, +1 -> mean 0) and 2 PFSP (adv = +9, +11 -> mean +10).
+        let n = 4;
+        let t = 1;
+        let bt = n * t;
+        let val = vec![0.0f32; bt];
+        let pwin = vec![0.5f32; bt];
+        let logp = vec![-0.1f32; bt];
+        let rew = vec![-1.0f32, 1.0, 9.0, 11.0];
+        let done = vec![1u8; bt];
+        let winner = vec![0u8; bt];
+        let actor = vec![0u8; bt];
+        let lm = vec![1.0f32; bt];
+        let sp = vec![1.0f32, 1.0, 0.0, 0.0];
+        let cur_round = vec![3u16; bt];
+        let cur_hp = vec![0i16; bt];
+        let cur_alive = vec![0x3Fu8; bt];
+        let fin_hp = vec![0i16; bt];
+        let fin_alive = vec![0x3Fu8; bt];
+        let next_vals = vec![0.0f32; n];
+        let next_pwins = vec![0.5f32; n];
+        let boot_actors = vec![0u8; n];
+        let boot_rounds = vec![3u16; n];
+        let boot_hp = vec![0i16; n];
+        let boot_alive = vec![0x3Fu8; n];
+
+        let run = |strat: bool, sp_override: &[f32]| {
+            let mut packed = vec![0.0f32; bt * 9];
+            let mut hl = vec![0.0f32; bt * HL_NUM_BINS];
+            let mut ko = vec![0.0f32; bt * 2];
+            let mut surv = vec![0.0f32; bt * 6];
+            let s = compute_gae_eor_hl_targets_full(
+                GaeTargetsInput {
+                    n,
+                    t_steps: t,
+                    gamma: 1.0,
+                    gae_lambda: 0.95,
+                    ema_adv_std: 1.0,
+                    val_buf: &val,
+                    pwin_buf: &pwin,
+                    logp_buf: &logp,
+                    rew_buf: &rew,
+                    done_buf: &done,
+                    winner_buf: &winner,
+                    actor_id_buf: &actor,
+                    learner_mask_buf: &lm,
+                    sp_mask_buf: sp_override,
+                    cur_round_buf: &cur_round,
+                    cur_hp_diff_buf: &cur_hp,
+                    cur_alive_buf: &cur_alive,
+                    fin_hp_diff_buf: &fin_hp,
+                    fin_alive_buf: &fin_alive,
+                    next_vals: &next_vals,
+                    next_pwins: &next_pwins,
+                    boot_actors: &boot_actors,
+                    boot_rounds: &boot_rounds,
+                    boot_hp_diff: &boot_hp,
+                    boot_alive: &boot_alive,
+                },
+                GaeTargetsOutput {
+                    packed_targets: &mut packed,
+                    hl_targets: &mut hl,
+                    aux_eor_ko: &mut ko,
+                    aux_char_surv: &mut surv,
+                },
+                false,
+                0.99,
+                0.92,
+                strat,
+            );
+            (s, packed)
+        };
+
+        let (s_pool, p_pool) = run(false, &sp);
+        let (s_strat, p_strat) = run(true, &sp);
+        assert!(0.5 * (p_pool[2] + p_pool[9 + 2]) < -0.5);
+        assert!((s_strat.adv_mean_sp - 0.0).abs() < 1e-6);
+        assert!((s_strat.adv_mean_pfsp - 10.0).abs() < 1e-6);
+        assert!((s_strat.adv_std - 1.0).abs() < 1e-5);
+        assert!(s_pool.adv_std > 4.0);
+        assert!((0.5 * (p_strat[2] + p_strat[9 + 2])).abs() < 1e-6);
+        assert!((0.5 * (p_strat[18 + 2] + p_strat[27 + 2])).abs() < 1e-6);
+
+        // Single-group fallback: 100% SP must be bit-identical regardless of flag.
+        let all_sp = vec![1.0f32; bt];
+        let (s0, p0) = run(false, &all_sp);
+        let (s1, p1) = run(true, &all_sp);
+        assert_eq!(s0.adv_std.to_bits(), s1.adv_std.to_bits());
+        assert_eq!(p0, p1);
     }
 }

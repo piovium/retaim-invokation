@@ -220,9 +220,9 @@ class ForwardAllV9Out(NamedTuple):
     aux_eor_ko: torch.Tensor            # [B, 2]   FP32
     aux_char_surv: torch.Tensor         # [B, 6]   FP32
     nrs_pred: torch.Tensor              # [B, 8]   FP32
-    r0_speed_pred: torch.Tensor         # [B]      FP32
-    r0_first_ko_logits: torch.Tensor    # [B, 3]   FP32
-    r0_duel_oracle_logit: torch.Tensor  # [B]      FP32
+    r0_speed_pred: torch.Tensor | None      # [B]      FP32 (when include_r0_heads=True)
+    r0_first_ko_logits: torch.Tensor | None # [B, 3]   FP32 (when include_r0_heads=True)
+    r0_duel_oracle_logit: torch.Tensor | None # [B]    FP32 (when include_r0_heads=True)
     ir_hidden: torch.Tensor | None      # [v_act, d_ir] when `use_live_encoder=True`
 
 
@@ -792,6 +792,9 @@ class RetaimNetV9(nn.Module):
         self.critic_hl = nn.Linear(d, HL_NUM_BINS, bias=True)
         self.critic_win = nn.Linear(d, 1, bias=True)
         self.critic_win_iaac = nn.Linear(d, 1, bias=True)
+        with torch.no_grad():
+            self.critic_win_iaac.weight.copy_(self.critic_win.weight)
+            self.critic_win_iaac.bias.copy_(self.critic_win.bias)
         if cfg.use_critic_opp_hand:
             self.critic_opp_hand_fc: nn.Linear | None = nn.Linear(EMB_DIM + STATIC_SEM_DIM, d, bias=True)
             self.critic_opp_hand_proj: nn.Linear | None = nn.Linear(d, d, bias=True)
@@ -1426,6 +1429,60 @@ class RetaimNetV9(nn.Module):
             self._pwin_logit(self._apply_actor_h3(ctx)),
         )
 
+    def forward_deferred_ppg_heads(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        action_mask: torch.Tensor,
+        *,
+        my_deck_ids: torch.Tensor | None = None,
+        opp_hand_ids: torch.Tensor | None = None,
+        matchup_cache: MatchupCacheV9 | None = None,
+        use_live_encoder: bool = True,
+        ir_slot_dropout: float = 0.0,
+        ppg_id_dropout: float = 0.0,
+        ppg_char_id_dropout: float = 0.0,
+        apply_deck_dropout: bool = True,
+        drop_seed: int | torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Deferred exact-MC PPG heads with `bc_kl` policy log-probs and PPG ID dropout."""
+        shared_salt: int | torch.Tensor | None = (
+            self._make_drop_salt(drop_seed, token_ids.device)
+            if (self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0))
+            else drop_seed
+        )
+        ctx, core, ptr_ctx, hb, _, _, _, _, sem_table, _ = self.encode_backbone(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            matchup_cache=matchup_cache,
+            use_live_encoder=use_live_encoder,
+            ir_slot_dropout=ir_slot_dropout,
+            ppg_id_dropout=ppg_id_dropout,
+            ppg_char_id_dropout=ppg_char_id_dropout,
+            apply_deck_dropout=apply_deck_dropout,
+            drop_seed=shared_salt,
+            allow_empty_deck=allow_empty_deck,
+        )
+        assert core is not None and ptr_ctx is not None and hb is not None
+        ctx_h3 = self._apply_actor_h3(ctx)
+        lp = self.policy_from_backbone(ctx_h3, core, ptr_ctx, hb, action_mask)
+        v_h = self._oracle_critic_hidden(ctx, critic_priv)
+        v_h_iaac = self._apply_critic_opp_hand(
+            v_h, opp_hand_ids, sem_table, ppg_id_dropout=ppg_id_dropout, drop_seed=shared_salt
+        )
+        return (
+            self.critic_win(v_h).squeeze(-1).float(),
+            self.critic_win_iaac(v_h_iaac).squeeze(-1).float(),
+            self._pwin_logit(ctx_h3),
+            lp,
+        )
+
     def forward_r0_aux(
         self,
         token_ids: torch.Tensor,
@@ -1643,6 +1700,7 @@ class RetaimNetV9(nn.Module):
         apply_deck_dropout: bool = False,
         drop_seed: int | torch.Tensor | None = None,
         allow_empty_deck: bool = False,
+        include_r0_heads: bool = False,
     ) -> ForwardAllV9Out:
         shared_salt: int | torch.Tensor | None = (
             self._make_drop_salt(drop_seed, token_ids.device)
@@ -1705,9 +1763,9 @@ class RetaimNetV9(nn.Module):
             aux_eor_ko=self.aux_eor_ko(ctx).float(),
             aux_char_surv=self.aux_char_surv(core[:, :TOTAL_CHARS_LEN, :]).squeeze(-1).float(),
             nrs_pred=self.nrs_head(ctx).float(),
-            r0_speed_pred=self.r0_speed_head(z_speed).squeeze(-1).float(),
-            r0_first_ko_logits=self.r0_first_ko_head(z_matchup).float(),
-            r0_duel_oracle_logit=self.r0_duel_oracle_head(z_matchup).squeeze(-1).float(),
+            r0_speed_pred=self.r0_speed_head(z_speed).squeeze(-1).float() if include_r0_heads else None,
+            r0_first_ko_logits=self.r0_first_ko_head(z_matchup).float() if include_r0_heads else None,
+            r0_duel_oracle_logit=self.r0_duel_oracle_head(z_matchup).squeeze(-1).float() if include_r0_heads else None,
             ir_hidden=ir_hidden,
         )
 

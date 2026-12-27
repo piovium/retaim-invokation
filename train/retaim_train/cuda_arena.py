@@ -235,6 +235,8 @@ def _compute_on_policy_1ply_markout_weighted(
     top_k: int = 4,
     amp_dtype: torch.dtype | None = None,
     all_active_roots: bool = False,
+    unbiased_tail: bool = True,
+    tail_seed: int = 0,
 ) -> tuple[float, int]:
     """Return `(sum_gap, count)` for on-policy `E_{a~pi}[Q_1ply(s, a) - V_pub(s)]`."""
     n = min(num_roots, len(finished))
@@ -269,11 +271,39 @@ def _compute_on_policy_1ply_markout_weighted(
             lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
 
     # Mask illegal actions before softmax / top-k so padded/invalid slots never get mass.
-    lp_masked = torch.where(msk_t > 0.5, lp_t.float(), torch.full_like(lp_t.float(), -1e9))
-    probs = torch.softmax(lp_masked, dim=-1)
-    k = min(top_k, ACTION_SPACE_SIZE)
-    top_p, top_a = torch.topk(probs, k=k, dim=-1)
-    top_a_cpu = top_a.to(torch.int64).cpu().contiguous()
+    legal_bool = msk_t > 0.5
+    lp_masked = torch.where(legal_bool, lp_t.float(), torch.full_like(lp_t.float(), -1e9))
+    probs = torch.where(legal_bool, torch.softmax(lp_masked, dim=-1), torch.zeros_like(lp_masked))
+    probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    k = max(1, min(int(top_k), ACTION_SPACE_SIZE))
+    if unbiased_tail:
+        k_det = max(0, k - 1)
+        if k_det > 0:
+            det_p, det_a = torch.topk(probs, k=k_det, dim=-1)
+            tail_probs = probs.clone().scatter_(-1, det_a, 0.0)
+        else:
+            det_p = probs[:, :0]
+            det_a = torch.empty((n, 0), dtype=torch.long, device=device)
+            tail_probs = probs.clone()
+        tail_probs = torch.where(legal_bool, tail_probs, torch.zeros_like(tail_probs))
+        tail_mass = tail_probs.sum(dim=-1)
+        has_tail = tail_mass > 1e-8
+        # Fallback to a valid legal index (weight 0.0) for rows with no tail mass (B4).
+        fallback_a = legal_bool.float().argmax(dim=-1, keepdim=True)
+        tail_a = fallback_a.clone()
+        if bool(has_tail.any().item()):
+            t_gen = torch.Generator(device="cpu").manual_seed((int(tail_seed) + 0x7A11) & 0x7FFFFFFF)
+            t_probs_cpu = tail_probs[has_tail].detach().to(device="cpu", dtype=torch.float32)
+            t_probs_cpu = t_probs_cpu / t_probs_cpu.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+            sampled_cpu = torch.multinomial(t_probs_cpu, num_samples=1, generator=t_gen)
+            tail_a[has_tail] = sampled_cpu.to(device=device, dtype=torch.long)
+        cand_a = torch.cat([det_a, tail_a], dim=-1)
+        tail_w = torch.where(has_tail, tail_mass, torch.zeros_like(tail_mass)).unsqueeze(-1)
+        top_p = torch.cat([det_p, tail_w], dim=-1)
+        top_a_cpu = cand_a.to(torch.int64).cpu().contiguous()
+    else:
+        top_p, top_a = torch.topk(probs, k=k, dim=-1)
+        top_a_cpu = top_a.to(torch.int64).cpu().contiguous()
 
     nk = n * k
     c_buf, c_ptrs = _alloc_eval_host(nk)
@@ -334,6 +364,8 @@ def _compute_on_policy_1ply_markout(
     top_k: int = 4,
     amp_dtype: torch.dtype | None = None,
     all_active_roots: bool = False,
+    unbiased_tail: bool = True,
+    tail_seed: int = 0,
 ) -> float | None:
     """Compute on-policy `E_{a~pi}[Q_1ply(s, a) - V_pub(s)]` over active roots."""
     s_sum, s_cnt = _compute_on_policy_1ply_markout_weighted(
@@ -346,6 +378,8 @@ def _compute_on_policy_1ply_markout(
         top_k=top_k,
         amp_dtype=amp_dtype,
         all_active_roots=all_active_roots,
+        unbiased_tail=unbiased_tail,
+        tail_seed=tail_seed,
     )
     return (s_sum / s_cnt) if s_cnt > 0 else None
 
@@ -367,6 +401,8 @@ def measure_on_policy_1ply_markout(
     v9_slice_probs: list[float] | tuple[float, ...] | None = None,
     v9_sharp_mirror_prob: float = 0.0,
     independent_envs: bool = False,
+    unbiased_tail: bool = True,
+    tail_seed: int | None = None,
 ) -> float | None:
     """Self-contained helper for Gate 6: step `num_roots` envs and measure `E_pi[Q_1ply - V_pub]`."""
     raw_steps = (warmup_steps,) if isinstance(warmup_steps, int) else warmup_steps
@@ -407,6 +443,8 @@ def measure_on_policy_1ply_markout(
                 top_k=top_k,
                 amp_dtype=amp_dtype,
                 all_active_roots=all_active_roots,
+                unbiased_tail=unbiased_tail,
+                tail_seed=(seed if tail_seed is None else tail_seed) + step * 31,
             )
             total_sum += s_sum
             total_cnt += s_cnt

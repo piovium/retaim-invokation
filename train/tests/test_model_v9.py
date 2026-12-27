@@ -139,6 +139,23 @@ class TestModelV9(unittest.TestCase):
         ):
             torch.manual_seed(42)
             model = RetaimNetV9(cfg).train()
+            out_no_r0 = model.forward_all(
+                batch["actor_obs"],
+                batch["token_ids"],
+                batch["char_equip_ids"],
+                batch["critic_priv"],
+                batch["action_mask_f32"],
+                my_deck_ids=batch["my_deck_ids"],
+                opp_hand_ids=batch["opp_hand_ids"],
+                use_live_encoder=True,
+                ir_slot_dropout=0.10,
+                ppg_id_dropout=0.15,
+                ppg_char_id_dropout=0.25,
+                apply_deck_dropout=True,
+            )
+            self.assertIsNone(out_no_r0.r0_speed_pred)
+            self.assertIsNone(out_no_r0.r0_first_ko_logits)
+            self.assertIsNone(out_no_r0.r0_duel_oracle_logit)
             out = model.forward_all(
                 batch["actor_obs"],
                 batch["token_ids"],
@@ -152,6 +169,7 @@ class TestModelV9(unittest.TestCase):
                 ppg_id_dropout=0.15,
                 ppg_char_id_dropout=0.25,
                 apply_deck_dropout=True,
+                include_r0_heads=True,
             )
             self.assertTrue(bool(torch.isfinite(out.log_probs).all().item()), name)
             self.assertIsNotNone(out.ir_hidden)
