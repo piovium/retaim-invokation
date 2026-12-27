@@ -34,8 +34,10 @@ from . import _retaim_native as native
 from . import _schema
 from .gts_ir_net import GtsIrData, GtsIrNet, export_gts_encoder_sidecar
 from .model import (
+    ACTION_SPACE_SIZE,
     ACTIVE_SKILLS_ALL_LEN,
     ACTIVE_SKILLS_TOK_START,
+    ACTOR_OBS_DIM,
     CHAR_EQUIP_SLOTS,
     CONTEXT_TOKENS,
     CORE_TOKENS,
@@ -162,7 +164,7 @@ def _hash_id_keep(
     return (u >= drop_prob) | (vocab_ids == 0)
 
 
-def _build_bus96_prio_feat() -> torch.Tensor:
+def _build_bus96_prio_feat(schema_version: int = 9) -> torch.Tensor:
     """Build deterministic `[96, 3]` `(prio_side, zone_prio, fifo)` table over `_schema` slots."""
     out = torch.zeros((NUM_ENTITY_TOKENS, 3), dtype=torch.float32)
 
@@ -190,7 +192,12 @@ def _build_bus96_prio_feat() -> torch.Tensor:
     _fill(_schema.MY_CHAR_STATUS_TOK_START, 6, 1.0, 0.7, fifo=True)
     _fill(_schema.OPP_CHAR_STATUS_TOK_START, 6, -1.0, 0.7, fifo=True)
     _fill(_schema.OPP_KNOWN_HAND_TOK_START, 4, -1.0, 0.25, fifo=True)
-    _fill(_schema.HISTORY_TOK_START, 14, 0.0, -0.2, fifo=True)
+    if schema_version == 10:
+        _fill(int(native.V10_MY_STANDBY_BURSTS_TOK_START), 2, 1.0, 0.9, fifo=True)
+        _fill(int(native.V10_OPP_STANDBY_BURSTS_TOK_START), 2, -1.0, 0.85, fifo=True)
+        _fill(int(native.V10_HISTORY_TOK_START), 10, 0.0, -0.2, fifo=True)
+    else:
+        _fill(_schema.HISTORY_TOK_START, 14, 0.0, -0.2, fifo=True)
     _fill(_schema.OPP_DECK_TOK_IDX, 1, -1.0, 0.1)
     return out
 
@@ -212,9 +219,9 @@ class ForwardAllV9Out(NamedTuple):
     oracle_win_logit: torch.Tensor      # [B]      FP32
     oracle_win_iaac_logit: torch.Tensor # [B]      FP32 (training-only IAAC)
     p_win_logit: torch.Tensor           # [B]      FP32
-    belief_pred: torch.Tensor           # [B, 64]  FP32
-    belief_static: torch.Tensor | None  # [B, 64]  FP32
-    log_bf: torch.Tensor | None         # [B, 64]  FP32
+    belief_pred: torch.Tensor           # [B, privileged_dim] FP32
+    belief_static: torch.Tensor | None  # [B, privileged_dim] FP32
+    log_bf: torch.Tensor | None         # [B, privileged_dim] FP32
     mode_probs: torch.Tensor | None     # [B, 4]   FP32
     aux_eor_hp: torch.Tensor            # [B]      FP32
     aux_eor_ko: torch.Tensor            # [B, 2]   FP32
@@ -251,6 +258,9 @@ class RetaimNetV9Config:
     r0_n_layers: int = R0_N_LAYERS
     adt_num_modes: int = ADT_NUM_MODES
     use_critic_opp_hand: bool = True  # training-only IAAC; stripped on serving export
+    schema_version: int = 9
+    privileged_dim: int = PRIVILEGED_DIM
+    use_v10_bus_tables: bool = False
 
     @classmethod
     def v9_base(cls, **overrides) -> RetaimNetV9Config:
@@ -297,19 +307,33 @@ class RetaimNetV9Config:
         enc_schema_h = (
             schema_hash
             if schema_hash is not None
-            else f"{int(native.SCHEMA_HASH):#018x}"
+            else (
+                f"{int(native.V10_SCHEMA_HASH):#018x}"
+                if self.schema_version == 10
+                else f"{int(native.SCHEMA_HASH):#018x}"
+            )
         )
         tb_ph = (
             threat_bucket_prefix_hash
             if threat_bucket_prefix_hash is not None
             else str(native.THREAT_BUCKET_PREFIX_HASH_HEX)
         )
+        use_v10_bus = self.use_v10_bus_tables or self.schema_version == 10
         bus_ph = (
             gts_bus_prefix_hash
             if gts_bus_prefix_hash is not None
-            else str(native.GTS_BUS_V9_PREFIX_HASH_HEX)
+            else (
+                str(native.GTS_BUS_V10_PREFIX_HASH_HEX)
+                if use_v10_bus
+                else str(native.GTS_BUS_V9_PREFIX_HASH_HEX)
+            )
         )
-        return {
+        dims_str = (
+            SAFETENSORS_DIMS_STR
+            if (self.schema_version == 9 and self.privileged_dim == PRIVILEGED_DIM and not self.use_v10_bus_tables)
+            else f"{ACTOR_OBS_DIM},{NUM_ENTITY_TOKENS},{TOKEN_FEAT_DIM},{ACTION_SPACE_SIZE},{self.privileged_dim},{STATIC_SEM_DIM}"
+        )
+        meta = {
             "arch": ARCH_V9_NAME,
             "vocab_hash": vh,
             "vocab_prefix_hash": prefix_h,
@@ -318,7 +342,7 @@ class RetaimNetV9Config:
             "schema_hash": enc_schema_h,
             "threat_bucket_prefix_hash": tb_ph,
             "gts_bus_prefix_hash": bus_ph,
-            "dims": SAFETENSORS_DIMS_STR,
+            "dims": dims_str,
             "d_model": str(self.d_model),
             "n_heads": str(self.n_heads),
             "n_layers": str(self.n_layers),
@@ -341,6 +365,9 @@ class RetaimNetV9Config:
             "id_emb_baked": "true" if id_emb_baked else "false",
             "weight_layout": "pytorch",
         }
+        if self.schema_version != 9:
+            meta["schema_version"] = str(self.schema_version)
+        return meta
 
 
 class FullBus96Pass(nn.Module):
@@ -632,6 +659,14 @@ class RetaimNetV9(nn.Module):
         if cfg.d_model % max(1, cfg.n_heads) != 0:
             raise ValueError(f"d_model={cfg.d_model} must be divisible by n_heads={cfg.n_heads}")
 
+        if cfg.schema_version not in (9, 10):
+            raise ValueError(f"RetaimNetV9 schema_version must be 9 or 10, got {cfg.schema_version}")
+        exp_priv = int(native.V10_PRIVILEGED_DIM) if cfg.schema_version == 10 else PRIVILEGED_DIM
+        if cfg.privileged_dim != exp_priv:
+            raise ValueError(
+                f"RetaimNetV9 schema_version={cfg.schema_version} requires privileged_dim={exp_priv}, got {cfg.privileged_dim}"
+            )
+
         self.cfg = cfg
         self._id_emb_baked = False
         d = cfg.d_model
@@ -642,11 +677,16 @@ class RetaimNetV9(nn.Module):
         self.ptr_scale = 1.0 / math.sqrt(PTR_DIM)
 
         # Non-persistent engine LUT buffers
+        use_v10_bus = cfg.use_v10_bus_tables or cfg.schema_version == 10
         dense_lut = torch.tensor(native.dense_to_vocab_lut(), dtype=torch.long)
         raw_sem = (
-            native.static_sem_v9_table()
-            if hasattr(native, "static_sem_v9_table")
-            else native.static_sem_table()
+            native.static_sem_v10_table()
+            if (use_v10_bus and hasattr(native, "static_sem_v10_table"))
+            else (
+                native.static_sem_v9_table()
+                if hasattr(native, "static_sem_v9_table")
+                else native.static_sem_table()
+            )
         )
         static_sem = torch.tensor(raw_sem, dtype=torch.float32).view(
             VOCAB_SIZE, STATIC_SEM_DIM
@@ -661,9 +701,13 @@ class RetaimNetV9(nn.Module):
         self.register_buffer("static_sem", static_sem, persistent=False)
         self.register_buffer("hl_bin_centers", hl_centers, persistent=False)
         self.register_buffer("mulligan_bits", mull_bits, persistent=False)
-        self.register_buffer("bus96_prio_feat", _build_bus96_prio_feat(), persistent=False)
+        self.register_buffer("bus96_prio_feat", _build_bus96_prio_feat(cfg.schema_version), persistent=False)
 
-        if cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_v9_tables"):
+        if use_v10_bus and cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_v10_tables"):
+            raw_prod, raw_cons = native.gts_bus_v10_tables()
+            bus_prod = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            bus_cons = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+        elif cfg.bus_channels == BUS_CHANNELS and hasattr(native, "gts_bus_v9_tables"):
             raw_prod, raw_cons = native.gts_bus_v9_tables()
             bus_prod = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
             bus_cons = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
@@ -782,13 +826,13 @@ class RetaimNetV9(nn.Module):
         self.pwin_fc1 = nn.Linear(d, d_pwin, bias=True)
         self.pwin_fc2 = nn.Linear(d_pwin, 1, bias=True)
         self.belief_fc1 = nn.Linear(d, d, bias=True)
-        self.belief_fc2 = nn.Linear(d, PRIVILEGED_DIM, bias=True)
+        self.belief_fc2 = nn.Linear(d, cfg.privileged_dim, bias=True)
         static_in_dim = d if cfg.use_r0_deck_compiler else (EMB_DIM + STATIC_SEM_DIM) * 2
         self.belief_static_fc1 = nn.Linear(static_in_dim, 64, bias=True)
-        self.belief_static_fc2 = nn.Linear(64, PRIVILEGED_DIM, bias=True)
+        self.belief_static_fc2 = nn.Linear(64, cfg.privileged_dim, bias=True)
 
         # Critic & training-only heads (pruned pmp_lambda, hji_cbf, v_jump!)
-        self.critic_fc1 = nn.Linear(d + PRIVILEGED_DIM, d, bias=True)
+        self.critic_fc1 = nn.Linear(d + cfg.privileged_dim, d, bias=True)
         self.critic_hl = nn.Linear(d, HL_NUM_BINS, bias=True)
         self.critic_win = nn.Linear(d, 1, bias=True)
         self.critic_win_iaac = nn.Linear(d, 1, bias=True)
@@ -1831,8 +1875,13 @@ def export_safetensors_v9(
             tb_v = native.compute_threat_bucket_prefix_hash_py(vocab_active_len - 1)
             if tb_v is not None:
                 eff_tb_ph = f"{int(tb_v):#018x}"
-        if eff_bus_ph is None and hasattr(native, "compute_gts_bus_v9_prefix_hash_py"):
-            bus_v = native.compute_gts_bus_v9_prefix_hash_py(vocab_active_len - 1)
+        bus_hash_fn = (
+            getattr(native, "compute_gts_bus_v10_prefix_hash_py", None)
+            if (cfg.use_v10_bus_tables or cfg.schema_version == 10)
+            else getattr(native, "compute_gts_bus_v9_prefix_hash_py", None)
+        )
+        if eff_bus_ph is None and bus_hash_fn is not None:
+            bus_v = bus_hash_fn(vocab_active_len - 1)
             if bus_v is not None:
                 eff_bus_ph = f"{int(bus_v):#018x}"
 
@@ -1919,6 +1968,12 @@ def load_and_verify_safetensors_v9(
                     raise ValueError(
                         f"Safetensors v9 metadata mismatch for `{key}` in {p}: got={got!r} expected={exp!r}"
                     )
+            got_sv = meta.get("schema_version", "9")
+            exp_sv = str(cfg.schema_version)
+            if got_sv != exp_sv:
+                raise ValueError(
+                    f"Safetensors v9 metadata mismatch for `schema_version` in {p}: got={got_sv!r} expected={exp_sv!r}"
+                )
         state_dict: dict[str, torch.Tensor] = {}
         for k in f.keys():  # noqa: SIM118
             t = f.get_tensor(k)

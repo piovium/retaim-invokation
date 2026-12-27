@@ -60,8 +60,8 @@ const MODIFY_DAMAGE_BITS: u64 = TriggerOn::ModifyDamage0.bit()
     | TriggerOn::ModifyDamage2.bit()
     | TriggerOn::ModifyDamage3.bit();
 
-const NUM_V2_CHARS: usize = REGISTRY_V2.characters.len();
-const NUM_V2_ENTITIES: usize = REGISTRY_V2.entities.len();
+pub(crate) const NUM_V2_CHARS: usize = REGISTRY_V2.characters.len();
+pub(crate) const NUM_V2_ENTITIES: usize = REGISTRY_V2.entities.len();
 const NUM_V2_SKILLS: usize = REGISTRY_V2.skills.len();
 
 pub const MAX_ENCODED_HANDS: usize = 10;
@@ -211,38 +211,38 @@ const _: () = assert!(ACTOR_OBS_DIM == 2448);
 const _: () = assert!(PRIVILEGED_DIM == 64);
 
 // Reciprocal constants to avoid IEEE-754 non-power-of-two `divss` instructions in hot encoding loops.
-const INV_3: f32 = 1.0 / 3.0;
-const INV_5: f32 = 1.0 / 5.0;
-const INV_6: f32 = 1.0 / 6.0;
-const INV_10: f32 = 1.0 / 10.0;
+pub(crate) const INV_3: f32 = 1.0 / 3.0;
+pub(crate) const INV_5: f32 = 1.0 / 5.0;
+pub(crate) const INV_6: f32 = 1.0 / 6.0;
+pub(crate) const INV_10: f32 = 1.0 / 10.0;
 const INV_11: f32 = 1.0 / 11.0;
-const INV_12: f32 = 1.0 / 12.0;
+pub(crate) const INV_12: f32 = 1.0 / 12.0;
 const INV_14: f32 = 1.0 / 14.0;
 const INV_15: f32 = 1.0 / 15.0;
-const INV_30: f32 = 1.0 / 30.0;
+pub(crate) const INV_30: f32 = 1.0 / 30.0;
 
 // Packed entity flag bits (`ENTITY_PACKED_LUT[i][3]`)
-const EF_FAST: u8 = 1 << 0;
-const EF_FOOD: u8 = 1 << 1;
-const EF_LEGEND: u8 = 1 << 2;
-const EF_SHIELD: u8 = 1 << 3;
-const EF_END_PHASE: u8 = 1 << 4;
-const EF_COST_MOD: u8 = 1 << 5;
-const EF_DMG_MOD: u8 = 1 << 6;
+pub(crate) const EF_FAST: u8 = 1 << 0;
+pub(crate) const EF_FOOD: u8 = 1 << 1;
+pub(crate) const EF_LEGEND: u8 = 1 << 2;
+pub(crate) const EF_SHIELD: u8 = 1 << 3;
+pub(crate) const EF_END_PHASE: u8 = 1 << 4;
+pub(crate) const EF_COST_MOD: u8 = 1 << 5;
+pub(crate) const EF_DMG_MOD: u8 = 1 << 6;
 const EF_NIGHTSOUL: u8 = 1 << 7;
 
 // Packed entity secondary flag bits (`ENTITY_PACKED_LUT[i][6]`)
 const LF_AFTER_SKILL: u8 = 1 << 0;
-const LF_SWITCH_MOD: u8 = 1 << 1;
+pub(crate) const LF_SWITCH_MOD: u8 = 1 << 1;
 const LF_DISABLE_SKILL: u8 = 1 << 2;
 const LF_PREPARED_SKILL: u8 = 1 << 3;
-const LF_ONGOING: u8 = 1 << 4;
+pub(crate) const LF_ONGOING: u8 = 1 << 4;
 const LF_IS_PLACE: u8 = 1 << 5;
 const LF_HAS_USAGE: u8 = 1 << 6;
 const LF_HAS_DURATION: u8 = 1 << 7;
 
 // Packed byte `[4]`: low nibble = kind_bucket (0..=9), upper nibble = target_bank (0..=5)
-const KIND_MASK: u8 = 0x0F;
+pub(crate) const KIND_MASK: u8 = 0x0F;
 const BANK_SHIFT: u8 = 4;
 
 // Reclaimed packed entity metadata bits (`ENTITY_PACKED_LUT[i][8]`)
@@ -532,7 +532,7 @@ const fn pack_skill_const(sk: &SkillDefV2) -> u16 {
         | ((flags as u16) << 9)
 }
 
-static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
+pub(crate) static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
     let mut table = [[0u8; 10]; NUM_V2_ENTITIES];
     let mut i = 0;
     while i < NUM_V2_ENTITIES {
@@ -542,7 +542,7 @@ static ENTITY_PACKED_LUT: [[u8; 10]; NUM_V2_ENTITIES] = {
     table
 };
 
-static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
+pub(crate) static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
     let mut table = [0u16; NUM_V2_SKILLS];
     let mut i = 0;
     while i < NUM_V2_SKILLS {
@@ -552,7 +552,7 @@ static SKILL_PACKED_LUT: [u16; NUM_V2_SKILLS] = {
     table
 };
 
-static CHAR_ELEM_LUT: [u8; NUM_V2_CHARS] = {
+pub(crate) static CHAR_ELEM_LUT: [u8; NUM_V2_CHARS] = {
     let mut table = [0u8; NUM_V2_CHARS];
     let mut i = 0;
     while i < NUM_V2_CHARS {
@@ -566,7 +566,7 @@ static CHAR_ELEM_LUT: [u8; NUM_V2_CHARS] = {
 };
 
 /// 256-byte 4-bit nibble LUT for branchless SIMD-friendly `u128 -> [f32; ACTION_SPACE_SIZE]` expansion.
-static NIBBLE_F32_LUT: [[f32; 4]; 16] = {
+pub(crate) static NIBBLE_F32_LUT: [[f32; 4]; 16] = {
     let mut table = [[0.0f32; 4]; 16];
     let mut n = 0usize;
     while n < 16 {
@@ -628,7 +628,7 @@ const HAND_SLOT_LUT: [f32; MAX_ENCODED_HANDS] = [
 ];
 
 /// Branchless history token-ID namespace offset indexed by `entry.kind & 7`.
-const HISTORY_ID_BASE: [i32; 8] = [
+pub(crate) const HISTORY_ID_BASE: [i32; 8] = [
     0,
     SKILL_ID_BASE,
     ENTITY_ID_BASE,
@@ -639,7 +639,7 @@ const HISTORY_ID_BASE: [i32; 8] = [
     0,
 ];
 
-const ZERO_ROW: [f32; TOKEN_FEAT_DIM] = [0.0; TOKEN_FEAT_DIM];
+pub(crate) const ZERO_ROW: [f32; TOKEN_FEAT_DIM] = [0.0; TOKEN_FEAT_DIM];
 
 #[inline(always)]
 fn bit_f32(flags: u8, mask: u8) -> f32 {
@@ -647,7 +647,7 @@ fn bit_f32(flags: u8, mask: u8) -> f32 {
 }
 
 #[inline(always)]
-fn entity_packed(reg: &RegistryV2, is_v2_reg: bool, def_idx: u16) -> [u8; 10] {
+pub(crate) fn entity_packed(reg: &RegistryV2, is_v2_reg: bool, def_idx: u16) -> [u8; 10] {
     if is_v2_reg {
         ENTITY_PACKED_LUT[def_idx as usize]
     } else {
@@ -656,11 +656,49 @@ fn entity_packed(reg: &RegistryV2, is_v2_reg: bool, def_idx: u16) -> [u8; 10] {
 }
 
 #[inline(always)]
-fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> u16 {
+pub(crate) fn skill_packed(reg: &RegistryV2, is_v2_reg: bool, skill_idx: u16) -> u16 {
     if is_v2_reg {
         SKILL_PACKED_LUT[skill_idx as usize]
     } else {
         pack_skill_const(&reg.skills[skill_idx as usize])
+    }
+}
+
+#[inline(always)]
+fn entity_elem_feat<const V10: bool>(
+    reg: &RegistryV2,
+    is_v2_reg: bool,
+    def_idx: u16,
+    pk: [u8; 10],
+    v9_scale: f32,
+) -> f32 {
+    if V10 {
+        f32::from(crate::encoder_v10::entity_v10_meta(reg, is_v2_reg, def_idx) & 0x0F) * 0.125
+    } else {
+        (pk[5] & EF2_ELEM_MASK) as f32 * v9_scale
+    }
+}
+
+#[inline(always)]
+pub(crate) fn char_disp_energy(reg: &RegistryV2, ch: &crate::v2::state::CharInst) -> (i32, i32) {
+    let valid_def = usize::from(ch.def_idx) < reg.characters.len();
+    if valid_def && reg.characters[ch.def_idx as usize].special_energy_var != u8::MAX {
+        let cdef = &reg.characters[ch.def_idx as usize];
+        let mut se = 0i32;
+        let mut extra_idx = 0usize;
+        for vc in cdef.var_configs {
+            if is_core_char_var_id(vc.var_id) {
+                continue;
+            }
+            if vc.var_id == cdef.special_energy_var {
+                se = ch.extra_vars.get(extra_idx).copied().unwrap_or(0);
+                break;
+            }
+            extra_idx += 1;
+        }
+        (se, cdef.special_energy_max)
+    } else {
+        (ch.energy, ch.max_energy)
     }
 }
 
@@ -865,7 +903,7 @@ fn read_visible_var(vars: &[i32], vis_slot: u8) -> i32 {
 /// secondary reconciled `description_dictionary` counters with zero overwrite).
 /// Never exposes raw non-visible `vars[1..2]`.
 #[inline(always)]
-fn wire_safe_entity_vars(
+fn wire_safe_entity_vars<const V10: bool>(
     ed: &EntityDefV2,
     vars: &[i32],
     vis_slot: u8,
@@ -887,7 +925,15 @@ fn wire_safe_entity_vars(
                 continue;
             }
             VAR_HINTICON => {
-                hint_icon = norm_var(val);
+                hint_icon = if V10 {
+                    if (1..=9).contains(&val) {
+                        (val as f32) * INV_10
+                    } else {
+                        0.0
+                    }
+                } else {
+                    norm_var(val)
+                };
                 continue;
             }
             // Priority mirrors `retaim-proto/src/entity_vars.rs`:
@@ -951,6 +997,27 @@ fn has_combat_event_effectless(reg: &RegistryV2, p: &PlayerStateV2) -> bool {
 /// and live server inference (`retaim-proto`) for 0.0 ULP bit-exact train-serve parity.
 #[inline]
 pub fn encode_actor_features(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    history: &[HistoryEntry],
+    legal_bits: u128,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+) {
+    encode_actor_features_impl::<false>(
+        reg,
+        state,
+        history,
+        legal_bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+    );
+}
+
+#[inline]
+pub(crate) fn encode_actor_features_impl<const V10: bool>(
     reg: &RegistryV2,
     state: &GameStateV2,
     history: &[HistoryEntry],
@@ -1269,7 +1336,7 @@ pub fn encode_actor_features(
             kind_bucket as f32 * INV_6,
             cost_delta as f32 * INV_3,
             HAND_SLOT_LUT[h],
-            (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
+            entity_elem_feat::<V10>(reg, is_v2_reg, hc.def_idx, pk, INV_5),
             bit_f32(flags, EF_LEGEND),
             f32::from(u8::from(hc.is_revealed)),
             f32::from(u8::from(is_non_initial)),
@@ -1309,7 +1376,7 @@ pub fn encode_actor_features(
     );
 
     // 2d. My 4 supports [21..25]
-    encode_supports(
+    encode_supports::<V10>(
         reg,
         p_me,
         true,
@@ -1320,7 +1387,7 @@ pub fn encode_actor_features(
     );
 
     // 2e. Opp 4 summons [25..29]
-    encode_summons(
+    encode_summons::<V10>(
         reg,
         p_opp,
         false,
@@ -1385,7 +1452,7 @@ pub fn encode_actor_features(
 
     // ---- 3. Context 64 Tokens [32..96] ----
     // 3a. SelectCard candidates [32..37] (NEVER encodes SelectCard.kind!)
-    encode_select_candidates(
+    encode_select_candidates::<V10>(
         reg,
         state,
         is_v2_reg,
@@ -1395,7 +1462,7 @@ pub fn encode_actor_features(
     );
 
     // 3b. My 4 summons [37..41] (5th pointer bank!)
-    encode_summons(
+    encode_summons::<V10>(
         reg,
         p_me,
         true,
@@ -1406,7 +1473,7 @@ pub fn encode_actor_features(
     );
 
     // 3c. Opp 4 supports [41..45]
-    encode_supports(
+    encode_supports::<V10>(
         reg,
         p_opp,
         false,
@@ -1427,7 +1494,7 @@ pub fn encode_actor_features(
     );
 
     // 3e. My 8 + Opp 8 combat statuses [49..65]
-    encode_combat_statuses(
+    encode_combat_statuses::<V10>(
         reg,
         p_me,
         true,
@@ -1436,7 +1503,7 @@ pub fn encode_actor_features(
         token_ids_out,
         MY_COMBAT_STATUS_TOK_START,
     );
-    encode_combat_statuses(
+    encode_combat_statuses::<V10>(
         reg,
         p_opp,
         false,
@@ -1447,7 +1514,7 @@ pub fn encode_actor_features(
     );
 
     // 3f. My 6 + Opp 6 unified character entities [65..77] (status-first, stateful/unslotted Equipment fallback)
-    encode_char_statuses(
+    encode_char_statuses::<V10>(
         reg,
         p_me,
         true,
@@ -1458,7 +1525,7 @@ pub fn encode_actor_features(
         MY_CHARS_TOK_START,
         MY_CHAR_STATUS_TOK_START,
     );
-    encode_char_statuses(
+    encode_char_statuses::<V10>(
         reg,
         p_opp,
         false,
@@ -1471,7 +1538,7 @@ pub fn encode_actor_features(
     );
 
     // 3g. Publicly revealed opponent hand cards [77..81] (strictly `is_revealed == true`, ZERO hand vars)
-    encode_opp_known_hand(
+    encode_opp_known_hand::<V10>(
         reg,
         p_opp,
         state.round,
@@ -1482,15 +1549,44 @@ pub fn encode_actor_features(
         OPP_KNOWN_HAND_TOK_START,
     );
 
-    // 3h. Recent 14 observable action history tokens [81..95]
-    encode_history(
-        history,
-        me as u8,
-        state.round,
-        actor_out,
-        token_ids_out,
-        HISTORY_TOK_START,
-    );
+    // 3h. v9: Recent 14 history tokens [81..95]; v10 Option S1a: standby bursts [81..85] + 10 history [85..95]
+    if V10 {
+        crate::encoder_v10::encode_standby_bursts(
+            reg,
+            p_me,
+            true,
+            is_v2_reg,
+            actor_out,
+            token_ids_out,
+            crate::encoder_v10::V10_MY_STANDBY_BURSTS_TOK_START,
+        );
+        crate::encoder_v10::encode_standby_bursts(
+            reg,
+            p_opp,
+            false,
+            is_v2_reg,
+            actor_out,
+            token_ids_out,
+            crate::encoder_v10::V10_OPP_STANDBY_BURSTS_TOK_START,
+        );
+        crate::encoder_v10::encode_history_v10(
+            history,
+            me as u8,
+            state.round,
+            actor_out,
+            token_ids_out,
+            crate::encoder_v10::V10_HISTORY_TOK_START,
+        );
+    } else {
+        encode_history(
+            history,
+            me as u8,
+            state.round,
+            actor_out,
+            token_ids_out,
+            HISTORY_TOK_START,
+        );
+    }
 
     // 3i. Opp deck summary [95] (strictly public: pile len & legend_used — NO hidden pile/removed peek!)
     encode_deck_summary(
@@ -1706,25 +1802,7 @@ fn encode_characters(
         } else {
             0
         };
-        let (disp_energy, disp_max_energy) =
-            if valid_def && reg.characters[ch.def_idx as usize].special_energy_var != u8::MAX {
-                let cdef = &reg.characters[ch.def_idx as usize];
-                let mut se = 0i32;
-                let mut extra_idx = 0usize;
-                for vc in cdef.var_configs {
-                    if is_core_char_var_id(vc.var_id) {
-                        continue;
-                    }
-                    if vc.var_id == cdef.special_energy_var {
-                        se = ch.extra_vars.get(extra_idx).copied().unwrap_or(0);
-                        break;
-                    }
-                    extra_idx += 1;
-                }
-                (se, cdef.special_energy_max)
-            } else {
-                (ch.energy, ch.max_energy)
-            };
+        let (disp_energy, disp_max_energy) = char_disp_energy(reg, ch);
 
         // Multi-hot Aura (`CryoDendro = 113 / 0x71` sets BOTH Cryo and Dendro!)
         let aura = ch.aura as u8;
@@ -1776,7 +1854,7 @@ fn encode_characters(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn write_skill_token(
+pub(crate) fn write_skill_token(
     reg: &RegistryV2,
     sidx: u16,
     slot_idx: usize,
@@ -1965,7 +2043,7 @@ fn encode_opp_active_skills(
 /// Encode up to 5 `WaitingV2::SelectCard` candidates (`candidates[0..5]`).
 /// NEVER encodes `SelectCard.kind` (hardcoded `0` on wire).
 #[inline]
-fn encode_select_candidates(
+fn encode_select_candidates<const V10: bool>(
     reg: &RegistryV2,
     state: &GameStateV2,
     is_v2_reg: bool,
@@ -2010,7 +2088,7 @@ fn encode_select_candidates(
             bit_f32(flags, EF_FOOD),
             kind_bucket as f32 * INV_6,
             (i as f32) * INV_5,
-            (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
+            entity_elem_feat::<V10>(reg, is_v2_reg, def_idx, pk, INV_5),
             bit_f32(flags, EF_LEGEND),
             bit_f32(flags, EF_COST_MOD),
             bit_f32(flags, EF_DMG_MOD),
@@ -2038,7 +2116,7 @@ fn encode_select_candidates(
 }
 
 #[inline]
-fn encode_summons(
+fn encode_summons<const V10: bool>(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     is_me: bool,
@@ -2056,12 +2134,12 @@ fn encode_summons(
         let ed = &reg.entities[sm.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, sm.def_idx);
         let (vis, has_upr, hint_icon, desc_counter, desc_secondary) =
-            wire_safe_entity_vars(ed, &sm.vars, pk[9]);
+            wire_safe_entity_vars::<V10>(ed, &sm.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
             vis,
-            (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
+            entity_elem_feat::<V10>(reg, is_v2_reg, sm.def_idx, pk, 0.125),
             bit_f32(pk[3], EF_END_PHASE),
             bit_f32(pk[3], EF_SHIELD),
             bit_f32(pk[3], EF_DMG_MOD),
@@ -2094,7 +2172,7 @@ fn encode_summons(
 }
 
 #[inline]
-fn encode_supports(
+fn encode_supports<const V10: bool>(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     is_me: bool,
@@ -2112,7 +2190,7 @@ fn encode_supports(
         let ed = &reg.entities[sp.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, sp.def_idx);
         let (vis, has_upr, hint_icon, desc_counter, desc_secondary) =
-            wire_safe_entity_vars(ed, &sp.vars, pk[9]);
+            wire_safe_entity_vars::<V10>(ed, &sp.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
@@ -2150,7 +2228,7 @@ fn encode_supports(
 }
 
 #[inline]
-fn encode_combat_statuses(
+fn encode_combat_statuses<const V10: bool>(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     is_me: bool,
@@ -2169,7 +2247,7 @@ fn encode_combat_statuses(
         let ed = &reg.entities[cs.def_idx as usize];
         let pk = entity_packed(reg, is_v2_reg, cs.def_idx);
         let (vis, has_upr, hint_icon, desc_counter, desc_secondary) =
-            wire_safe_entity_vars(ed, &cs.vars, pk[9]);
+            wire_safe_entity_vars::<V10>(ed, &cs.vars, pk[9]);
         let row: [f32; TOKEN_FEAT_DIM] = [
             1.0,
             side,
@@ -2181,7 +2259,7 @@ fn encode_combat_statuses(
             bit_f32(pk[6], LF_AFTER_SKILL),
             bit_f32(pk[6], LF_SWITCH_MOD),
             bit_f32(pk[6], LF_HAS_DURATION),
-            (pk[5] & EF2_ELEM_MASK) as f32 * 0.125,
+            entity_elem_feat::<V10>(reg, is_v2_reg, cs.def_idx, pk, 0.125),
             has_upr,
             hint_icon,
             desc_counter,
@@ -2208,7 +2286,7 @@ fn encode_combat_statuses(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn encode_char_statuses(
+fn encode_char_statuses<const V10: bool>(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     is_me: bool,
@@ -2257,7 +2335,7 @@ fn encode_char_statuses(
                 let base = GLOBAL_FEAT_DIM + tok * TOKEN_FEAT_DIM;
                 token_ids_out[tok] = ENTITY_ID_BASE + i32::from(ce.def_idx);
                 let (vis, has_upr, hint_icon, desc_counter, desc_secondary) =
-                    wire_safe_entity_vars(ed, &ce.vars, pk[9]);
+                    wire_safe_entity_vars::<V10>(ed, &ce.vars, pk[9]);
                 let row: [f32; TOKEN_FEAT_DIM] = [
                     1.0,
                     side,
@@ -2301,7 +2379,7 @@ fn encode_char_statuses(
 /// Zero hidden-info leak: skips all unrevealed cards and NEVER reads hand `vars` or `not_initial`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn encode_opp_known_hand(
+fn encode_opp_known_hand<const V10: bool>(
     reg: &RegistryV2,
     p_opp: &PlayerStateV2,
     cur_round: u16,
@@ -2337,7 +2415,7 @@ fn encode_opp_known_hand(
             bit_f32(flags, EF_FOOD),
             kind_bucket as f32 * INV_6,
             (h as f32) * INV_10,
-            (pk[5] & EF2_ELEM_MASK) as f32 * INV_5,
+            entity_elem_feat::<V10>(reg, is_v2_reg, hc.def_idx, pk, INV_5),
             bit_f32(flags, EF_LEGEND),
             bit_f32(flags, EF_COST_MOD),
             bit_f32(flags, EF_DMG_MOD),
@@ -3233,8 +3311,10 @@ mod tests {
             },
         ];
         const REV: [VarConfig; 3] = [FWD[2], FWD[1], FWD[0]];
-        let (vis_f, upr_f, hi_f, p_f, s_f) = wire_safe_entity_vars(&make_ed(&FWD), &[2, 4, 7], 0);
-        let (vis_r, upr_r, hi_r, p_r, s_r) = wire_safe_entity_vars(&make_ed(&REV), &[7, 4, 2], 2);
+        let (vis_f, upr_f, hi_f, p_f, s_f) =
+            wire_safe_entity_vars::<false>(&make_ed(&FWD), &[2, 4, 7], 0);
+        let (vis_r, upr_r, hi_r, p_r, s_r) =
+            wire_safe_entity_vars::<false>(&make_ed(&REV), &[7, 4, 2], 2);
         assert_eq!((vis_f, upr_f, hi_f), (0.5, 0.0, 0.0));
         assert_eq!((p_f, s_f), (1.0, 1.75));
         assert_eq!(
@@ -3244,7 +3324,7 @@ mod tests {
 
         // Single non-visible counter stays in primary with secondary == 0.0
         const SINGLE: [VarConfig; 2] = [FWD[0], FWD[2]];
-        let (_, _, _, p_s, s_s) = wire_safe_entity_vars(&make_ed(&SINGLE), &[2, 5], 0);
+        let (_, _, _, p_s, s_s) = wire_safe_entity_vars::<false>(&make_ed(&SINGLE), &[2, 5], 0);
         assert_eq!((p_s, s_s), (1.25, 0.0));
 
         // Non-desc non-visible var never leaks into either primary or secondary
@@ -3258,7 +3338,7 @@ mod tests {
                 recreate: RecreateBehavior::Default,
             },
         ];
-        let (_, _, _, p_h, s_h) = wire_safe_entity_vars(&make_ed(&HIDDEN), &[2, 19], 0);
+        let (_, _, _, p_h, s_h) = wire_safe_entity_vars::<false>(&make_ed(&HIDDEN), &[2, 19], 0);
         assert_eq!((p_h, s_h), (0.0, 0.0));
     }
 

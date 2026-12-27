@@ -461,7 +461,7 @@ class TestV10BatchB(unittest.TestCase):
         last_top_a: list[torch.Tensor] = []
         orig_alloc = ca_mod._alloc_eval_host
 
-        def _fake_alloc(nk: int):
+        def _fake_alloc(nk: int, priv_dim: int | None = None):
             c_buf = {
                 "obs": torch.zeros((nk, native.ACTOR_OBS_DIM)),
                 "tok": torch.zeros((nk, native.NUM_ENTITY_TOKENS), dtype=torch.int32),

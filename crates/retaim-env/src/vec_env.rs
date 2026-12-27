@@ -20,6 +20,9 @@ use retaim_core::encoder::{
     OPP_DECK_TOK_IDX, OPP_HAND_SLOTS, PRIVILEGED_DIM, TOKEN_FEAT_DIM, encode_my_deck_ids,
     encode_observation_f32_mask_with_bits, encode_opp_hand_ids,
 };
+use retaim_core::encoder_v10::{
+    V10_PRIVILEGED_DIM, V10_SCHEMA_VERSION, encode_observation_f32_mask_with_bits_v10,
+};
 use retaim_core::rng::MinStdRng;
 use retaim_core::search::search_best_action;
 use retaim_core::v2::game::GameV2;
@@ -831,6 +834,7 @@ fn fill_dummy_f32(
 
 #[inline]
 fn encode_game_bf16(
+    schema_version: u8,
     game: &GameV2,
     legal_bits: u128,
     a_dst: &mut [u16],
@@ -840,23 +844,39 @@ fn encode_game_bf16(
     m_out: &mut [f32],
 ) {
     let mut a_tmp = [0.0f32; ACTOR_OBS_DIM];
-    let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
-    let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
-        &REGISTRY_V2,
-        game,
-        legal_bits,
-        &mut a_tmp,
-        t_out.try_into().unwrap(),
-        eq_out.try_into().unwrap(),
-        &mut c_tmp,
-        m_out.try_into().unwrap(),
-    );
+    if schema_version == V10_SCHEMA_VERSION {
+        let mut c_tmp = [0.0f32; V10_PRIVILEGED_DIM];
+        let _ = encode_observation_f32_mask_with_bits_v10(
+            &REGISTRY_V2,
+            game,
+            legal_bits,
+            &mut a_tmp,
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            &mut c_tmp,
+            m_out.try_into().unwrap(),
+        );
+        pack_f32_to_bf16_u16(&c_tmp, c_dst);
+    } else {
+        let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
+        let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+            &REGISTRY_V2,
+            game,
+            legal_bits,
+            &mut a_tmp,
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            &mut c_tmp,
+            m_out.try_into().unwrap(),
+        );
+        pack_f32_to_bf16_u16(&c_tmp, c_dst);
+    }
     pack_f32_to_bf16_u16(&a_tmp, a_dst);
-    pack_f32_to_bf16_u16(&c_tmp, c_dst);
 }
 
 #[inline]
 fn encode_game_f32(
+    schema_version: u8,
     game: &GameV2,
     legal_bits: u128,
     a_dst: &mut [f32],
@@ -865,20 +885,34 @@ fn encode_game_f32(
     c_dst: &mut [f32],
     m_out: &mut [f32],
 ) {
-    let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
-        &REGISTRY_V2,
-        game,
-        legal_bits,
-        a_dst.try_into().unwrap(),
-        t_out.try_into().unwrap(),
-        eq_out.try_into().unwrap(),
-        c_dst.try_into().unwrap(),
-        m_out.try_into().unwrap(),
-    );
+    if schema_version == V10_SCHEMA_VERSION {
+        let _ = encode_observation_f32_mask_with_bits_v10(
+            &REGISTRY_V2,
+            game,
+            legal_bits,
+            a_dst.try_into().unwrap(),
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            c_dst.try_into().unwrap(),
+            m_out.try_into().unwrap(),
+        );
+    } else {
+        let _ = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+            &REGISTRY_V2,
+            game,
+            legal_bits,
+            a_dst.try_into().unwrap(),
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            c_dst.try_into().unwrap(),
+            m_out.try_into().unwrap(),
+        );
+    }
 }
 
 #[inline]
 fn encode_slot_bf16(
+    schema_version: u8,
     slot: &mut EnvSlot,
     a_dst: &mut [u16],
     t_out: &mut [i32],
@@ -887,23 +921,39 @@ fn encode_slot_bf16(
     m_out: &mut [f32],
 ) {
     let mut a_tmp = [0.0f32; ACTOR_OBS_DIM];
-    let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
-    slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
-        &REGISTRY_V2,
-        &slot.game,
-        slot.legal_bits,
-        &mut a_tmp,
-        t_out.try_into().unwrap(),
-        eq_out.try_into().unwrap(),
-        &mut c_tmp,
-        m_out.try_into().unwrap(),
-    );
+    if schema_version == V10_SCHEMA_VERSION {
+        let mut c_tmp = [0.0f32; V10_PRIVILEGED_DIM];
+        slot.legal_bits = encode_observation_f32_mask_with_bits_v10(
+            &REGISTRY_V2,
+            &slot.game,
+            slot.legal_bits,
+            &mut a_tmp,
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            &mut c_tmp,
+            m_out.try_into().unwrap(),
+        );
+        pack_f32_to_bf16_u16(&c_tmp, c_dst);
+    } else {
+        let mut c_tmp = [0.0f32; PRIVILEGED_DIM];
+        slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+            &REGISTRY_V2,
+            &slot.game,
+            slot.legal_bits,
+            &mut a_tmp,
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            &mut c_tmp,
+            m_out.try_into().unwrap(),
+        );
+        pack_f32_to_bf16_u16(&c_tmp, c_dst);
+    }
     pack_f32_to_bf16_u16(&a_tmp, a_dst);
-    pack_f32_to_bf16_u16(&c_tmp, c_dst);
 }
 
 #[inline]
 fn encode_slot_f32(
+    schema_version: u8,
     slot: &mut EnvSlot,
     a_dst: &mut [f32],
     t_out: &mut [i32],
@@ -911,16 +961,29 @@ fn encode_slot_f32(
     c_dst: &mut [f32],
     m_out: &mut [f32],
 ) {
-    slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
-        &REGISTRY_V2,
-        &slot.game,
-        slot.legal_bits,
-        a_dst.try_into().unwrap(),
-        t_out.try_into().unwrap(),
-        eq_out.try_into().unwrap(),
-        c_dst.try_into().unwrap(),
-        m_out.try_into().unwrap(),
-    );
+    if schema_version == V10_SCHEMA_VERSION {
+        slot.legal_bits = encode_observation_f32_mask_with_bits_v10(
+            &REGISTRY_V2,
+            &slot.game,
+            slot.legal_bits,
+            a_dst.try_into().unwrap(),
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            c_dst.try_into().unwrap(),
+            m_out.try_into().unwrap(),
+        );
+    } else {
+        slot.legal_bits = retaim_core::encoder::encode_observation_f32_mask_with_bits(
+            &REGISTRY_V2,
+            &slot.game,
+            slot.legal_bits,
+            a_dst.try_into().unwrap(),
+            t_out.try_into().unwrap(),
+            eq_out.try_into().unwrap(),
+            c_dst.try_into().unwrap(),
+            m_out.try_into().unwrap(),
+        );
+    }
 }
 
 pub struct RustBatchEnv {
@@ -938,6 +1001,7 @@ pub struct RustBatchEnv {
     lethal_ring: Vec<LethalCandidate>,
     lethal_seen_total: u64,
     lethal_rng: MinStdRng,
+    schema_version: u8,
 }
 
 impl RustBatchEnv {
@@ -994,6 +1058,32 @@ impl RustBatchEnv {
             lethal_ring: Vec::new(),
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
+            schema_version: 9,
+        }
+    }
+
+    #[inline]
+    pub fn set_schema_version(&mut self, version: u8) -> Result<(), String> {
+        if version != 9 && version != V10_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported schema_version {version} (expected 9 or 10)"
+            ));
+        }
+        self.schema_version = version;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn schema_version(&self) -> u8 {
+        self.schema_version
+    }
+
+    #[inline]
+    pub fn priv_dim(&self) -> usize {
+        if self.schema_version == V10_SCHEMA_VERSION {
+            V10_PRIVILEGED_DIM
+        } else {
+            PRIVILEGED_DIM
         }
     }
 
@@ -1050,6 +1140,7 @@ impl RustBatchEnv {
             lethal_ring: Vec::new(),
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
+            schema_version: 9,
         }
     }
 
@@ -1120,6 +1211,7 @@ impl RustBatchEnv {
             lethal_ring: Vec::new(),
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
+            schema_version: 9,
         }
     }
 
@@ -1237,6 +1329,8 @@ impl RustBatchEnv {
     /// Encode current state of all environments directly into caller-owned slices.
     pub fn encode_all_into_slices(&mut self, out: &mut EnvStepSlices<'_>) {
         let len = self.envs.len();
+        let sv = self.schema_version;
+        let priv_dim = self.priv_dim();
         assert_eq!(out.next_actors.len(), len);
         out.rewards.fill(0.0);
         out.dones.fill(0);
@@ -1255,7 +1349,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.cur_rounds.par_iter_mut())
@@ -1276,7 +1370,7 @@ impl RustBatchEnv {
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
                             *cal = calc_char_alive_bits(&slot.game.state);
-                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_bf16(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1289,7 +1383,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.cur_rounds.par_iter_mut())
@@ -1310,7 +1404,7 @@ impl RustBatchEnv {
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
                             *cal = calc_char_alive_bits(&slot.game.state);
-                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_f32(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1343,6 +1437,8 @@ impl RustBatchEnv {
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
+        let sv = self.schema_version;
+        let priv_dim = self.priv_dim();
 
         let range_fin = range.clone();
         let mut range_c = range.clone();
@@ -1356,7 +1452,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.cur_rounds.par_iter_mut())
@@ -1378,7 +1474,7 @@ impl RustBatchEnv {
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
                             *cal = calc_char_alive_bits(&slot.game.state);
-                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_bf16(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1391,7 +1487,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.cur_rounds.par_iter_mut())
@@ -1413,7 +1509,7 @@ impl RustBatchEnv {
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
                             *cal = calc_char_alive_bits(&slot.game.state);
-                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_f32(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1505,6 +1601,8 @@ impl RustBatchEnv {
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
+        let sv = self.schema_version;
+        let priv_dim = self.priv_dim();
 
         let step_logic = |slot: &mut EnvSlot,
                           act_idx: usize,
@@ -1610,7 +1708,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.rewards.par_iter_mut())
@@ -1680,7 +1778,7 @@ impl RustBatchEnv {
                                 slot, act_idx, n_act, rew, done, win_out, fin_round, fin_focus, cr,
                                 chp, cal, fhp, fal,
                             );
-                            encode_slot_bf16(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_bf16(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1694,7 +1792,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.rewards.par_iter_mut())
@@ -1764,7 +1862,7 @@ impl RustBatchEnv {
                                 slot, act_idx, n_act, rew, done, win_out, fin_round, fin_focus, cr,
                                 chp, cal, fhp, fal,
                             );
-                            encode_slot_f32(slot, a_out, t_out, eq_out, c_out, m_out);
+                            encode_slot_f32(sv, slot, a_out, t_out, eq_out, c_out, m_out);
                         },
                     );
             }
@@ -1777,6 +1875,10 @@ impl RustBatchEnv {
 
     /// Encode current state of all environments in-place without resetting (used after `paired_eval`).
     pub fn encode_all_into(&mut self, out: &mut StepBatchOut) {
+        assert_eq!(
+            self.schema_version, 9,
+            "StepBatchOut methods only support schema_version=9; use *_into_slices for v10"
+        );
         debug_assert_eq!(self.envs.len(), out.next_actors.len());
         out.rewards.fill(0.0);
         out.dones.fill(false);
@@ -1830,6 +1932,10 @@ impl RustBatchEnv {
 
     /// Reset a sub-range of environments in-place.
     pub fn reset_range_into(&mut self, range: std::ops::Range<usize>, out: &mut StepBatchOut) {
+        assert_eq!(
+            self.schema_version, 9,
+            "StepBatchOut methods only support schema_version=9; use *_into_slices for v10"
+        );
         debug_assert_eq!(range.len(), out.next_actors.len());
         out.rewards.fill(0.0);
         out.dones.fill(false);
@@ -1903,6 +2009,10 @@ impl RustBatchEnv {
         actions: &[usize],
         out: &mut StepBatchOut,
     ) {
+        assert_eq!(
+            self.schema_version, 9,
+            "StepBatchOut methods only support schema_version=9; use *_into_slices for v10"
+        );
         debug_assert_eq!(actions.len(), range.len());
         debug_assert_eq!(out.next_actors.len(), range.len());
         let shaping = self.hp_shaping;
@@ -2202,6 +2312,8 @@ impl RustBatchEnv {
 
         let envs = &self.envs[..num_roots];
         let nums = &*self.fast_op_nums;
+        let sv = self.schema_version;
+        let priv_dim = self.priv_dim();
 
         #[allow(clippy::too_many_arguments)]
         let write_pad = |root_actor: u8,
@@ -2318,7 +2430,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.rewards.par_iter_mut())
@@ -2454,7 +2566,8 @@ impl RustBatchEnv {
                                 match res {
                                     ProbeStepResult::Live { legal_bits } => {
                                         encode_game_bf16(
-                                            scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
+                                            sv, scratch, legal_bits, a_out, t_out, eq_out, c_out,
+                                            m_out,
                                         );
                                         encode_my_deck_ids(scratch, md_out.try_into().unwrap());
                                     }
@@ -2476,7 +2589,7 @@ impl RustBatchEnv {
                     .zip(actor_obs.par_chunks_exact_mut(ACTOR_OBS_DIM))
                     .zip(out.token_ids.par_chunks_exact_mut(NUM_ENTITY_TOKENS))
                     .zip(out.char_equip_ids.par_chunks_exact_mut(CHAR_EQUIP_SLOTS))
-                    .zip(critic_priv.par_chunks_exact_mut(PRIVILEGED_DIM))
+                    .zip(critic_priv.par_chunks_exact_mut(priv_dim))
                     .zip(out.action_mask_f32.par_chunks_exact_mut(ACTION_SPACE_SIZE))
                     .zip(out.next_actors.par_iter_mut())
                     .zip(out.rewards.par_iter_mut())
@@ -2612,7 +2725,8 @@ impl RustBatchEnv {
                                 match res {
                                     ProbeStepResult::Live { legal_bits } => {
                                         encode_game_f32(
-                                            scratch, legal_bits, a_out, t_out, eq_out, c_out, m_out,
+                                            sv, scratch, legal_bits, a_out, t_out, eq_out, c_out,
+                                            m_out,
                                         );
                                         encode_my_deck_ids(scratch, md_out.try_into().unwrap());
                                     }
@@ -3353,5 +3467,99 @@ mod tests {
                 sb.game.state.players[0].initial_pile_defs.as_slice()
             );
         }
+    }
+
+    #[test]
+    fn v10_schema_batch_env_encodes_priv96_f32_and_bf16() {
+        let n = 4usize;
+        let pool = DeckPool::builtin_meta();
+        let mut env = RustBatchEnv::with_decks(n, 202612, 0.0, pool, 0.0);
+        env.set_schema_version(V10_SCHEMA_VERSION).unwrap();
+        assert_eq!(env.schema_version(), 10);
+        assert_eq!(env.priv_dim(), 96);
+        assert!(env.set_schema_version(8).is_err());
+
+        let mut actor_f32 = vec![0.0f32; n * ACTOR_OBS_DIM];
+        let mut priv_f32 = vec![0.0f32; n * V10_PRIVILEGED_DIM];
+        let mut tok = vec![0i32; n * NUM_ENTITY_TOKENS];
+        let mut eq = vec![0i32; n * CHAR_EQUIP_SLOTS];
+        let mut mask = vec![0.0f32; n * ACTION_SPACE_SIZE];
+        let mut next_actors = vec![0u8; n];
+        let mut rewards = vec![0.0f32; n];
+        let mut dones = vec![0u8; n];
+        let mut winners = vec![0u8; n];
+        let mut fin_rounds = vec![0u16; n];
+        let mut fin_focus = vec![0u8; n];
+        let mut cur_rounds = vec![0u16; n];
+        let mut cur_hp = vec![0i16; n];
+        let mut cur_alive = vec![0u8; n];
+        let mut fin_hp = vec![0i16; n];
+        let mut fin_alive = vec![0u8; n];
+        {
+            let mut slices = EnvStepSlices {
+                obs: ObsOutSlices::F32 {
+                    actor_obs: &mut actor_f32,
+                    critic_priv: &mut priv_f32,
+                },
+                token_ids: &mut tok,
+                char_equip_ids: &mut eq,
+                action_mask_f32: &mut mask,
+                next_actors: &mut next_actors,
+                rewards: &mut rewards,
+                dones: &mut dones,
+                winners: &mut winners,
+                finished_rounds: &mut fin_rounds,
+                finished_focus_seat: &mut fin_focus,
+                cur_rounds: &mut cur_rounds,
+                cur_hp_diff_p0: &mut cur_hp,
+                cur_char_alive_bits: &mut cur_alive,
+                finished_hp_diff_p0: &mut fin_hp,
+                finished_char_alive_bits: &mut fin_alive,
+                opp_hand_ids: None,
+                my_deck_ids: None,
+                cur_nrs_packed: None,
+                finished_first_ko_who: None,
+                finished_first_ko_round: None,
+                finished_slice_id: None,
+            };
+            env.encode_all_into_slices(&mut slices);
+        }
+        assert!(actor_f32.iter().all(|v| v.is_finite()));
+        for row in priv_f32.as_chunks::<V10_PRIVILEGED_DIM>().0 {
+            for &v in &row[32..96] {
+                assert!(v == 0.0 || v == 1.0, "non-binary v10 priv tail: {v}");
+            }
+        }
+
+        let mut actor_bf16 = vec![0u16; n * ACTOR_OBS_DIM];
+        let mut priv_bf16 = vec![0u16; n * V10_PRIVILEGED_DIM];
+        let mut slices_bf16 = EnvStepSlices {
+            obs: ObsOutSlices::Bf16 {
+                actor_obs: &mut actor_bf16,
+                critic_priv: &mut priv_bf16,
+            },
+            token_ids: &mut tok,
+            char_equip_ids: &mut eq,
+            action_mask_f32: &mut mask,
+            next_actors: &mut next_actors,
+            rewards: &mut rewards,
+            dones: &mut dones,
+            winners: &mut winners,
+            finished_rounds: &mut fin_rounds,
+            finished_focus_seat: &mut fin_focus,
+            cur_rounds: &mut cur_rounds,
+            cur_hp_diff_p0: &mut cur_hp,
+            cur_char_alive_bits: &mut cur_alive,
+            finished_hp_diff_p0: &mut fin_hp,
+            finished_char_alive_bits: &mut fin_alive,
+            opp_hand_ids: None,
+            my_deck_ids: None,
+            cur_nrs_packed: None,
+            finished_first_ko_who: None,
+            finished_first_ko_round: None,
+            finished_slice_id: None,
+        };
+        env.encode_all_into_slices(&mut slices_bf16);
+        assert!(priv_bf16.iter().any(|&b| b != 0));
     }
 }

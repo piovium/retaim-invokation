@@ -22,6 +22,11 @@ use retaim_core::encoder::{
     REGISTER_TOK_IDX, SELECT_CANDS_TOK_START, STATIC_SEM_DIM, TOKEN_FEAT_DIM, VOCAB_SIZE,
     build_dense_to_vocab_lut, build_static_sem_table,
 };
+use retaim_core::encoder_v10::{
+    BUS96_PRIO_FEAT_V10, V10_HISTORY_TOK_START, V10_MY_STANDBY_BURSTS_TOK_START,
+    V10_OPP_STANDBY_BURSTS_TOK_START, V10_PRIVILEGED_DIM, V10_SAFETENSORS_DIMS_STR,
+    V10_SCHEMA_HASH, V10_SCHEMA_VERSION, encode_observation_f32_mask_with_bits_v10,
+};
 use retaim_core::v2::generated::hooks::{
     DEFAULT_FAST_OP_NUMS, FAST_OP_NUM_SLOTS, FAST_OP_NUMS_LEN,
 };
@@ -142,6 +147,8 @@ pub struct StepBufPtrs {
     pub finished_first_ko_round: usize,
     #[pyo3(get, set)]
     pub finished_slice_id: usize,
+    #[pyo3(get, set)]
+    pub priv_dim: usize,
 }
 
 #[pymethods]
@@ -173,6 +180,7 @@ impl StepBufPtrs {
         finished_first_ko_who = 0,
         finished_first_ko_round = 0,
         finished_slice_id = 0,
+        priv_dim = PRIVILEGED_DIM,
     ))]
     fn new(
         count: usize,
@@ -199,6 +207,7 @@ impl StepBufPtrs {
         finished_first_ko_who: usize,
         finished_first_ko_round: usize,
         finished_slice_id: usize,
+        priv_dim: usize,
     ) -> Self {
         Self {
             count,
@@ -225,6 +234,7 @@ impl StepBufPtrs {
             finished_first_ko_who,
             finished_first_ko_round,
             finished_slice_id,
+            priv_dim,
         }
     }
 }
@@ -254,6 +264,7 @@ struct SendPtrs {
     finished_first_ko_who: usize,
     finished_first_ko_round: usize,
     finished_slice_id: usize,
+    priv_dim: usize,
 }
 
 impl From<&StepBufPtrs> for SendPtrs {
@@ -283,12 +294,19 @@ impl From<&StepBufPtrs> for SendPtrs {
             finished_first_ko_who: p.finished_first_ko_who,
             finished_first_ko_round: p.finished_first_ko_round,
             finished_slice_id: p.finished_slice_id,
+            priv_dim: p.priv_dim,
         }
     }
 }
 
 impl SendPtrs {
-    unsafe fn as_slices<'a>(&self) -> PyResult<EnvStepSlices<'a>> {
+    unsafe fn as_slices<'a>(&self, expected_priv_dim: usize) -> PyResult<EnvStepSlices<'a>> {
+        if self.priv_dim != expected_priv_dim {
+            return Err(PyValueError::new_err(format!(
+                "StepBufPtrs priv_dim mismatch: buf={} env={expected_priv_dim}",
+                self.priv_dim
+            )));
+        }
         let n = self.count;
         let obs = if self.is_bf16 {
             ObsOutSlices::Bf16 {
@@ -296,7 +314,7 @@ impl SendPtrs {
                     slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
                 },
                 critic_priv: unsafe {
-                    slice_mut_from_ptr(self.critic_priv, n * PRIVILEGED_DIM, "critic_priv")?
+                    slice_mut_from_ptr(self.critic_priv, n * expected_priv_dim, "critic_priv")?
                 },
             }
         } else {
@@ -305,7 +323,7 @@ impl SendPtrs {
                     slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
                 },
                 critic_priv: unsafe {
-                    slice_mut_from_ptr(self.critic_priv, n * PRIVILEGED_DIM, "critic_priv")?
+                    slice_mut_from_ptr(self.critic_priv, n * expected_priv_dim, "critic_priv")?
                 },
             }
         };
@@ -411,7 +429,8 @@ impl PyBatchEnv {
         mutate_ratio = 0.0,
         focus_decks_path = None,
         focus_ratio = 0.85,
-        gamma = 0.999
+        gamma = 0.999,
+        schema_version = 9
     ))]
     fn new(
         num_envs: usize,
@@ -423,7 +442,8 @@ impl PyBatchEnv {
         focus_decks_path: Option<String>,
         focus_ratio: f32,
         gamma: f32,
-    ) -> Self {
+        schema_version: u8,
+    ) -> PyResult<Self> {
         let deck_pool = resolve_deck_pool(decks_path.as_deref());
         let focus_pool = focus_decks_path.as_deref().map(resolve_focus_deck_pool);
         let mut inner = RustBatchEnv::with_focus_decks(
@@ -437,16 +457,20 @@ impl PyBatchEnv {
         );
         inner.set_mutate_ratio(mutate_ratio);
         inner.set_gamma(gamma);
-        Self { inner }
+        inner
+            .set_schema_version(schema_version)
+            .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (num_games, seed, decks_path = None, split = "meta"))]
+    #[pyo3(signature = (num_games, seed, decks_path = None, split = "meta", schema_version = 9))]
     fn paired_eval(
         num_games: usize,
         seed: u32,
         decks_path: Option<String>,
         split: &str,
+        schema_version: u8,
     ) -> PyResult<Self> {
         let pool = match split {
             "meta" => resolve_deck_pool(decks_path.as_deref()),
@@ -461,24 +485,45 @@ impl PyBatchEnv {
                 )));
             }
         };
-        Ok(Self {
-            inner: RustBatchEnv::paired_eval(num_games, seed, pool),
-        })
+        let mut inner = RustBatchEnv::paired_eval(num_games, seed, pool);
+        inner
+            .set_schema_version(schema_version)
+            .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (num_games, seed, focus_decks_path, opp_decks_path = None))]
+    #[pyo3(signature = (num_games, seed, focus_decks_path, opp_decks_path = None, schema_version = 9))]
     fn paired_focus_eval(
         num_games: usize,
         seed: u32,
         focus_decks_path: &str,
         opp_decks_path: Option<String>,
-    ) -> Self {
+        schema_version: u8,
+    ) -> PyResult<Self> {
         let focus_pool = resolve_focus_deck_pool(focus_decks_path);
         let opp_pool = resolve_deck_pool(opp_decks_path.as_deref());
-        Self {
-            inner: RustBatchEnv::paired_focus_eval(num_games, seed, &focus_pool, &opp_pool),
-        }
+        let mut inner = RustBatchEnv::paired_focus_eval(num_games, seed, &focus_pool, &opp_pool);
+        inner
+            .set_schema_version(schema_version)
+            .map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    fn set_schema_version(&mut self, schema_version: u8) -> PyResult<()> {
+        self.inner
+            .set_schema_version(schema_version)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[getter]
+    fn schema_version(&self) -> u8 {
+        self.inner.schema_version()
+    }
+
+    #[getter]
+    fn priv_dim(&self) -> usize {
+        self.inner.priv_dim()
     }
 
     fn set_hp_shaping(&mut self, hp_shaping: f32) {
@@ -565,7 +610,7 @@ impl PyBatchEnv {
                 self.inner.num_envs()
             )));
         }
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.encode_all_into_slices(&mut slices);
@@ -588,7 +633,7 @@ impl PyBatchEnv {
                 self.inner.num_envs()
             )));
         }
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.reset_range_into_slices(start..end, &mut slices);
@@ -622,7 +667,7 @@ impl PyBatchEnv {
             let s: &[i32] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
             s.iter().map(|&a| a.max(0) as usize).collect()
         };
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.step_range_into_slices(start..end, &actions, &mut slices);
@@ -670,7 +715,7 @@ impl PyBatchEnv {
         } else {
             None
         };
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.step_range_into_slices_with_argmax(
@@ -740,6 +785,7 @@ impl PyBatchEnv {
 
         let cands = self.inner.take_lethal_candidates();
         let candidates_seen = cands.len();
+        let schema_version = self.inner.schema_version();
         let eff_depth = max_depth.clamp(1, 9);
         let eff_nodes = max_nodes.max(1);
         let eff_time_ms = time_cap_ms.max(1);
@@ -843,19 +889,33 @@ impl PyBatchEnv {
                     let mut obs = [0.0f32; ACTOR_OBS_DIM];
                     let mut tok = [0i32; NUM_ENTITY_TOKENS];
                     let mut eq = [0i32; CHAR_EQUIP_SLOTS];
-                    let mut priv_tmp = [0.0f32; PRIVILEGED_DIM];
                     let mut mask = [0.0f32; ACTION_SPACE_SIZE];
                     let mut my_deck = [0i32; MY_DECK_SLOTS];
-                    encode_observation_f32_mask_with_bits(
-                        reg,
-                        &cand.game,
-                        cand.legal_bits,
-                        &mut obs,
-                        &mut tok,
-                        &mut eq,
-                        &mut priv_tmp,
-                        &mut mask,
-                    );
+                    if schema_version == V10_SCHEMA_VERSION {
+                        let mut priv_tmp = [0.0f32; V10_PRIVILEGED_DIM];
+                        encode_observation_f32_mask_with_bits_v10(
+                            reg,
+                            &cand.game,
+                            cand.legal_bits,
+                            &mut obs,
+                            &mut tok,
+                            &mut eq,
+                            &mut priv_tmp,
+                            &mut mask,
+                        );
+                    } else {
+                        let mut priv_tmp = [0.0f32; PRIVILEGED_DIM];
+                        encode_observation_f32_mask_with_bits(
+                            reg,
+                            &cand.game,
+                            cand.legal_bits,
+                            &mut obs,
+                            &mut tok,
+                            &mut eq,
+                            &mut priv_tmp,
+                            &mut mask,
+                        );
+                    }
                     encode_my_deck_ids(&cand.game, &mut my_deck);
                     Some(MinedRow {
                         obs,
@@ -923,7 +983,7 @@ impl PyBatchEnv {
             )));
         }
         let actions: &[i64] = unsafe { slice_from_ptr(actions_ptr, total, "actions_i64")? };
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &self.inner;
         py.detach(move || {
             inner.expand_topk_determinized_into_slices(
@@ -971,7 +1031,7 @@ impl PyBatchEnv {
         }
         let actions1: &[i64] = unsafe { slice_from_ptr(actions1_ptr, total, "actions1_i64")? };
         let actions2: &[i64] = unsafe { slice_from_ptr(actions2_ptr, total, "actions2_i64")? };
-        let mut slices = unsafe { sp.as_slices()? };
+        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
         let inner = &self.inner;
         py.detach(move || {
             inner.expand_topk_2ply_determinized_into_slices(
@@ -1442,11 +1502,29 @@ fn playable_char_catalog() -> Vec<(u32, u8, u16, Vec<u32>, Vec<u32>)> {
     out
 }
 
+#[pyfunction]
+fn bus96_prio_feat_v10() -> Vec<f32> {
+    BUS96_PRIO_FEAT_V10.to_vec()
+}
+
 #[pymodule(gil_used = true)]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
     m.add("SCHEMA_HASH", retaim_core::generated_schema::SCHEMA_HASH)?;
     m.add("SAFETENSORS_DIMS_STR", SAFETENSORS_DIMS_STR)?;
+    m.add("V10_SCHEMA_VERSION", V10_SCHEMA_VERSION)?;
+    m.add("V10_PRIVILEGED_DIM", V10_PRIVILEGED_DIM)?;
+    m.add("V10_SCHEMA_HASH", V10_SCHEMA_HASH)?;
+    m.add("V10_SAFETENSORS_DIMS_STR", V10_SAFETENSORS_DIMS_STR)?;
+    m.add(
+        "V10_MY_STANDBY_BURSTS_TOK_START",
+        V10_MY_STANDBY_BURSTS_TOK_START,
+    )?;
+    m.add(
+        "V10_OPP_STANDBY_BURSTS_TOK_START",
+        V10_OPP_STANDBY_BURSTS_TOK_START,
+    )?;
+    m.add("V10_HISTORY_TOK_START", V10_HISTORY_TOK_START)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
     m.add("VOCAB_ACTIVE_LEN", VOCAB_ACTIVE_LEN)?;
     m.add(
@@ -1542,6 +1620,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gts_bus_tables, m)?)?;
     m.add_function(wrap_pyfunction!(gts_bus_v9_tables, m)?)?;
     m.add_function(wrap_pyfunction!(gts_bus_v10_tables, m)?)?;
+    m.add_function(wrap_pyfunction!(bus96_prio_feat_v10, m)?)?;
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
     m.add_function(wrap_pyfunction!(decode_share_code_chars, m)?)?;

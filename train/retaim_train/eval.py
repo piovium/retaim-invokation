@@ -42,10 +42,19 @@ class GeneralizationReport:
     unseen_synergy_wr: float
 
 
-def _alloc_eval_host(num_games: int) -> tuple[dict[str, torch.Tensor], native.StepBufPtrs]:
+def _net_schema_version(net: EvalNet) -> int:
+    return int(getattr(getattr(net, "cfg", None), "schema_version", 9))
+
+
+def _alloc_eval_host(
+    num_games: int,
+    *,
+    priv_dim: int | None = None,
+) -> tuple[dict[str, torch.Tensor], native.StepBufPtrs]:
+    pdim = int(native.PRIVILEGED_DIM) if priv_dim is None else int(priv_dim)
     buf = {
         "obs": torch.zeros((num_games, native.ACTOR_OBS_DIM), dtype=torch.float32),
-        "priv": torch.zeros((num_games, native.PRIVILEGED_DIM), dtype=torch.float32),
+        "priv": torch.zeros((num_games, pdim), dtype=torch.float32),
         "tok": torch.zeros((num_games, native.NUM_ENTITY_TOKENS), dtype=torch.int32),
         "eq": torch.zeros((num_games, native.CHAR_EQUIP_SLOTS), dtype=torch.int32),
         "mask": torch.zeros((num_games, native.ACTION_SPACE_SIZE), dtype=torch.float32),
@@ -83,6 +92,7 @@ def _alloc_eval_host(num_games: int) -> tuple[dict[str, torch.Tensor], native.St
         buf["fin_alive"].data_ptr(),
         0,
         buf["my_deck"].data_ptr(),
+        priv_dim=pdim,
     )
     return buf, ptrs
 
@@ -116,7 +126,7 @@ def _run_eval_env_detailed(
     search_depth: int,
     amp_dtype: torch.dtype | None,
 ) -> EvalMetrics:
-    buf, ptrs = _alloc_eval_host(num_games)
+    buf, ptrs = _alloc_eval_host(num_games, priv_dim=env.priv_dim)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * num_games
     outcomes = [0.5] * num_games
@@ -263,7 +273,9 @@ def evaluate_pool_detailed(
         return EvalMetrics(0.0, 0.0, 0.0, 0.0, 0.0, None, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
     games = max(2, num_games) & ~1
     seed = 99991 if vs_search else 77773
-    env = native.PyBatchEnv.paired_eval(games, seed, decks_path, split)
+    env = native.PyBatchEnv.paired_eval(
+        games, seed, decks_path, split, schema_version=_net_schema_version(net)
+    )
     return _run_eval_env_detailed(net, device, env, games, vs_search, search_depth, amp_dtype)
 
 
@@ -281,7 +293,9 @@ def evaluate_pool(
         return 0.0
     games = max(2, num_games) & ~1
     seed = 99991 if vs_search else 77773
-    env = native.PyBatchEnv.paired_eval(games, seed, decks_path, split)
+    env = native.PyBatchEnv.paired_eval(
+        games, seed, decks_path, split, schema_version=_net_schema_version(net)
+    )
     return _run_eval_env(net, device, env, games, vs_search, search_depth, amp_dtype)
 
 
@@ -313,5 +327,7 @@ def evaluate_focus_vs_pool(
         return 0.0
     games = max(2, num_games) & ~1
     seed = 99991 if vs_search else 77773
-    env = native.PyBatchEnv.paired_focus_eval(games, seed, focus_decks_path, opp_decks_path)
+    env = native.PyBatchEnv.paired_focus_eval(
+        games, seed, focus_decks_path, opp_decks_path, schema_version=_net_schema_version(net)
+    )
     return _run_eval_env(net, device, env, games, vs_search, search_depth, amp_dtype)

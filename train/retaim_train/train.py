@@ -385,6 +385,7 @@ PRESETS: tuple[str, ...] = (
     "blackwell-v9-base",
     "blackwell-v9-deep",
     "blackwell-v10-p1-fast",
+    "blackwell-v10-p3-fast",
     "blackwell-v10-fast",
     "blackwell-v10-base",
     "blackwell-v10-deep",
@@ -640,6 +641,8 @@ class TrainConfig:
     resume_continuous_hp_shaping: bool = False
     mask_adt_entropy: bool = False
     pfsp_fp32_snapshots: bool = False
+    schema_version: int = 9
+    use_v10_bus_tables: bool = False
     seed: int = 42
     profile: bool = False
 
@@ -661,6 +664,12 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
     """Fail-fast validation of training configuration invariants."""
     if cfg.arch not in ("v6", "v7", "v9"):
         raise ValueError(f"--arch must be 'v6', 'v7', or 'v9', got {cfg.arch!r}")
+    if cfg.schema_version not in (9, 10):
+        raise ValueError(f"--schema-version must be 9 or 10, got {cfg.schema_version}")
+    if cfg.schema_version != 9 and cfg.arch != "v9":
+        raise ValueError(f"--schema-version={cfg.schema_version} requires --arch v9")
+    if cfg.use_v10_bus_tables and cfg.arch != "v9":
+        raise ValueError("--v10-bus-tables requires --arch v9")
     if cfg.resume_path is not None and cfg.init_from_path is not None:
         raise ValueError("--resume and --init-from are mutually exclusive")
     if cfg.keep_pfsp_from is not None and cfg.init_from_path is None:
@@ -1161,6 +1170,15 @@ def preset_config(preset: str) -> TrainConfig:
             stratify_adv_by_sp=True,
             save_path="checkpoints/pt_bw_v10_p1_fast",
         )
+    if preset == "blackwell-v10-p3-fast":
+        base = preset_config("blackwell-v10-fast")
+        return replace(
+            base,
+            preset=preset,
+            schema_version=10,
+            use_v10_bus_tables=True,
+            save_path="checkpoints/pt_bw_v10_p3_fast",
+        )
     if preset in ("blackwell-v10-fast", "blackwell-v10-base", "blackwell-v10-deep"):
         v9_name = preset.replace("-v10-", "-v9-")
         base = preset_config(v9_name)
@@ -1183,6 +1201,7 @@ def preset_config(preset: str) -> TrainConfig:
 
 def _build_net_cfg(cfg: TrainConfig) -> AnyNetCfg:
     if cfg.arch == "v9":
+        pdim = int(native.V10_PRIVILEGED_DIM) if cfg.schema_version == 10 else PRIVILEGED_DIM
         return RetaimNetV9Config(
             d_model=cfg.d_model,
             n_heads=cfg.n_heads,
@@ -1201,6 +1220,9 @@ def _build_net_cfg(cfg: TrainConfig) -> AnyNetCfg:
             deck_dropout=cfg.deck_dropout,
             id_soft_cap_radius=cfg.id_soft_cap_radius,
             use_critic_opp_hand=cfg.use_critic_opp_hand,
+            schema_version=cfg.schema_version,
+            privileged_dim=pdim,
+            use_v10_bus_tables=(cfg.use_v10_bus_tables or cfg.schema_version == 10),
         )
     if cfg.arch == "v7":
         return RetaimNetV7Config.v7_locked(
@@ -1346,7 +1368,7 @@ def _verify_attention_backward_any(
             obs = torch.randn((bsz, ACTOR_OBS_DIM), device=device, dtype=torch.float32)
             tok = torch.randint(0, 100, (bsz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
             eq = torch.randint(0, 50, (bsz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
-            priv = torch.randn((bsz, PRIVILEGED_DIM), device=device, dtype=torch.float32)
+            priv = torch.randn((bsz, net_cfg.privileged_dim), device=device, dtype=torch.float32)
             mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
             md = torch.randint(1, 500, (bsz, MY_DECK_SLOTS), device=device, dtype=torch.int32)
             m_ref = RetaimNetV9(replace(net_cfg, attn_backend="math")).to(device)
@@ -1464,12 +1486,17 @@ def resolve_amp_dtype(precision: str, device: torch.device) -> torch.dtype | Non
     return None
 
 
-def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str, torch.Tensor], native.StepBufPtrs]:
+def alloc_step_host_buf(
+    count: int,
+    is_bf16: bool,
+    pin: bool,
+    priv_dim: int = PRIVILEGED_DIM,
+) -> tuple[dict[str, torch.Tensor], native.StepBufPtrs]:
     obs_dtype = torch.bfloat16 if is_bf16 else torch.float32
     kw: dict[str, Any] = {"pin_memory": pin}
     buf = {
         "obs": torch.empty((count, ACTOR_OBS_DIM), dtype=obs_dtype, **kw),
-        "priv": torch.empty((count, PRIVILEGED_DIM), dtype=obs_dtype, **kw),
+        "priv": torch.empty((count, priv_dim), dtype=obs_dtype, **kw),
         "tok": torch.empty((count, NUM_ENTITY_TOKENS), dtype=torch.int32, **kw),
         "eq": torch.empty((count, CHAR_EQUIP_SLOTS), dtype=torch.int32, **kw),
         "mask": torch.empty((count, ACTION_SPACE_SIZE), dtype=torch.float32, **kw),
@@ -1517,6 +1544,7 @@ def alloc_step_host_buf(count: int, is_bf16: bool, pin: bool) -> tuple[dict[str,
         buf["fin_ko_who"].data_ptr(),
         buf["fin_ko_round"].data_ptr(),
         buf["fin_slice_id"].data_ptr(),
+        priv_dim=priv_dim,
     )
     return buf, ptrs
 
@@ -2743,6 +2771,9 @@ def _save_full_checkpoint(
                 "r0_n_heads": net_cfg.r0_n_heads,
                 "r0_n_layers": net_cfg.r0_n_layers,
                 "adt_num_modes": net_cfg.adt_num_modes,
+                "schema_version": net_cfg.schema_version,
+                "privileged_dim": net_cfg.privileged_dim,
+                "use_v10_bus_tables": net_cfg.use_v10_bus_tables,
             }
         )
     elif isinstance(net_cfg, RetaimNetV7Config):
@@ -2835,6 +2866,9 @@ def _save_full_checkpoint(
                 "nrs_aux_coef": cfg.nrs_aux_coef,
                 "r0_aux_coef": cfg.r0_aux_coef,
                 "gts_ir_aux_coef": cfg.gts_ir_aux_coef,
+                "schema_version": net_cfg.schema_version,
+                "privileged_dim": net_cfg.privileged_dim,
+                "use_v10_bus_tables": net_cfg.use_v10_bus_tables,
             }
         )
     elif isinstance(net_cfg, RetaimNetV7Config):
@@ -2961,6 +2995,11 @@ def run_training(cfg: TrainConfig) -> None:
         opp_net, frozen_opp_arch = load_eval_net(
             cfg.frozen_opp_path, device, attn_backend=cfg.attn_backend
         )
+        opp_sv = int(getattr(getattr(opp_net, "cfg", None), "schema_version", 9))
+        if opp_sv != cfg.schema_version:
+            raise ValueError(
+                f"--frozen-opp schema_version={opp_sv} != training schema_version={cfg.schema_version}"
+            )
         print(
             f"[Retaim-PT] Loaded frozen opponent {cfg.frozen_opp_path} "
             f"(arch={frozen_opp_arch}, ratio={cfg.frozen_opp_ratio:.2f})"
@@ -3331,6 +3370,7 @@ def run_training(cfg: TrainConfig) -> None:
             f"[Retaim-PT] Resume seed offset: base_seed={cfg.seed} start_update={start_update} -> eff_seed={eff_seed}"
         )
 
+    priv_dim = int(native.V10_PRIVILEGED_DIM) if cfg.schema_version == 10 else PRIVILEGED_DIM
     env = native.PyBatchEnv(
         n,
         eff_seed,
@@ -3341,6 +3381,7 @@ def run_training(cfg: TrainConfig) -> None:
         cfg.focus_decks_path,
         cfg.focus_ratio,
         cfg.gamma,
+        cfg.schema_version,
     )
     is_v9 = cfg.arch == "v9"
     if cfg.v9_curriculum:
@@ -3360,8 +3401,12 @@ def run_training(cfg: TrainConfig) -> None:
         print(f"[Retaim-PT] Enabled idle-CPU 9-ply lethal capture (cap={cfg.lethal_mine_cap}, coef={cfg.lethal_mine_coef})")
 
     # Pre-allocated static pinned host double-buffers + CPU GAE/metadata buffers
-    buf_a, ptrs_a = alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda)
-    buf_b, ptrs_b = alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda) if use_ping_pong else (buf_a, ptrs_a)
+    buf_a, ptrs_a = alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda, priv_dim=priv_dim)
+    buf_b, ptrs_b = (
+        alloc_step_host_buf(half, is_bf16_buf, pin=use_cuda, priv_dim=priv_dim)
+        if use_ping_pong
+        else (buf_a, ptrs_a)
+    )
     if use_lethal_mine:
         buf_a["argmax_in"] = torch.empty((half,), dtype=torch.int32, pin_memory=use_cuda)
         if use_ping_pong:
@@ -3389,7 +3434,7 @@ def run_training(cfg: TrainConfig) -> None:
         if cfg.use_critic_opp_hand
         else None
     )
-    gpu_priv = torch.empty((t_steps, n, PRIVILEGED_DIM), device=device, dtype=obs_gpu_dtype)
+    gpu_priv = torch.empty((t_steps, n, priv_dim), device=device, dtype=obs_gpu_dtype)
     gpu_mask = torch.empty((t_steps, n, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
     h_nrs_cpu = torch.empty((t_steps, n), dtype=torch.uint32) if is_v9 else None
     gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.int32) if is_v9 else None
@@ -3466,7 +3511,7 @@ def run_training(cfg: TrainConfig) -> None:
     h_obs_def = torch.empty((t_steps, n, ACTOR_OBS_DIM), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
     h_tok_def = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32) if cfg.deferred_mc_value else None
     h_eq_def = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32) if cfg.deferred_mc_value else None
-    h_priv_def = torch.empty((t_steps, n, PRIVILEGED_DIM), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
+    h_priv_def = torch.empty((t_steps, n, priv_dim), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
     h_md_def = torch.empty((t_steps, n, MY_DECK_SLOTS), dtype=torch.int32) if (cfg.deferred_mc_value and is_v9) else None
     h_oh_def = (
         torch.empty((t_steps, n, OPP_HAND_SLOTS), dtype=torch.int32)
@@ -4602,7 +4647,7 @@ def run_training(cfg: TrainConfig) -> None:
             all_eq = gpu_eq.view(batch_total, CHAR_EQUIP_SLOTS)
             all_md = gpu_my_deck.view(batch_total, MY_DECK_SLOTS) if gpu_my_deck is not None else None
             all_oh = gpu_opp_hand.view(batch_total, OPP_HAND_SLOTS) if gpu_opp_hand is not None else None
-            all_priv = gpu_priv.view(batch_total, PRIVILEGED_DIM)
+            all_priv = gpu_priv.view(batch_total, priv_dim)
             all_mask = gpu_mask.view(batch_total, ACTION_SPACE_SIZE)
             all_act = gpu_act.view(batch_total)
             if gpu_nrs is not None and h_nrs_cpu is not None:
@@ -5922,6 +5967,8 @@ def main() -> None:
     parser.add_argument("--resume-continuous-hp-shaping", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--mask-adt-entropy", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--pfsp-fp32-snapshots", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--schema-version", type=int, choices=[9, 10])
+    parser.add_argument("--v10-bus-tables", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--frozen-opp", type=str, help="Frozen v6/v7/v9 .safetensors opponent for BR exploiter probes")
     parser.add_argument("--frozen-opp-ratio", type=float, help="Fraction of envs playing --frozen-opp (default 1.0)")
     parser.add_argument("--hp-shaping", type=float)
@@ -6135,6 +6182,10 @@ def main() -> None:
         cfg.v9_curriculum = bool(args.v9_curriculum)
     if args.v9_slice_probs is not None:
         cfg.v9_slice_probs = parse_v9_slice_probs(args.v9_slice_probs)
+    if args.schema_version is not None:
+        cfg.schema_version = int(args.schema_version)
+    if args.v10_bus_tables is not None:
+        cfg.use_v10_bus_tables = bool(args.v10_bus_tables)
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

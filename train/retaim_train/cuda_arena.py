@@ -19,7 +19,7 @@ from typing import Any
 import torch
 
 from . import _retaim_native as native
-from .eval import _alloc_eval_host
+from .eval import _alloc_eval_host, _net_schema_version
 from .model import (
     ACTION_SPACE_SIZE,
     RetaimNet,
@@ -139,6 +139,16 @@ def load_eval_net(
     use_relu_sq = _meta_bool(meta, "use_relu_sq", _meta_bool(meta, "relu_sq", True))
     if arch == ARCH_V9_NAME:
         defaults9 = RetaimNetV9Config()
+        sv9 = int(meta.get("schema_version", "9"))
+        dims_parts = str(meta.get("dims", "")).split(",")
+        pdim9 = (
+            int(dims_parts[4])
+            if len(dims_parts) >= 5 and dims_parts[4].isdigit()
+            else (int(native.V10_PRIVILEGED_DIM) if sv9 == 10 else defaults9.privileged_dim)
+        )
+        use_v10_bus9 = (sv9 == 10) or (
+            meta.get("gts_bus_prefix_hash") == str(native.GTS_BUS_V10_PREFIX_HASH_HEX)
+        )
         cfg9 = RetaimNetV9Config(
             d_model=int(meta["d_model"]),
             n_heads=int(meta.get("n_heads", meta.get("heads", defaults9.n_heads))),
@@ -161,6 +171,9 @@ def load_eval_net(
             adt_num_modes=int(meta.get("adt_num_modes", defaults9.adt_num_modes)),
             id_soft_cap_radius=float(meta.get("id_soft_cap_radius", defaults9.id_soft_cap_radius)),
             use_critic_opp_hand=False,
+            schema_version=sv9,
+            privileged_dim=pdim9,
+            use_v10_bus_tables=use_v10_bus9,
         )
         net9 = RetaimNetV9(cfg9).to(device)
         from .model_v9 import load_and_verify_safetensors_v9
@@ -306,7 +319,7 @@ def _compute_on_policy_1ply_markout_weighted(
         top_a_cpu = top_a.to(torch.int64).cpu().contiguous()
 
     nk = n * k
-    c_buf, c_ptrs = _alloc_eval_host(nk)
+    c_buf, c_ptrs = _alloc_eval_host(nk, priv_dim=int(getattr(env, "priv_dim", native.PRIVILEGED_DIM)))
     env.expand_topk_into_ptrs(n, k, top_a_cpu.data_ptr(), c_ptrs, 0)
 
     c_obs_d = c_buf["obs"].to(device)
@@ -413,18 +426,19 @@ def measure_on_policy_1ply_markout(
     max_step = checkpoints[-1]
 
     n = max(2, num_roots + (num_roots % 2))
+    sv = _net_schema_version(net)
     use_independent = v9_curriculum or independent_envs
     if use_independent:
-        env = native.PyBatchEnv(n, seed, 0.0, decks_path, 0.0, 0.0, None, 0.0, 1.0)
+        env = native.PyBatchEnv(n, seed, 0.0, decks_path, 0.0, 0.0, None, 0.0, 1.0, sv)
         if v9_curriculum:
             probs_arg = [float(x) for x in v9_slice_probs] if v9_slice_probs is not None else None
             env.configure_v9_curriculum(sharp_decks_path, probs_arg, float(v9_sharp_mirror_prob))
         all_active_roots = True
     else:
-        env = native.PyBatchEnv.paired_eval(n, seed, decks_path)
+        env = native.PyBatchEnv.paired_eval(n, seed, decks_path, schema_version=sv)
         all_active_roots = False
 
-    buf, ptrs = _alloc_eval_host(n)
+    buf, ptrs = _alloc_eval_host(n, priv_dim=env.priv_dim)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * n
     gen = torch.Generator(device="cpu").manual_seed(int(seed) + 0x51A7) if stochastic_warmup else None
@@ -510,10 +524,17 @@ def run_cuda_arena_pool(
     """Run paired-mirror 0-sim evaluation of `net_a` vs `net_b` on one TOML deck pool."""
     num_pairs = max(1, (num_games + 1) // 2)
     total_games = num_pairs * 2
-    env = native.PyBatchEnv.paired_eval(total_games, seed, decks_path)
+    sv_a = _net_schema_version(net_a)
+    sv_b = _net_schema_version(net_b)
+    pdim_a = int(native.V10_PRIVILEGED_DIM) if sv_a == 10 else int(native.PRIVILEGED_DIM)
+    pdim_b = int(native.V10_PRIVILEGED_DIM) if sv_b == 10 else int(native.PRIVILEGED_DIM)
+    env = native.PyBatchEnv.paired_eval(total_games, seed, decks_path, schema_version=sv_a)
     if fast_op_patches:
         env.patch_fast_op_nums(fast_op_patches)
-    buf, ptrs = _alloc_eval_host(total_games)
+    buf, ptrs = _alloc_eval_host(total_games, priv_dim=pdim_a)
+    buf_b, ptrs_b = (
+        _alloc_eval_host(total_games, priv_dim=pdim_b) if sv_a != sv_b else (buf, ptrs)
+    )
     env.encode_all_into_ptrs(ptrs)
 
     finished = [False] * total_games
@@ -542,15 +563,28 @@ def run_cuda_arena_pool(
             )
 
         pred_map: dict[int, int] = {}
-        for idxs, net, store in ((idx_a, net_a, preds_a_game), (idx_b, net_b, preds_b_game)):
+        if idx_b and sv_a != sv_b:
+            env.set_schema_version(sv_b)
+            try:
+                env.encode_all_into_ptrs(ptrs_b)
+            finally:
+                env.set_schema_version(sv_a)
+        for idxs, net, store, side_buf in (
+            (idx_a, net_a, preds_a_game, buf),
+            (idx_b, net_b, preds_b_game, buf_b),
+        ):
             if not idxs:
                 continue
             idx_t = torch.tensor(idxs, dtype=torch.long)
-            obs_t = buf["obs"].index_select(0, idx_t).to(device)
-            tok_t = buf["tok"].index_select(0, idx_t).to(device)
-            eq_t = buf["eq"].index_select(0, idx_t).to(device)
-            msk_t = buf["mask"].index_select(0, idx_t).to(device)
-            md_t = buf["my_deck"].index_select(0, idx_t).to(device) if isinstance(net, RetaimNetV9) else None
+            obs_t = side_buf["obs"].index_select(0, idx_t).to(device)
+            tok_t = side_buf["tok"].index_select(0, idx_t).to(device)
+            eq_t = side_buf["eq"].index_select(0, idx_t).to(device)
+            msk_t = side_buf["mask"].index_select(0, idx_t).to(device)
+            md_t = (
+                side_buf["my_deck"].index_select(0, idx_t).to(device)
+                if isinstance(net, RetaimNetV9)
+                else None
+            )
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
                     if md_t is not None:
