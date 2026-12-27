@@ -2301,9 +2301,22 @@ fn defensive_opp_lethal_guard_uses_depth3_budget() {
 
 #[test]
 fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
-    // Default mode ignores world_q_std and matches legacy early_high_conf / early_blowout rules.
+    // Default mode ALSO suppresses early_high_conf under high inter-world variance (> 0.28),
+    // while still permitting moderate/unavailable variance and true early_blowout.
     assert_eq!(
         adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.50), false),
+        None
+    );
+    assert_eq!(
+        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.87), false),
+        None
+    );
+    assert_eq!(
+        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.20), false),
+        Some("early_high_conf")
+    );
+    assert_eq!(
+        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, false),
         Some("early_high_conf")
     );
     assert_eq!(
@@ -3060,6 +3073,11 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
     );
     assert_eq!(win_dec.stats.stop_reason, "deadband_trim");
     assert_ne!(lose_dec.stats.stop_reason, "deadband_trim");
+    assert!(
+        win_dec.sims_used > 32,
+        "deadband_trim must still execute Phase-1+ refinement instead of aborting at Phase 0 (sims_used={})",
+        win_dec.sims_used
+    );
     assert!(
         lose_dec.sims_used > win_dec.sims_used,
         "losing search ({}) must keep full budget vs deadband-trimmed winning search ({})",
@@ -6221,7 +6239,7 @@ fn issue16_sibling_tie_early_stop_guards_all_edge_cases() {
         Some(0.10),
         true
     ));
-    // 7. High non_sib_paired_q_std (> 0.28) under adaptive_budget rejected.
+    // 7. High non_sib_paired_q_std (> 0.28) rejected regardless of adaptive_budget.
     assert!(!sibling_tie_early_stop(
         &cands,
         &tree,
@@ -6235,6 +6253,20 @@ fn issue16_sibling_tie_early_stop_guards_all_edge_cases() {
         128,
         Some(0.29),
         true
+    ));
+    assert!(!sibling_tie_early_stop(
+        &cands,
+        &tree,
+        &no_pen,
+        7,
+        0,
+        1,
+        0.50,
+        0.495,
+        128,
+        128,
+        Some(0.29),
+        false
     ));
 }
 
@@ -7407,4 +7439,74 @@ fn batch_j_perspective_sym_eval_negates_swapped_seats() {
     let v0 = eval.eval_leaves(&obs, &tok, &eq_p0, &mask, 1)[ACTION_SPACE_SIZE];
     let v1 = eval.eval_leaves(&obs, &tok, &eq_p1, &mask, 1)[ACTION_SPACE_SIZE];
     assert!((v0 - 1.0).abs() < 1e-6 && (v0 + v1).abs() < 1e-6);
+}
+
+#[test]
+fn high_var_prior_penalty_blocks_noisy_overrides_and_preserves_tactical_gems() {
+    // 1. Low/moderate inter-world variance (<= 0.25) or unavailable -> exact 0.0 (preserves
+    //    all deterministic / low-variance superhuman overrides regardless of prior).
+    assert_eq!(high_var_prior_penalty(-6.82, Some(0.118), false), 0.0);
+    assert_eq!(high_var_prior_penalty(-4.77, Some(0.156), false), 0.0);
+    assert_eq!(high_var_prior_penalty(-9.50, Some(0.25), false), 0.0);
+    assert_eq!(high_var_prior_penalty(-9.50, None, false), 0.0);
+    // Stochastic / InitActives roots always return 0.0.
+    assert_eq!(high_var_prior_penalty(-9.50, Some(0.50), true), 0.0);
+
+    // 2. High-variance extreme-prior noise overrides (e.g. p=1e-4, wstd=0.359, dQ=+0.032 or
+    //    wstd=0.325, dQ=+0.091) are cleanly outweighed by base prior_floor (-0.024) + var penalty.
+    let base_floor = 0.006 * (-4.0f32);
+    let pen_r3_end = high_var_prior_penalty(-9.22, Some(0.359), false);
+    assert!(
+        0.032 + base_floor + pen_r3_end < 0.0,
+        "expected p=1e-4 wstd=0.359 +0.032 noise override to be blocked (pen={pen_r3_end})"
+    );
+    let pen_r1_greed = high_var_prior_penalty(-9.76, Some(0.325), false);
+    assert!(
+        0.091 + base_floor + pen_r1_greed < 0.0,
+        "expected p=1e-4 wstd=0.325 +0.091 noise override to be blocked (pen={pen_r1_greed})"
+    );
+
+    // 3. Genuine large tactical finds (+0.40 Q) still easily win even under high variance
+    //    because the penalty is capped at -0.25 Q.
+    let pen_mod_var = high_var_prior_penalty(-3.61, Some(0.273), false);
+    assert!(
+        0.402 + base_floor + pen_mod_var > 0.35,
+        "expected +0.402 tactical find at wstd=0.273 to win cleanly (pen={pen_mod_var})"
+    );
+    let pen_extreme = high_var_prior_penalty(-12.0, Some(0.90), false);
+    assert!((pen_extreme + 0.25).abs() < 1e-6);
+    assert!(0.40 + base_floor + pen_extreme > 0.10);
+
+    // 4. Red-Team blocker regression: a `def_penalized` top-prior blunder must NEVER anchor
+    //    `high_var_prior_penalty` against a safe lower-prior counter-move and overpower `-0.18`.
+    let cands_def = [(0usize, 0usize), (1usize, 1usize)];
+    let lps_def = [-0.01f32, -9.20f32];
+    let def_pen_flags = [true, false];
+    let anchor_safe = high_var_prior_anchor(&cands_def, &lps_def, &def_pen_flags);
+    assert_eq!(anchor_safe, Some((-9.20, 1)));
+    // Safe move `1` is the anchor -> `0.0` penalty; lethal move `0` gets `var_rel > 0 -> 0.0`
+    // and keeps its `-0.18` `def_pen`, so safe move `1` cleanly beats `0`.
+    let score_lethal = 0.10 - 0.18 + high_var_prior_penalty(-0.01 - (-9.20), Some(0.45), false);
+    let score_safe = 0.15 + base_floor;
+    assert!(
+        score_safe > score_lethal,
+        "safe move ({score_safe}) must beat def_penalized top-prior ({score_lethal}) under high variance"
+    );
+
+    // 5. With 3 survivors [A(def_pen, -0.01), B(safe, -2.0), C(safe, -9.5)], anchor is safe B.
+    let cands_3 = [(0, 0), (1, 1), (2, 2)];
+    let lps_3 = [-0.01f32, -2.0, -9.5];
+    let def_3 = [true, false, false];
+    assert_eq!(
+        high_var_prior_anchor(&cands_3, &lps_3, &def_3),
+        Some((-2.0, 1))
+    );
+
+    // 6. When no eligible survivor has a finite log-prior, anchor is None (no phantom penalty).
+    let lps_nonfinite = [f32::NEG_INFINITY, f32::NAN];
+    let no_def = [false, false];
+    assert_eq!(
+        high_var_prior_anchor(&cands_def, &lps_nonfinite, &no_def),
+        None
+    );
 }

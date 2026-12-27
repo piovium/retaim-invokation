@@ -1758,3 +1758,182 @@ fn stage2a_seeded_action_sub_target_bijectivity_fuzz() {
         "expected >= 4 multi-target states exercised, got {multi_target_states}"
     );
 }
+
+#[test]
+fn revive_arlecchino_with_fried_egg_is_not_cancelled_and_not_immortal() {
+    use retaim_core::v2::context::{CurrentEvent, EngineCtx};
+    use retaim_core::v2::events::{EventBatchV2, SkillRef};
+    use retaim_core::v2::primitives::{compute_inserted_vars, ensure_listen_masks};
+    use retaim_core::v2::state::{CardInst, CharEntityInst, CoreActionV2};
+    use retaim_core::v2::types::{DamageKind, HealKind, Uid};
+
+    let reg = &REGISTRY_V2;
+    let egg_def = reg.find_entity(333009).expect("Teyvat Fried Egg 333009");
+    // Arlecchino (1314) + 2 allies vs 3 opponents.
+    let mut g = start_action_game_v2([1314, 1101, 1201], [1101, 1201, 1501], 777);
+    let arl_uid = g.state.players[0].characters[0].uid;
+
+    // 1. Verify Arlecchino's passive (13144) STILL cancels Normal heals while alive.
+    g.state.players[0].characters[0].hp = 5;
+    {
+        let mut batch = EventBatchV2::default();
+        let mut ctx = EngineCtx {
+            reg,
+            fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
+            state: &mut g.state,
+            batch: &mut batch,
+            skill_ref: SkillRef::default(),
+            self_uid: Uid::NONE,
+            self_who: 0,
+            targets: [Uid::NONE; 2],
+            target_len: 0,
+            event: CurrentEvent::None,
+            from_reaction: None,
+            is_charged_use: false,
+            is_plunging_use: false,
+            is_preview: false,
+            preview_aborted: false,
+        };
+        ctx.heal_single(3, arl_uid, HealKind::Normal);
+    }
+    assert_eq!(
+        g.state.players[0].characters[0].hp, 5,
+        "Arlecchino passive 13144 must still cancel Normal heals while alive"
+    );
+
+    // 2. Defeat Arlecchino cleanly through damage_single + settle_boundary.
+    {
+        let mut batch = EventBatchV2::default();
+        let mut ctx = EngineCtx {
+            reg,
+            fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
+            state: &mut g.state,
+            batch: &mut batch,
+            skill_ref: SkillRef::default(),
+            self_uid: Uid::NONE,
+            self_who: 1,
+            targets: [Uid::NONE; 2],
+            target_len: 0,
+            event: CurrentEvent::None,
+            from_reaction: None,
+            is_charged_use: false,
+            is_plunging_use: false,
+            is_preview: false,
+            preview_aborted: false,
+        };
+        ctx.damage_single(DamageKind::Piercing, 10, arl_uid, None, false);
+        ctx.settle_boundary();
+    }
+    assert!(!g.state.players[0].characters[0].alive);
+    assert_eq!(g.state.players[0].characters[0].hp, 0);
+
+    // Put ally slot 1 active and place Teyvat Fried Egg in P0's hand with Omni dice.
+    g.state.players[0].active_char_uid = g.state.players[0].characters[1].uid;
+    g.state.waiting = retaim_core::v2::state::WaitingV2::Action { who: 0 };
+    fill_omni(&mut g, 0, 8);
+    g.state.players[0].hands.clear();
+    let egg_uid = g.state.alloc_uid();
+    g.state.players[0].hands.push(CardInst {
+        uid: egg_uid,
+        def_idx: egg_def,
+        ..CardInst::default()
+    });
+    g.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g.state);
+
+    // 3. Play Teyvat Fried Egg (333009) targeting dead Arlecchino (slot 0) via full step().
+    g.step(
+        reg,
+        CoreActionV2::PlayCard {
+            hand_idx: 0,
+            targets: [arl_uid, Uid::NONE],
+            target_len: 1,
+            used_dice: None,
+        },
+    )
+    .expect("play Teyvat Fried Egg on defeated Arlecchino");
+    assert!(
+        g.state.players[0].characters[0].alive,
+        "Arlecchino must be revived"
+    );
+    assert_eq!(
+        g.state.players[0].characters[0].hp, 1,
+        "Revive heal is non-modifiable (upstream modifiable() == false) and must restore 1 HP, never leaving alive=true with hp=0"
+    );
+
+    // 4. Dealing 1 piercing damage to revived Arlecchino must defeat her (not immortal at 0 HP).
+    {
+        let mut batch = EventBatchV2::default();
+        let mut ctx = EngineCtx {
+            reg,
+            fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
+            state: &mut g.state,
+            batch: &mut batch,
+            skill_ref: SkillRef::default(),
+            self_uid: Uid::NONE,
+            self_who: 1,
+            targets: [Uid::NONE; 2],
+            target_len: 0,
+            event: CurrentEvent::None,
+            from_reaction: None,
+            is_charged_use: false,
+            is_plunging_use: false,
+            is_preview: false,
+            preview_aborted: false,
+        };
+        ctx.damage_single(DamageKind::Piercing, 1, arl_uid, None, false);
+        ctx.settle_boundary();
+    }
+    assert!(
+        !g.state.players[0].characters[0].alive && g.state.players[0].characters[0].hp == 0,
+        "Revived Arlecchino must die cleanly when taking 1 damage"
+    );
+
+    // 5. Verify Bond of Life (122) `decreaseHeal` decrements `expectedValue` BEFORE clamping to
+    //    target injury (upstream `base/skill.ts:880-893`): 9/10 HP ally with 1 Bond of Life
+    //    receiving Heal 3 heals `min(3 - 1, 1) = 1` (to 10/10), NOT `(1 - 1) = 0`.
+    let bol_def = reg.find_entity(122).expect("BondOfLife 122");
+    let ally_uid = g.state.players[0].characters[1].uid;
+    g.state.players[0].characters[1].hp = 9;
+    let bol_uid = g.state.alloc_uid();
+    g.state.players[0].characters[1]
+        .entities
+        .push(CharEntityInst {
+            uid: bol_uid,
+            def_idx: bol_def,
+            vars: compute_inserted_vars(
+                reg.entities[usize::from(bol_def)].var_configs,
+                Some(&[1]),
+                &[],
+                false,
+            ),
+            ..CharEntityInst::default()
+        });
+    g.state.players[0].listen_dirty = true;
+    ensure_listen_masks(reg, &mut g.state);
+    {
+        let mut batch = EventBatchV2::default();
+        let mut ctx = EngineCtx {
+            reg,
+            fast_op_nums: &retaim_core::v2::generated::hooks::DEFAULT_FAST_OP_NUMS,
+            state: &mut g.state,
+            batch: &mut batch,
+            skill_ref: SkillRef::default(),
+            self_uid: Uid::NONE,
+            self_who: 0,
+            targets: [Uid::NONE; 2],
+            target_len: 0,
+            event: CurrentEvent::None,
+            from_reaction: None,
+            is_charged_use: false,
+            is_plunging_use: false,
+            is_preview: false,
+            preview_aborted: false,
+        };
+        ctx.heal_single(3, ally_uid, HealKind::Normal);
+    }
+    assert_eq!(
+        g.state.players[0].characters[1].hp, 10,
+        "9/10 HP with 1 Bond of Life receiving Heal 3 must heal min(3-1, 1)=1 to 10/10"
+    );
+}

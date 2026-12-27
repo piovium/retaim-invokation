@@ -417,17 +417,27 @@ pub fn eval_detailed_event(
             CurrentEventRo::Inline(InlineEventArg::ModifyHeal {
                 target_uid,
                 target_area,
+                kind,
+                cancelled,
                 ..
             }),
-        ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
+        ) => {
+            !matches!(*kind, HealKind::Revive | HealKind::ImmuneDefeated)
+                && !*cancelled
+                && check_relative(caller_uid, caller_area, *target_uid, *target_area, listen)
+        }
         (
             DetailedEvent::BeforeDefeated,
             CurrentEventRo::Inline(InlineEventArg::ModifyZeroHealth {
                 target_uid,
                 target_area,
+                immune_heal,
                 ..
             }),
-        ) => check_relative(caller_uid, caller_area, *target_uid, *target_area, listen),
+        ) => {
+            immune_heal.is_none()
+                && check_relative(caller_uid, caller_area, *target_uid, *target_area, listen)
+        }
         (
             DetailedEvent::ModifyReaction,
             CurrentEventRo::Inline(InlineEventArg::ModifyReaction {
@@ -2015,7 +2025,9 @@ impl<'a> EngineCtx<'a> {
             return;
         };
         let ch = &mut self.state.players[target_who as usize].characters[target_slot];
-        if !ch.alive {
+        let revived_from_dead = !ch.alive;
+        let prev_entry_status = ch.entry_status;
+        if revived_from_dead {
             if kind == HealKind::Revive {
                 ch.alive = true;
                 ch.entry_status = EntryStatusKind::Pending;
@@ -2050,6 +2062,11 @@ impl<'a> EngineCtx<'a> {
             _ => (0, true),
         };
         if cancelled {
+            if revived_from_dead {
+                let ch = &mut self.state.players[target_who as usize].characters[target_slot];
+                ch.alive = false;
+                ch.entry_status = prev_entry_status;
+            }
             return;
         }
         let ch = &mut self.state.players[target_who as usize].characters[target_slot];
@@ -4039,8 +4056,26 @@ impl<'a> EngineCtx<'a> {
         }
     }
     pub fn e_decrease_heal(&mut self, delta: i32) {
-        if let CurrentEvent::Inline(InlineEventArg::ModifyHeal { value, .. }) = &mut self.event {
-            *value = (*value - delta).max(0);
+        if let CurrentEvent::Inline(InlineEventArg::ModifyHeal {
+            target_uid,
+            expected_value,
+            value,
+            cancelled,
+            ..
+        }) = &mut self.event
+            && !*cancelled
+        {
+            let target_uid = *target_uid;
+            let new_expected = (*expected_value - delta).max(0);
+            *expected_value = new_expected;
+            let injury = self
+                .state
+                .players
+                .iter()
+                .flat_map(|p| p.characters.iter())
+                .find(|c| c.uid == target_uid)
+                .map_or(new_expected, |c| (c.max_hp - c.hp).max(0));
+            *value = new_expected.min(injury);
         }
     }
     pub fn e_cancel(&mut self) {

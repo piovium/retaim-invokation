@@ -3417,7 +3417,7 @@ fn action_root_nucleus_keep_grouped_edge(
 /// Allow early stop when top-2 share the same `run_occ_group_key()` with nearly identical Q
 /// (`|q0 - q1| < 0.01`), neither is `def_penalized`, all non-siblings lag by `> req_gap`
 /// with `>= req_visits` (128 / 0.25 if `top_prior_action` is in group, else 256 / 0.40),
-/// and paired-CRN variance against the best non-sibling is not high under `adaptive_budget`.
+/// and paired-CRN variance against the best non-sibling is not high (`<= 0.28`).
 #[allow(clippy::too_many_arguments)]
 fn sibling_tie_early_stop(
     candidates: &[(usize, usize)],
@@ -3431,7 +3431,7 @@ fn sibling_tie_early_stop(
     best_v: u32,
     second_v: u32,
     non_sib_paired_q_std: Option<f32>,
-    adaptive_budget: bool,
+    _adaptive_budget: bool,
 ) -> bool {
     if best_ei == second_ei || !best_q.is_finite() || !second_q.is_finite() {
         return false;
@@ -3445,7 +3445,7 @@ fn sibling_tie_early_stop(
     if gk != tree.edges[second_ei].key.run_occ_group_key() || (best_q - second_q).abs() >= 0.01 {
         return false;
     }
-    if adaptive_budget && non_sib_paired_q_std.is_some_and(|s| s > 0.28) {
+    if non_sib_paired_q_std.is_some_and(|s| !s.is_finite() || s > 0.28) {
         return false;
     }
     let top_prior_in_group = candidates
@@ -3717,10 +3717,9 @@ fn paired_crn_diff_std(
 }
 
 /// Decide whether to trigger an early stop during Sequential Halving.
-/// When `adaptive_budget` is `false`, preserves the exact legacy `early_high_conf` /
-/// `early_blowout` rules. When `true`, suppresses `early_high_conf` under high paired-CRN
-/// inter-world disagreement (`std > 0.28`) and allows `early_low_var` under low variance (`std < 0.12`,
-/// requiring `>= 128` visits to align with the intra-phase `cand_done >= 128` check cadence).
+/// Always suppresses `early_high_conf` when paired-CRN inter-world disagreement is high
+/// (`std > 0.28`), even when `adaptive_budget` is `false`. When `adaptive_budget` is `true`,
+/// additionally allows `early_low_var` under low variance (`std < 0.12`, requiring `>= 128` visits).
 fn adaptive_early_stop_reason(
     best_v: u32,
     second_v: u32,
@@ -3730,13 +3729,15 @@ fn adaptive_early_stop_reason(
     cur_paired_q_std: Option<f32>,
     adaptive_budget: bool,
 ) -> Option<&'static str> {
+    let high_var = cur_paired_q_std.is_some_and(|s| !s.is_finite() || s > 0.28);
     let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
+    let high_conf = !high_var
+        && best_v >= 128
+        && second_v >= 128
+        && q_gap > 0.25
+        && p_max > 0.92
+        && best_matches_top_prior;
     if !adaptive_budget {
-        let high_conf = best_v >= 128
-            && second_v >= 128
-            && q_gap > 0.25
-            && p_max > 0.92
-            && best_matches_top_prior;
         return if high_conf {
             Some("early_high_conf")
         } else if blowout {
@@ -3745,14 +3746,7 @@ fn adaptive_early_stop_reason(
             None
         };
     }
-    let high_var = cur_paired_q_std.is_some_and(|s| s > 0.28);
     let low_var = cur_paired_q_std.is_some_and(|s| s < 0.12);
-    let high_conf = !high_var
-        && best_v >= 128
-        && second_v >= 128
-        && q_gap > 0.25
-        && p_max > 0.92
-        && best_matches_top_prior;
     let early_low_var =
         low_var && best_v >= 128 && second_v >= 128 && q_gap > 0.22 && best_matches_top_prior;
     if high_conf {
@@ -3764,6 +3758,56 @@ fn adaptive_early_stop_reason(
     } else {
         None
     }
+}
+
+/// Select `(anchor_lp, anchor_ei)` for [`high_var_prior_penalty`] from surviving finalists.
+/// Prefers the highest-prior non-`def_penalized` survivor whenever one exists so a proven
+/// opponent-lethal blunder (`def_pen = -0.18`) can never anchor a variance penalty against a safe
+/// counter-move and overpower `def_pen`. Returns `None` when no eligible survivor has a finite
+/// log-prior (preventing asymmetric phantom penalties).
+fn high_var_prior_anchor(
+    candidates: &[(usize, usize)],
+    edge_root_lp: &[f32],
+    def_penalized_edges: &[bool],
+) -> Option<(f32, usize)> {
+    let is_def_pen = |ei: usize| def_penalized_edges.get(ei).copied().unwrap_or(false);
+    let any_safe = candidates.iter().any(|&(_, ei)| !is_def_pen(ei));
+    let mut best: Option<(f32, usize)> = None;
+    for &(_, ei) in candidates {
+        if any_safe && is_def_pen(ei) {
+            continue;
+        }
+        let lp = edge_root_lp[ei];
+        if lp.is_finite() && best.is_none_or(|(blp, _)| lp > blp) {
+            best = Some((lp, ei));
+        }
+    }
+    best
+}
+
+/// Variance-coupled prior penalty for Final Selection on tactical (non-stochastic, non-init) roots.
+/// Strictly `0.0` whenever `paired_q_std <= 0.25` (or unavailable), preserving all low-variance
+/// tactical overrides and superhuman counter-intuitive lines. Above `0.25`, scales linearly with
+/// inter-world disagreement against the highest-prior surviving candidate (capped at `-0.25 Q`)
+/// so noisy `p ~ 1e-4` overrides cannot beat the policy prior on MC sampling noise alone, while
+/// genuine large tactical gains (`ΔQ >= +0.30`) still win cleanly.
+#[inline]
+fn high_var_prior_penalty(
+    surv_rel_lp: f32,
+    paired_q_std: Option<f32>,
+    skip_root_kind: bool,
+) -> f32 {
+    if skip_root_kind {
+        return 0.0;
+    }
+    let Some(std) = paired_q_std else {
+        return 0.0;
+    };
+    let excess = (std - 0.25).max(0.0);
+    if excess <= 0.0 || !excess.is_finite() || !surv_rel_lp.is_finite() {
+        return 0.0;
+    }
+    (0.20 * excess * surv_rel_lp.clamp(-12.0, 0.0)).clamp(-0.25, 0.0)
 }
 
 /// Bounded-prior Sequential Halving ranking score with phase-aware prior floor and extreme-OOD tail.
@@ -7081,7 +7125,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     } else {
         (candidates.len() as f32).log2().ceil().max(1.0) as usize
     };
-    let sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
+    let mut sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
 
     struct PendingLeaf {
         leaf_node: Option<usize>,
@@ -8086,8 +8130,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             candidates.truncate(keep);
         }
         // Floored deadband trim: winning-side ONLY (`root_v_pub >= 0.95` AND Phase 0 surviving
-        // best `q0 >= 0.90`). Never cut budget when losing (`root_v_pub <= -0.95`) — desperate
-        // defenses need full search depth to find outs, stalls, and lethal races.
+        // best `q0 >= 0.90`, with low inter-world disagreement `<= 0.20`). Never cut budget when
+        // losing (`root_v_pub <= -0.95`), and never hard-abort after Phase 0 with zero Phase-1+
+        // refinement — trim remaining budget to 1/3 and rebalance `sims_per_phase_budget` across
+        // all remaining Sequential Halving phases so finalists still receive deep playouts.
         if phase == 0
             && phase + 1 < num_phases
             && total_budget >= 32
@@ -8101,10 +8147,25 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 root_v_pub
             };
-            if best_q0 >= 0.90 {
-                let deadband_cap = (total_budget / 4).max(sims_used).max(2);
+            let best_def_pen = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
+            let high_var_trim = candidates.len() >= 2
+                && paired_crn_diff_std(
+                    &pq_sum,
+                    &pq_cnt,
+                    k_particles,
+                    n_root_edges,
+                    candidates[0].1,
+                    candidates[1].1,
+                )
+                .is_some_and(|s| !s.is_finite() || s > 0.20);
+            if best_q0 >= 0.90 && !high_var_trim && !best_def_pen {
+                let rem = total_budget.saturating_sub(sims_used);
+                let rem_phases = num_phases - 1 - phase;
+                let trimmed_rem = (rem / 3).max(candidates.len().saturating_mul(rem_phases));
+                let deadband_cap = sims_used.saturating_add(trimmed_rem);
                 if deadband_cap < total_budget {
                     total_budget = deadband_cap;
+                    sims_per_phase_budget = (trimmed_rem / rem_phases).max(candidates.len());
                     stats.stop_reason = "deadband_trim";
                 }
             }
@@ -8113,7 +8174,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
     // Final selection: choose strictly from surviving `candidates` (never resurrect eliminated edges
     // on deadline-truncated runs), keeping an LCB tiebreak, low-visit / stochastic prior weight,
-    // and pre-halving `root_max_lp`-anchored OOD tail penalty.
+    // variance-coupled prior skepticism when paired worlds disagree (`> 0.25`), and pre-halving
+    // `root_max_lp`-anchored OOD tail penalty.
     let (action_idx, sub_target, best_q) = {
         let surv_max_v = candidates
             .iter()
@@ -8125,6 +8187,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             .map(|&(_, ei)| edge_root_lp[ei])
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
+        let var_anchor = high_var_prior_anchor(&candidates, &edge_root_lp, &def_penalized_edges);
         let base_prior_w = 0.08 / (1.0 + (surv_max_v as f32) / 8.0);
         let final_prior_w = base_prior_w.max(prior_floor);
         let dro_pens = if candidates.len() == 2 && cfg.dro_beta > 0.0 {
@@ -8159,6 +8222,21 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             } else {
                 -4.0
             };
+            let var_prior_pen = if let Some((anchor_lp, anchor_ei)) = var_anchor
+                && ei != anchor_ei
+                && edge_root_lp[ei].is_finite()
+                && candidates.len() >= 2
+            {
+                let pair_std_vs_anchor =
+                    paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei, anchor_ei);
+                high_var_prior_penalty(
+                    edge_root_lp[ei] - anchor_lp,
+                    pair_std_vs_anchor,
+                    is_stochastic_root || is_init_active,
+                )
+            } else {
+                0.0
+            };
             let ood_tail = ood_tail_penalty(root_rel, is_stochastic_root, ood_threshold);
             let lcb_tiebreak = if e.visits > 0 {
                 0.06 / (e.visits as f32).sqrt()
@@ -8171,8 +8249,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 0.0
             };
             let dro_pen = if ci < 2 { dro_pens[ci] } else { 0.0 };
-            let score =
-                q - lcb_tiebreak + final_prior_w * bounded_rel + ood_tail + def_pen + dro_pen;
+            let score = q - lcb_tiebreak
+                + final_prior_w * bounded_rel
+                + var_prior_pen
+                + ood_tail
+                + def_pen
+                + dro_pen;
             if best_finalist.is_none_or(|(ba, bst, _, bs)| {
                 score > bs || (score == bs && (a, e.sub_target) < (ba, bst))
             }) {
