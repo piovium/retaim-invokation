@@ -343,6 +343,7 @@ const _: () = assert!(DENSE_SKILL_ID_BASE + SKILL_VOCAB_ID.len() < DENSE_VOCAB_S
 
 static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");
 static STATIC_SEM_V9_BIN: &[u8] = include_bytes!("static_sem_v9.bin");
+static STATIC_SEM_V10_BIN: &[u8] = include_bytes!("static_sem_v10.bin");
 const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;
 
 /// Compute append-only FNV-1a-64 prefix hash over `DECK_LEGAL` `(vocab_id, official_id, threat_bucket)`
@@ -457,6 +458,23 @@ pub fn build_static_sem_v9_table() -> Vec<f32> {
     debug_assert!(STATIC_SEM_V9_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));
     let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];
     for rec in STATIC_SEM_V9_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {
+        let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;
+        let base = vocab_id * STATIC_SEM_DIM;
+        if base + STATIC_SEM_DIM <= table.len() {
+            for (d, bytes) in rec[2..].chunks_exact(4).enumerate() {
+                table[base + d] = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            }
+        }
+    }
+    table
+}
+
+/// Build the v10 `[VOCAB_SIZE * STATIC_SEM_DIM]` static semantic prior table (`static_sem_v10.bin`).
+/// Fixes C1 (Void/Aligned swap) and C2 (rerollDice) while keeping v6/v7/v9 tables untouched.
+pub fn build_static_sem_v10_table() -> Vec<f32> {
+    debug_assert!(STATIC_SEM_V10_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));
+    let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];
+    for rec in STATIC_SEM_V10_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {
         let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;
         let base = vocab_id * STATIC_SEM_DIM;
         if base + STATIC_SEM_DIM <= table.len() {

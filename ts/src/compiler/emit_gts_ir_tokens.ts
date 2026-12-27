@@ -338,6 +338,18 @@ const DICE_CODE_TO_TAG: Readonly<Record<number, string>> = {
   9: "void",
 };
 
+export const DICE_CODE_TO_TAG_V10: Readonly<Record<number, string>> = {
+  0: "void",
+  1: "cryo",
+  2: "hydro",
+  3: "pyro",
+  4: "electro",
+  5: "anemo",
+  6: "geo",
+  7: "dendro",
+  8: "omni",
+};
+
 const CHAR_TAG_TO_ELEM_TAG: Readonly<Record<string, string>> = {
   cryo: "cryo",
   hydro: "hydro",
@@ -484,14 +496,27 @@ function safeNum(v: unknown, clampMax = 32): number {
   return Math.max(-clampMax, Math.min(clampMax, v));
 }
 
-function safeCostTuple(cost: readonly (readonly [number, number])[] | undefined): [number, number, number] {
+export function safeCostTuple(
+  cost: readonly (readonly [number, number])[] | undefined,
+  v10Clean = false,
+): [number, number, number] {
   if (!cost) return [0, 0, 0];
   let diceTotal = 0;
   let voidTotal = 0;
   let energyTotal = 0;
   for (const [k, v] of cost) {
-    if (k >= 0 && k <= 7) diceTotal += v;
-    else if (k === 8) {
+    if (v10Clean) {
+      if (k === 0) {
+        diceTotal += v;
+        voidTotal += v;
+      } else if (k >= 1 && k <= 8) {
+        diceTotal += v;
+      } else if (k === 9 || k === 11) {
+        energyTotal += v;
+      }
+    } else if (k >= 0 && k <= 7) {
+      diceTotal += v;
+    } else if (k === 8) {
       diceTotal += v;
       voidTotal += v;
     } else if (k === 9 || k === 11) {

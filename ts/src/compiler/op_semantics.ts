@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Piovium Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Shared typed semantic extraction helpers for Retaim-v9 (`static_sem_v9.bin` & `gts_bus_v9.bin`).
+// Shared typed semantic extraction helpers for Retaim-v9/v10 (`static_sem_v{9,10}.bin` & `gts_bus_v{9,10}.bin`).
 // Eliminates substring false positives (`onDamageOrHeal`, `.includes("damage")`, `"polearm"` typo),
 // resolves ESTree `MemberExpression` enums (`DamageType.*`, `DiceType.*`), fixes upstream arg-index
 // extraction (`:e.fixDice`, `:convertDice`, `:attachCostReduction`, `:createPileCards`, `:generateDice`),
@@ -40,6 +40,7 @@ export const DICE_TYPE_MAP: Readonly<Record<string, number>> = {
   Omni: 8,
   Aligned: 8,
   Energy: 9,
+  SpecialEnergy: 11,
 };
 
 // ReactionType -> reaction bus channels 8..11:
@@ -183,6 +184,7 @@ export function resolveDiceCountArg(
     case "deductVoidCost":
     case "deductElementDice":
     case "addRerollCount":
+    case "rerollDice":
       return numAt(0);
     case "deductAllCost":
       return 1;
@@ -613,6 +615,7 @@ export interface SemCharacterIr {
   tags?: string[];
   maxHealth?: number;
   maxEnergy?: number;
+  specialEnergy?: unknown;
   skills?: SemSkillIr[];
 }
 
@@ -726,11 +729,12 @@ function scanFilterAstIntoBus(
   node: unknown,
   cons: Float32Array,
   queryById: Map<number, unknown>,
+  v10Clean = false,
   depth = 0,
 ): void {
   if (!node || typeof node !== "object" || depth > 28) return;
   if (Array.isArray(node)) {
-    for (const item of node) scanFilterAstIntoBus(item, cons, queryById, depth + 1);
+    for (const item of node) scanFilterAstIntoBus(item, cons, queryById, v10Clean, depth + 1);
     return;
   }
   const rec = node as Record<string, unknown>;
@@ -750,7 +754,7 @@ function scanFilterAstIntoBus(
         const dt = DICE_TYPE_MAP[pName];
         if (dt !== undefined && dt >= 1 && dt <= 7) {
           cons[dt - 1] = Math.max(cons[dt - 1] ?? 0, 0.7);
-        } else if (dt === 9) {
+        } else if (dt === 9 || (v10Clean && dt === 11)) {
           cons[15] = Math.max(cons[15] ?? 0, 0.8);
         }
         cons[12] = Math.max(cons[12] ?? 0, 0.7);
@@ -762,11 +766,14 @@ function scanFilterAstIntoBus(
         if (et === "summon") cons[20] = Math.max(cons[20] ?? 0, 1.0);
         else if (et === "support") cons[21] = Math.max(cons[21] ?? 0, 1.0);
         else if (et === "status" || et === "combatstatus") cons[27] = Math.max(cons[27] ?? 0, 1.0);
+      } else if (v10Clean && pName === "specialEnergy") {
+        cons[15] = Math.max(cons[15] ?? 0, 0.85);
       }
     } else if (prop?.type === "Identifier") {
       const pName = String(prop.name ?? "");
-      if (pName === "energy" || pName === "maxEnergy") cons[15] = Math.max(cons[15] ?? 0, 0.85);
-      else if (pName === "isHeal") cons[18] = Math.max(cons[18] ?? 0, 1.0);
+      if (pName === "energy" || pName === "maxEnergy" || (v10Clean && pName === "specialEnergy")) {
+        cons[15] = Math.max(cons[15] ?? 0, 0.85);
+      } else if (pName === "isHeal") cons[18] = Math.max(cons[18] ?? 0, 1.0);
       else if (pName === "isShield" || pName === "hasShield") cons[19] = Math.max(cons[19] ?? 0, 1.0);
       else if (pName === "hands" || pName === "pile") cons[14] = Math.max(cons[14] ?? 0, 0.7);
       else if (pName === "summons") cons[20] = Math.max(cons[20] ?? 0, 0.9);
@@ -808,7 +815,7 @@ function scanFilterAstIntoBus(
     }
   }
   for (const val of Object.values(rec)) {
-    if (val && typeof val === "object") scanFilterAstIntoBus(val, cons, queryById, depth + 1);
+    if (val && typeof val === "object") scanFilterAstIntoBus(val, cons, queryById, v10Clean, depth + 1);
   }
 }
 
@@ -819,6 +826,7 @@ function scanHookBodyIntoBus(
   spawnsOut: Set<number>,
   queryById: Map<number, unknown>,
   knownEntIds: Set<number>,
+  v10Clean = false,
 ): void {
   if (!hook) return;
   if (hook.queries) {
@@ -841,7 +849,7 @@ function scanHookBodyIntoBus(
           }
         }
       }
-      scanFilterAstIntoBus(f.ast, cons, queryById);
+      scanFilterAstIntoBus(f.ast, cons, queryById, v10Clean);
     }
   }
   if (hook.ops) {
@@ -876,7 +884,8 @@ function scanHookBodyIntoBus(
         prod[19] = 1.0;
       } else if (op === ":generateDice" || op === ":convertDice" || op === ":e.fixDice" || op === ":e.addRerollCount" || op === ":rerollDice") {
         prod[12] = 1.0;
-        if (typeof args[0] === "number" && args[0] >= 1 && args[0] <= 7) {
+        const canMapElem = !v10Clean || (op === ":generateDice" || op === ":convertDice" || op === ":e.fixDice");
+        if (canMapElem && typeof args[0] === "number" && args[0] >= 1 && args[0] <= 7) {
           prod[args[0] - 1] = Math.max(prod[args[0] - 1] ?? 0, 0.7);
         }
       } else if (
@@ -984,8 +993,11 @@ function scanHookBodyIntoBus(
         rawName === "rerollDice"
       ) {
         prod[12] = 1.0;
-        const dk = resolveAstEnumOrNum(args[0], DICE_TYPE_MAP);
-        if (dk !== null && dk >= 1 && dk <= 7) prod[dk - 1] = Math.max(prod[dk - 1] ?? 0, 0.7);
+        const canMapElem = !v10Clean || (rawName === "generateDice" || rawName === "convertDice" || rawName === "fixDice");
+        if (canMapElem) {
+          const dk = resolveAstEnumOrNum(args[0], DICE_TYPE_MAP);
+          if (dk !== null && dk >= 1 && dk <= 7) prod[dk - 1] = Math.max(prod[dk - 1] ?? 0, 0.7);
+        }
       } else if (
         rawName === "deductCost" ||
         rawName === "deductOmniCost" ||
@@ -1110,6 +1122,7 @@ function analyzeSkillClean(
   queryById: Map<number, unknown>,
   knownEntIds: Set<number>,
   isCharSkill: boolean,
+  v10Clean = false,
 ): void {
   const trig = sk.triggerOn ?? "";
   const det = sk.origin?.detailedEvent ?? sk.detailedEvent ?? "";
@@ -1264,7 +1277,7 @@ function analyzeSkillClean(
         const dt = Number(pair[0]);
         const cnt = Number(pair[1]);
         if (!Number.isFinite(cnt) || cnt <= 0) continue;
-        if (dt === 9) {
+        if (dt === 9 || (v10Clean && dt === 11)) {
           cons[15] = Math.max(cons[15] ?? 0, Math.min(1.0, cnt / 3.0));
         } else if (dt >= 1 && dt <= 7) {
           cons[dt - 1] = Math.max(cons[dt - 1] ?? 0, Math.min(0.85, cnt / 4.0));
@@ -1272,7 +1285,9 @@ function analyzeSkillClean(
       }
     } else if (reqCost && typeof reqCost === "object") {
       const rec = reqCost as Record<string, number>;
-      const energyReq = rec["9"] ?? rec.energy ?? 0;
+      const energyReq =
+        (rec["9"] ?? rec.energy ?? 0) +
+        (v10Clean ? (rec["11"] ?? rec.specialEnergy ?? 0) : 0);
       if (energyReq > 0) {
         cons[15] = Math.max(cons[15] ?? 0, Math.min(1.0, energyReq / 3.0));
       }
@@ -1299,24 +1314,22 @@ function analyzeSkillClean(
     }
   }
 
-  scanHookBodyIntoBus(sk.hook, prod, cons, spawnsOut, queryById, knownEntIds);
+  scanHookBodyIntoBus(sk.hook, prod, cons, spawnsOut, queryById, knownEntIds, v10Clean);
 }
 
-/**
- * Compute clean 32-channel `PROD_BUS_V9` and `CONS_BUS_V9` (`[VOCAB_SIZE * 32]`) tables.
- * Uses exact enum/op resolution, `sk.hook.filters`, `sk.hook.queries`, `stagedHooks`, `snippets`,
- * and `modifications` — zero substring false positives and 32/32 live channels.
- */
-export function computeCleanGtsBusV9Tables(
-  ir: unknown,
-  vocabEntries: Record<string, number>,
-): {
+interface CleanGtsBusResult {
   prodTable: Float32Array;
   consTable: Float32Array;
   entProd2: Map<number, Float32Array>;
   entCons2: Map<number, Float32Array>;
   populated: number;
-} {
+}
+
+function computeCleanGtsBusTables(
+  ir: unknown,
+  vocabEntries: Record<string, number>,
+  v10Clean: boolean,
+): CleanGtsBusResult {
   const validIr = assertValidSemExportedIr(ir);
   const allEntities: SemEntityIr[] = [
     ...validIr.cards,
@@ -1344,13 +1357,13 @@ export function computeCleanGtsBusV9Tables(
       if (mod.type === "decreaseCardCost") p[13] = 1.0;
     }
     for (const sh of e.stagedHooks ?? []) {
-      scanHookBodyIntoBus(sh, p, c, sp, queryById, knownEntIds);
+      scanHookBodyIntoBus(sh, p, c, sp, queryById, knownEntIds, v10Clean);
     }
     for (const sn of e.snippets ?? []) {
-      scanHookBodyIntoBus(sn.hook, p, c, sp, queryById, knownEntIds);
+      scanHookBodyIntoBus(sn.hook, p, c, sp, queryById, knownEntIds, v10Clean);
     }
     for (const sk of e.skills ?? []) {
-      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, false);
+      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, false, v10Clean);
     }
     entProd1.set(e.id, p);
     entCons1.set(e.id, c);
@@ -1395,9 +1408,14 @@ export function computeCleanGtsBusV9Tables(
     const c = new Float32Array(BUS_DIM_V9);
     const sp = new Set<number>();
     addCleanTagsToBus(ch.tags, "character", p, c);
-    if ((ch.maxEnergy ?? 0) > 0) c[15] = Math.max(c[15] ?? 0, 0.8);
+    if (
+      (ch.maxEnergy ?? 0) > 0 ||
+      (v10Clean && typeof ch.specialEnergy === "object" && ch.specialEnergy !== null)
+    ) {
+      c[15] = Math.max(c[15] ?? 0, 0.8);
+    }
     for (const sk of ch.skills ?? []) {
-      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, true);
+      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, true, v10Clean);
     }
     for (const sid of sp) {
       const ep = entProd2.get(sid);
@@ -1426,7 +1444,7 @@ export function computeCleanGtsBusV9Tables(
     const c = new Float32Array(BUS_DIM_V9);
     const sp = new Set<number>();
     addCleanTagsToBus(sk.tags, undefined, p, c);
-    analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, isCharSkill);
+    analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, isCharSkill, v10Clean);
     for (const sid of sp) {
       const ep = entProd2.get(sid);
       const ec = entCons2.get(sid);
@@ -1444,6 +1462,28 @@ export function computeCleanGtsBusV9Tables(
   }
 
   return { prodTable, consTable, entProd2, entCons2, populated };
+}
+
+/**
+ * Compute clean 32-channel `PROD_BUS_V9` and `CONS_BUS_V9` (`[VOCAB_SIZE * 32]`) tables.
+ * Preserved byte-identically for `v9_final` checkpoints.
+ */
+export function computeCleanGtsBusV9Tables(
+  ir: unknown,
+  vocabEntries: Record<string, number>,
+): CleanGtsBusResult {
+  return computeCleanGtsBusTables(ir, vocabEntries, false);
+}
+
+/**
+ * Compute `v10` 32-channel `PROD_BUS_V10` and `CONS_BUS_V10` (`[VOCAB_SIZE * 32]`) tables
+ * with C2 (`rerollDice`/`addRerollCount` element leak) and C3 (`SpecialEnergy=11`) fixes.
+ */
+export function computeCleanGtsBusV10Tables(
+  ir: unknown,
+  vocabEntries: Record<string, number>,
+): CleanGtsBusResult {
+  return computeCleanGtsBusTables(ir, vocabEntries, true);
 }
 
 /** Audit dead channels and noisy false-positive rates on `[VOCAB_SIZE * 32]` tables. */

@@ -8,7 +8,12 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BUILTIN_SPECS, requireBuiltinSpec } from "./builtin_specs.ts";
-import { assertValidSemExportedIr, computeCleanGtsBusV9Tables } from "./op_semantics.ts";
+import {
+  assertValidSemExportedIr,
+  computeCleanGtsBusV10Tables,
+  computeCleanGtsBusV9Tables,
+} from "./op_semantics.ts";
+import { DICE_CODE_TO_TAG_V10, safeCostTuple } from "./emit_gts_ir_tokens.ts";
 
 function minimalIr() {
   return {
@@ -314,4 +319,100 @@ test("BUILTIN_SPECS has unique codes/tokens and covers all builtins in target/gt
       chAt(bus.entCons2, 332005, 27) >= 0.9,
     "I Haven't Lost Yet (332005)",
   );
+});
+
+test("v10 C1/C2/C3 compiler fixes stay isolated from v9", () => {
+  // C1: Void(0) vs Aligned(8) in emit_gts_ir_tokens helpers (v9 default preserved; v10 clean opt-in)
+  assert.equal(DICE_CODE_TO_TAG_V10[0], "void");
+  assert.equal(DICE_CODE_TO_TAG_V10[8], "omni");
+  assert.equal(DICE_CODE_TO_TAG_V10[9], undefined);
+  assert.deepEqual(safeCostTuple([[8, 3]]), [3, 3, 0]);
+  assert.deepEqual(safeCostTuple([[8, 3]], true), [3, 0, 0]);
+  assert.deepEqual(safeCostTuple([[0, 2], [1, 1], [11, 6]], true), [3, 2, 6]);
+
+  // C2 & C3 synthetic IR checks: v9 preserves legacy outputs, v10 applies clean fixes
+  const ir = minimalIr();
+  ir.cards.push({
+    id: 900001,
+    type: "eventCard",
+    skills: [
+      {
+        id: 900001.1,
+        hook: {
+          ops: [
+            { op: ":e.addRerollCount", args: [1] },
+            { op: ":rerollDice", args: [2] },
+          ],
+          filters: [
+            {
+              ast: {
+                type: "MemberExpression",
+                object: { type: "Identifier", name: "DiceType" },
+                property: { type: "Identifier", name: "SpecialEnergy" },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  ir.cards.push({
+    id: 900002,
+    type: "eventCard",
+    skills: [
+      {
+        id: 900002.1,
+        hook: {
+          filters: [
+            {
+              ast: {
+                type: "MemberExpression",
+                object: { type: "Identifier", name: "ch" },
+                property: { type: "Identifier", name: "specialEnergy" },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  ir.characters.push({
+    id: 9001,
+    maxEnergy: 0,
+    specialEnergy: { max: 12 },
+    skills: [
+      {
+        id: 90013,
+        initiativeConfig: {
+          costSize: 0,
+          requiredCost: [[11, 6]],
+        },
+      },
+    ],
+  });
+  const vocab = {
+    "e:900001": 1,
+    "e:900002": 2,
+    "c:9001": 3,
+    "s:90013.0": 4,
+  };
+  const v9 = computeCleanGtsBusV9Tables(ir, vocab);
+  const v10 = computeCleanGtsBusV10Tables(ir, vocab);
+
+  // C2: v9 leaked count args [1, 2] to Cryo/Hydro prod[0..1]; v10 leaves them 0 while keeping prod[12]=1
+  assert.ok((v9.entProd2.get(900001)?.[0] ?? 0) > 0.5);
+  assert.ok((v9.entProd2.get(900001)?.[1] ?? 0) > 0.5);
+  assert.equal(v10.entProd2.get(900001)?.[0] ?? 0, 0);
+  assert.equal(v10.entProd2.get(900001)?.[1] ?? 0, 0);
+  assert.equal(v10.entProd2.get(900001)?.[12] ?? 0, 1);
+
+  // C3: filter-AST DiceType.SpecialEnergy & .specialEnergy (B6) + char specialEnergy + reqCost[11]
+  assert.equal(v9.entCons2.get(900001)?.[15] ?? 0, 0);
+  assert.ok((v10.entCons2.get(900001)?.[15] ?? 0) >= 0.8);
+  assert.equal(v9.entCons2.get(900002)?.[15] ?? 0, 0);
+  assert.ok((v10.entCons2.get(900002)?.[15] ?? 0) >= 0.85);
+  assert.equal(v9.consTable[3 * 32 + 15], 0);
+  assert.ok((v10.consTable[3 * 32 + 15] ?? 0) > 0.5);
+  assert.equal(v9.consTable[4 * 32 + 15], 0);
+  assert.ok((v10.consTable[4 * 32 + 15] ?? 0) > 0.5);
 });

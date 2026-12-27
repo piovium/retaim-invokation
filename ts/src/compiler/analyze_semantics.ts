@@ -15,7 +15,11 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VOCAB_SIZE } from "./generated_schema.ts";
-import { computeCleanGtsBusV9Tables, summarizeBusChannels } from "./op_semantics.ts";
+import {
+  computeCleanGtsBusV10Tables,
+  computeCleanGtsBusV9Tables,
+  summarizeBusChannels,
+} from "./op_semantics.ts";
 
 const BUS_DIM = 32;
 const NUM_THREAT_BUCKETS = 32;
@@ -706,40 +710,58 @@ function main(): void {
   fs.mkdirSync(path.dirname(sparseBinPath), { recursive: true });
   fs.writeFileSync(sparseBinPath, sparseBuf);
 
-  // Also emit clean version-isolated `gts_bus_v9.bin` sibling (legacy `gts_bus.bin` stays untouched for v7).
+  // Also emit clean version-isolated `gts_bus_v9.bin` and `gts_bus_v10.bin` siblings
+  // (legacy `gts_bus.bin` stays untouched for v7; `gts_bus_v9.bin` stays frozen for v9_final).
+  const writeSparseBus = (
+    outPath: string,
+    prodTable: Float32Array,
+    consTable: Float32Array,
+  ): Buffer => {
+    const nonZero: number[] = [];
+    for (let vid = 1; vid < VOCAB_SIZE; vid++) {
+      let any = false;
+      const off = vid * BUS_DIM;
+      for (let j = 0; j < BUS_DIM; j++) {
+        if ((prodTable[off + j] ?? 0) !== 0 || (consTable[off + j] ?? 0) !== 0) {
+          any = true;
+          break;
+        }
+      }
+      if (any) nonZero.push(vid);
+    }
+    const buf = Buffer.alloc(nonZero.length * sparseRecBytes);
+    for (let idx = 0; idx < nonZero.length; idx++) {
+      const vid = nonZero[idx]!;
+      const recOff = idx * sparseRecBytes;
+      buf.writeUInt16LE(vid, recOff);
+      const srcOff = vid * BUS_DIM;
+      for (let j = 0; j < BUS_DIM; j++) {
+        buf.writeFloatLE(prodTable[srcOff + j]!, recOff + 2 + j * 4);
+        buf.writeFloatLE(consTable[srcOff + j]!, recOff + 2 + (BUS_DIM + j) * 4);
+      }
+    }
+    fs.writeFileSync(outPath, buf);
+    return buf;
+  };
+
   const cleanV9 = computeCleanGtsBusV9Tables(ir, vocab.entries);
   const v9Stats = summarizeBusChannels(cleanV9.prodTable, cleanV9.consTable);
   const sparseV9Path = path.join(path.dirname(sparseBinPath), "gts_bus_v9.bin");
-  const v9NonZeroVids: number[] = [];
-  for (let vid = 1; vid < VOCAB_SIZE; vid++) {
-    let any = false;
-    const off = vid * BUS_DIM;
-    for (let j = 0; j < BUS_DIM; j++) {
-      if ((cleanV9.prodTable[off + j] ?? 0) !== 0 || (cleanV9.consTable[off + j] ?? 0) !== 0) {
-        any = true;
-        break;
-      }
-    }
-    if (any) v9NonZeroVids.push(vid);
-  }
-  const sparseV9Buf = Buffer.alloc(v9NonZeroVids.length * sparseRecBytes);
-  for (let idx = 0; idx < v9NonZeroVids.length; idx++) {
-    const vid = v9NonZeroVids[idx]!;
-    const recOff = idx * sparseRecBytes;
-    sparseV9Buf.writeUInt16LE(vid, recOff);
-    const srcOff = vid * BUS_DIM;
-    for (let j = 0; j < BUS_DIM; j++) {
-      sparseV9Buf.writeFloatLE(cleanV9.prodTable[srcOff + j]!, recOff + 2 + j * 4);
-      sparseV9Buf.writeFloatLE(cleanV9.consTable[srcOff + j]!, recOff + 2 + (BUS_DIM + j) * 4);
-    }
-  }
-  fs.writeFileSync(sparseV9Path, sparseV9Buf);
+  const sparseV9Buf = writeSparseBus(sparseV9Path, cleanV9.prodTable, cleanV9.consTable);
+
+  const cleanV10 = computeCleanGtsBusV10Tables(ir, vocab.entries);
+  const v10Stats = summarizeBusChannels(cleanV10.prodTable, cleanV10.consTable);
+  const sparseV10Path = path.join(path.dirname(sparseBinPath), "gts_bus_v10.bin");
+  const sparseV10Buf = writeSparseBus(sparseV10Path, cleanV10.prodTable, cleanV10.consTable);
 
   console.log(
     `[analyze_semantics] populated=${populated} vocab rows -> ${outBinPath} (${(outBuf.length / 1024).toFixed(1)} KiB) + sparse ${sparseBinPath} (${nonZeroVids.length} non-zero rows, ${(sparseBuf.length / 1024).toFixed(1)} KiB)`,
   );
   console.log(
     `[analyze_semantics_v9] -> ${sparseV9Path} (${v9Stats.nonZeroRows} rows, ${(sparseV9Buf.length / 1024).toFixed(1)} KiB) live_e2e=${v9Stats.liveE2e}/32 dead_prod=[${v9Stats.deadProd.join(",")}] dead_cons=[${v9Stats.deadCons.join(",")}] prod7=${v9Stats.prod7Pct.toFixed(1)}% cons18=${v9Stats.cons18Pct.toFixed(1)}%`,
+  );
+  console.log(
+    `[analyze_semantics_v10] -> ${sparseV10Path} (${v10Stats.nonZeroRows} rows, ${(sparseV10Buf.length / 1024).toFixed(1)} KiB) live_e2e=${v10Stats.liveE2e}/32 dead_prod=[${v10Stats.deadProd.join(",")}] dead_cons=[${v10Stats.deadCons.join(",")}] prod7=${v10Stats.prod7Pct.toFixed(1)}% cons18=${v10Stats.cons18Pct.toFixed(1)}%`,
   );
   console.log(
     `[analyze_semantics] obtainable_cards=${obtainable.length} | STATIC_SEM_V2 collision=${(v2Collision * 100).toFixed(1)}% (${v2Sigs.size} unique) -> V3 collision=${(v3Collision * 100).toFixed(1)}% (${v3Sigs.size} unique)`,

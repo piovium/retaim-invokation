@@ -13,6 +13,7 @@ pub const GTS_BUS_DIM: usize = 32;
 
 static GTS_BUS_BIN: &[u8] = include_bytes!("generated/gts_bus.bin");
 static GTS_BUS_V9_BIN: &[u8] = include_bytes!("generated/gts_bus_v9.bin");
+static GTS_BUS_V10_BIN: &[u8] = include_bytes!("generated/gts_bus_v10.bin");
 const GTS_BUS_RECORD_BYTES: usize = 2 + GTS_BUS_DIM * 2 * 4;
 
 fn decode_gts_bus_bin(bin: &[u8]) -> (Vec<f32>, Vec<f32>) {
@@ -48,13 +49,16 @@ pub fn build_gts_bus_v9_tables() -> (Vec<f32>, Vec<f32>) {
     decode_gts_bus_bin(GTS_BUS_V9_BIN)
 }
 
-/// Compute append-only FNV-1a-64 prefix hash over `gts_bus_v9.bin` rows `vocab_id = 1..=prefix_len`.
-/// Normalizes `-0.0` to `+0.0` so hashes are platform-invariant.
-pub fn compute_gts_bus_v9_prefix_hash(prefix_len: usize) -> Option<u64> {
+/// Build dense `[VOCAB_SIZE * GTS_BUS_DIM]` `v10` `prod` and `cons` semantic bus tables.
+/// Fixes C2 (`rerollDice`/`addRerollCount` element leak) and C3 (`SpecialEnergy=11`).
+pub fn build_gts_bus_v10_tables() -> (Vec<f32>, Vec<f32>) {
+    decode_gts_bus_bin(GTS_BUS_V10_BIN)
+}
+
+fn compute_gts_bus_prefix_hash_for(prod: &[f32], cons: &[f32], prefix_len: usize) -> Option<u64> {
     if prefix_len == 0 || prefix_len >= VOCAB_SIZE {
         return None;
     }
-    let (prod, cons) = build_gts_bus_v9_tables();
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for vid in 1..=prefix_len {
         let base = vid * GTS_BUS_DIM;
@@ -72,9 +76,27 @@ pub fn compute_gts_bus_v9_prefix_hash(prefix_len: usize) -> Option<u64> {
     Some(hash)
 }
 
+/// Compute append-only FNV-1a-64 prefix hash over `gts_bus_v9.bin` rows `vocab_id = 1..=prefix_len`.
+/// Normalizes `-0.0` to `+0.0` so hashes are platform-invariant.
+pub fn compute_gts_bus_v9_prefix_hash(prefix_len: usize) -> Option<u64> {
+    let (prod, cons) = build_gts_bus_v9_tables();
+    compute_gts_bus_prefix_hash_for(&prod, &cons, prefix_len)
+}
+
+/// Compute append-only FNV-1a-64 prefix hash over `gts_bus_v10.bin` rows `vocab_id = 1..=prefix_len`.
+pub fn compute_gts_bus_v10_prefix_hash(prefix_len: usize) -> Option<u64> {
+    let (prod, cons) = build_gts_bus_v10_tables();
+    compute_gts_bus_prefix_hash_for(&prod, &cons, prefix_len)
+}
+
 /// Current append-only `gts_bus_v9.bin` prefix hash over `1..=VOCAB_ACTIVE_LEN`.
 pub fn gts_bus_v9_prefix_hash() -> u64 {
     compute_gts_bus_v9_prefix_hash(VOCAB_ACTIVE_LEN).expect("VOCAB_ACTIVE_LEN within VOCAB_SIZE")
+}
+
+/// Current append-only `gts_bus_v10.bin` prefix hash over `1..=VOCAB_ACTIVE_LEN`.
+pub fn gts_bus_v10_prefix_hash() -> u64 {
+    compute_gts_bus_v10_prefix_hash(VOCAB_ACTIVE_LEN).expect("VOCAB_ACTIVE_LEN within VOCAB_SIZE")
 }
 
 #[cfg(test)]
@@ -82,7 +104,8 @@ mod tests {
     use super::*;
     use crate::REGISTRY_V2;
     use crate::v2::generated::vocab::{
-        THREAT_BUCKET_PREFIX_HASH, build_static_sem_v9_table, compute_threat_bucket_prefix_hash,
+        CHAR_VOCAB_ID, ENTITY_VOCAB_ID, SKILL_VOCAB_ID, THREAT_BUCKET_PREFIX_HASH,
+        build_static_sem_v9_table, build_static_sem_v10_table, compute_threat_bucket_prefix_hash,
     };
 
     #[test]
@@ -256,6 +279,136 @@ mod tests {
                 "gts_bus_v9 cons[{d}] saturated ({}/{bus_nz_rows})",
                 c_nz[d]
             );
+        }
+    }
+
+    #[test]
+    fn gts_bus_v10_and_static_sem_v10_clean_canaries_and_invariants() {
+        const SEM_DIM: usize = 64;
+        let reg = &REGISTRY_V2;
+        let ent_vid = |oid: u32| -> usize {
+            let idx = reg
+                .find_entity(oid)
+                .unwrap_or_else(|| panic!("missing entity {oid}"));
+            ENTITY_VOCAB_ID[idx as usize] as usize
+        };
+        let char_vid = |oid: u32| -> usize {
+            let idx = reg
+                .find_char(oid)
+                .unwrap_or_else(|| panic!("missing char {oid}"));
+            CHAR_VOCAB_ID[idx as usize] as usize
+        };
+        let skill_vid = |oid: u32, sub: u8| -> usize {
+            let idx = reg
+                .skills
+                .iter()
+                .position(|s| s.official_id == oid && s.sub_id == sub)
+                .unwrap_or_else(|| panic!("missing skill {oid}.{sub}"));
+            SKILL_VOCAB_ID[idx] as usize
+        };
+
+        let sem_v9 = build_static_sem_v9_table();
+        let sem_v10 = build_static_sem_v10_table();
+        let (prod_v9, cons_v9) = build_gts_bus_v9_tables();
+        let (prod_v10, cons_v10) = build_gts_bus_v10_tables();
+
+        assert_eq!(sem_v10.len(), VOCAB_SIZE * SEM_DIM);
+        assert!(sem_v10.iter().all(|x| x.is_finite()));
+        assert!(sem_v10[..SEM_DIM].iter().all(|&x| x == 0.0));
+        assert!(prod_v10.iter().all(|x| x.is_finite()));
+        assert!(cons_v10.iter().all(|x| x.is_finite()));
+        assert!(prod_v10[..GTS_BUS_DIM].iter().all(|&x| x == 0.0));
+        assert!(cons_v10[..GTS_BUS_DIM].iter().all(|&x| x == 0.0));
+        assert_ne!(gts_bus_v10_prefix_hash(), gts_bus_v9_prefix_hash());
+
+        let mut sem_nz_rows = 0usize;
+        let mut sem_ch_nz = [0usize; SEM_DIM];
+        for vid in 1..VOCAB_SIZE {
+            let off = vid * SEM_DIM;
+            let mut row_any = false;
+            for d in 0..SEM_DIM {
+                if sem_v10[off + d] != 0.0 {
+                    sem_ch_nz[d] += 1;
+                    row_any = true;
+                }
+            }
+            if row_any {
+                sem_nz_rows += 1;
+            }
+        }
+        assert!(
+            sem_nz_rows >= 4500,
+            "expected >= 4500 active static_sem_v10 rows, got {sem_nz_rows}"
+        );
+        let sem_max = (sem_nz_rows as f64) * 0.90;
+        for (d, &cnt) in sem_ch_nz.iter().enumerate() {
+            assert!(
+                cnt >= 10,
+                "static_sem_v10 channel {d} is dead or near-dead (nz={cnt})"
+            );
+            assert!(
+                (cnt as f64) <= sem_max,
+                "static_sem_v10 channel {d} is saturated (nz={cnt}/{sem_nz_rows})"
+            );
+        }
+
+        let mut p_nz = [0usize; GTS_BUS_DIM];
+        let mut c_nz = [0usize; GTS_BUS_DIM];
+        let mut bus_nz_rows = 0usize;
+        for vid in 1..VOCAB_SIZE {
+            let off = vid * GTS_BUS_DIM;
+            let mut any = false;
+            for d in 0..GTS_BUS_DIM {
+                if prod_v10[off + d] != 0.0 {
+                    p_nz[d] += 1;
+                    any = true;
+                }
+                if cons_v10[off + d] != 0.0 {
+                    c_nz[d] += 1;
+                    any = true;
+                }
+            }
+            if any {
+                bus_nz_rows += 1;
+            }
+        }
+        assert!(bus_nz_rows >= 3500);
+        let bus_max = (bus_nz_rows as f64) * 0.90;
+        for d in 0..GTS_BUS_DIM {
+            assert!(p_nz[d] > 0 && c_nz[d] > 0, "v10 bus channel {d} dead");
+            assert!((p_nz[d] as f64) <= bus_max, "v10 prod[{d}] saturated");
+            assert!((c_nz[d] as f64) <= bus_max, "v10 cons[{d}] saturated");
+        }
+
+        // C1: Void(0) vs Aligned(8) swap fixed in static_sem_v10 dim 33.
+        let v_paimon = ent_vid(322001);
+        assert!(sem_v9[v_paimon * SEM_DIM + 33] > 0.5);
+        assert_eq!(sem_v10[v_paimon * SEM_DIM + 33], 0.0);
+        let v_ganyu_na = skill_vid(11011, 0);
+        assert_eq!(sem_v9[v_ganyu_na * SEM_DIM + 33], 0.0);
+        assert!(sem_v10[v_ganyu_na * SEM_DIM + 33] > 0.35);
+
+        // C2: rerollDice / addRerollCount no longer leak count into element prod[0..7],
+        // and rerollDice activates static_sem_v10[21] (opDiceGen).
+        let v_jade = ent_vid(321002);
+        assert!(prod_v9[v_jade * GTS_BUS_DIM] > 0.5);
+        assert_eq!(prod_v10[v_jade * GTS_BUS_DIM], 0.0);
+        assert!(prod_v10[v_jade * GTS_BUS_DIM + 12] > 0.5);
+        let v_tossup = ent_vid(332003);
+        assert!(prod_v9[v_tossup * GTS_BUS_DIM + 1] > 0.5);
+        assert_eq!(prod_v10[v_tossup * GTS_BUS_DIM + 1], 0.0);
+        assert!(prod_v10[v_tossup * GTS_BUS_DIM + 12] > 0.5);
+        assert_eq!(sem_v9[v_tossup * SEM_DIM + 21], 0.0);
+        assert!(sem_v10[v_tossup * SEM_DIM + 21] > 0.0);
+
+        // C3: SpecialEnergy (11) & ch.specialEnergy populate cons[15].
+        for (c_oid, s_oid) in [(1116_u32, 11163_u32), (1315_u32, 13153_u32)] {
+            let vc = char_vid(c_oid);
+            let vs = skill_vid(s_oid, 0);
+            assert_eq!(cons_v9[vc * GTS_BUS_DIM + 15], 0.0, "char {c_oid} v9");
+            assert!(cons_v10[vc * GTS_BUS_DIM + 15] > 0.5, "char {c_oid} v10");
+            assert_eq!(cons_v9[vs * GTS_BUS_DIM + 15], 0.0, "skill {s_oid} v9");
+            assert!(cons_v10[vs * GTS_BUS_DIM + 15] > 0.5, "skill {s_oid} v10");
         }
     }
 }

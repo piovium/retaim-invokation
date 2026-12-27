@@ -1289,6 +1289,7 @@ function scanFiltersForSem(
   isReactionSkill: boolean,
   entById: Map<number, EntityIr>,
   v9Clean = false,
+  v10Clean = false,
 ): void {
   if (!filters || filters.length === 0) return;
   for (const f of filters) {
@@ -1310,7 +1311,7 @@ function scanFiltersForSem(
     if (/extension|extState/i.test(src)) acc.filterFlags |= 1 << 14;
     if (/round|phase|dice/i.test(src)) acc.filterFlags |= 1 << 15;
     if (f.ast) {
-      scanAstForSem(f.ast, acc, isReactionSkill, entById, v9Clean);
+      scanAstForSem(f.ast, acc, isReactionSkill, entById, v9Clean, v10Clean);
     }
   }
 }
@@ -1322,11 +1323,12 @@ function scanHookOpsForSem(
   entById: Map<number, EntityIr>,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): void {
   if (!hook) return;
   acc.hookOpCount += (hook.ops || []).length;
   acc.hookFilterCount += (hook.filters || []).length;
-  scanFiltersForSem(hook.filters, acc, isReactionSkill, entById, v9Clean);
+  scanFiltersForSem(hook.filters, acc, isReactionSkill, entById, v9Clean, v10Clean);
   if (queryById && hook.queries) {
     for (const qref of hook.queries) {
       if (typeof qref.queryId === "number") {
@@ -1411,7 +1413,8 @@ function scanHookOpsForSem(
       op.op === ":e.deductVoidCost" ||
       (v9Clean && op.op === ":e.deductAllCost") ||
       op.op === ":attachCostReduction" ||
-      op.op === ":e.addRerollCount"
+      op.op === ":e.addRerollCount" ||
+      (v10Clean && op.op === ":rerollDice")
     ) {
       acc.opDiceGen = true;
       if (
@@ -1463,7 +1466,7 @@ function scanHookOpsForSem(
       acc.hasNightsoul = true;
     }
   }
-  scanAstForSem(hook.ast, acc, isReactionSkill, entById, v9Clean);
+  scanAstForSem(hook.ast, acc, isReactionSkill, entById, v9Clean, v10Clean);
 }
 
 function recordDmgElem(elemRaw: number | null, acc: SemAccum): void {
@@ -1851,6 +1854,7 @@ function applyVarConfigsToSem(
 function applyCostToSem(
   requiredCost: readonly (readonly [number, number])[] | undefined,
   acc: SemAccum,
+  v10Clean = false,
 ): void {
   if (!requiredCost) {
     return;
@@ -1861,7 +1865,23 @@ function applyCostToSem(
   let specialTotal = 0;
   let energyTotal = 0;
   for (const [k, v] of requiredCost) {
-    if (k >= 0 && k <= 7) {
+    if (v10Clean) {
+      if (k === 0) {
+        diceTotal += v;
+        voidTotal += v;
+      } else if (k >= 1 && k <= 8) {
+        diceTotal += v;
+        elemAligned += v;
+        if (k <= 7 && acc.elementNum === 0) {
+          acc.elementNum = k;
+        }
+      } else if (k === 9 || k === 11) {
+        energyTotal += v;
+        specialTotal += v;
+      } else if (k === 10) {
+        specialTotal += v;
+      }
+    } else if (k >= 0 && k <= 7) {
       diceTotal += v;
       elemAligned += v;
       if (k >= 1 && k <= 7 && acc.elementNum === 0) {
@@ -1917,13 +1937,14 @@ function scanAstForSem(
   isReactionSkill: boolean,
   entById: Map<number, EntityIr>,
   v9Clean = false,
+  v10Clean = false,
 ): void {
   if (!node || typeof node !== "object") {
     return;
   }
   if (Array.isArray(node)) {
     for (const item of node) {
-      scanAstForSem(item, acc, isReactionSkill, entById, v9Clean);
+      scanAstForSem(item, acc, isReactionSkill, entById, v9Clean, v10Clean);
     }
     return;
   }
@@ -2034,7 +2055,8 @@ function scanAstForSem(
       rawName === "deductElementDice" ||
       (v9Clean && rawName === "deductAllCost") ||
       rawName === "attachCostReduction" ||
-      rawName === "addRerollCount"
+      rawName === "addRerollCount" ||
+      (v10Clean && rawName === "rerollDice")
     ) {
       acc.opDiceGen = true;
       if (
@@ -2121,7 +2143,7 @@ function scanAstForSem(
 
   for (const val of Object.values(n as unknown as Record<string, unknown>)) {
     if (val && typeof val === "object") {
-      scanAstForSem(val as AstNode | readonly AstNode[], acc, isReactionSkill, entById, v9Clean);
+      scanAstForSem(val as AstNode | readonly AstNode[], acc, isReactionSkill, entById, v9Clean, v10Clean);
     }
   }
 }
@@ -2134,6 +2156,7 @@ function scanSkillForSem(
   allowSkillHop = true,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): void {
   const o = sk.origin || {};
   const st = sk.skillType || o.asSkillType;
@@ -2191,7 +2214,7 @@ function scanSkillForSem(
   if (allowSkillHop && typeof o.params?.skill === "number" && skillByMainId) {
     const targetSk = skillByMainId.get(Math.floor(o.params.skill + 1e-6));
     if (targetSk && targetSk.id !== sk.id) {
-      scanSkillForSem(targetSk, acc, entById, undefined, false, queryById, v9Clean);
+      scanSkillForSem(targetSk, acc, entById, undefined, false, queryById, v9Clean, v10Clean);
     }
   }
   if (sk.customEventName && /lunar/i.test(sk.customEventName)) {
@@ -2201,7 +2224,7 @@ function scanSkillForSem(
     acc.hasLunar = true;
   }
   if (sk.initiativeConfig) {
-    applyCostToSem(sk.initiativeConfig.requiredCost, acc);
+    applyCostToSem(sk.initiativeConfig.requiredCost, acc, v10Clean);
     if (queryById && sk.initiativeConfig.targetQueries) {
       for (const tq of sk.initiativeConfig.targetQueries) {
         if (typeof tq === "object" && tq !== null && typeof tq.queryId === "number") {
@@ -2225,7 +2248,7 @@ function scanSkillForSem(
       }
     }
   }
-  scanHookOpsForSem(sk.hook, acc, isReactionSkill, entById, queryById, v9Clean);
+  scanHookOpsForSem(sk.hook, acc, isReactionSkill, entById, queryById, v9Clean, v10Clean);
 }
 
 function finalizeSemVector(
@@ -2345,6 +2368,7 @@ function buildCharBaseSem(
   skillByMainId: Map<number, RegisteredSkillIr>,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(c.tags, acc);
@@ -2362,7 +2386,7 @@ function buildCharBaseSem(
     }
   }
   for (const sk of c.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean, v10Clean);
   }
   return acc;
 }
@@ -2374,8 +2398,9 @@ function buildCharSemVec(
   skillByMainId: Map<number, RegisteredSkillIr>,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): number[] {
-  const acc = buildCharBaseSem(c, entById, skillByMainId, queryById, v9Clean);
+  const acc = buildCharBaseSem(c, entById, skillByMainId, queryById, v9Clean, v10Clean);
   const spawn = summarizeSpawnedEnts(acc.spawnedEntIds, undefined, entById, entBaseSem);
   return finalizeSemVector([1.0, 0.0, 0.0, 0.0, 0.0], acc, spawn, true, false);
 }
@@ -2388,6 +2413,7 @@ function buildEntityBaseSem(
   targetBank: TargetBankName,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): SemAccum {
   const acc = newSemAccum();
   applyTagsToSem(e.tags, acc);
@@ -2416,13 +2442,13 @@ function buildEntityBaseSem(
   }
   for (const sh of e.stagedHooks || []) {
     acc.stagedHookCount += 1;
-    scanHookOpsForSem(sh, acc, false, entById, queryById, v9Clean);
+    scanHookOpsForSem(sh, acc, false, entById, queryById, v9Clean, v10Clean);
   }
   for (const sn of e.snippets || []) {
-    scanHookOpsForSem(sn.hook, acc, false, entById, queryById, v9Clean);
+    scanHookOpsForSem(sn.hook, acc, false, entById, queryById, v9Clean, v10Clean);
   }
   for (const sk of e.skills || []) {
-    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
+    scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean, v10Clean);
   }
   return acc;
 }
@@ -2464,6 +2490,7 @@ function buildSkillSemVec(
   charById: Map<number, CharacterIr>,
   queryById?: Map<number, QueryIr>,
   v9Clean = false,
+  v10Clean = false,
 ): number[] {
   const acc = newSemAccum();
   if (ownerChar) {
@@ -2486,7 +2513,7 @@ function buildSkillSemVec(
       }
     }
   }
-  scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean);
+  scanSkillForSem(sk, acc, entById, skillByMainId, true, queryById, v9Clean, v10Clean);
   const st = sk.skillType || sk.origin?.asSkillType;
   const isActiveInitSkill =
     (st === "normal" || st === "elemental" || st === "burst" || st === "technique") &&
@@ -4551,6 +4578,79 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
   }
   staticSemV9Entries.sort((a, b) => a.vocabId - b.vocabId);
 
+  // Emit v10 STATIC_SEM sibling (`static_sem_v10.bin`) fixing C1 (Void/Aligned) and C2 (rerollDice)
+  // without mutating legacy `static_sem.bin` or frozen `static_sem_v9.bin`.
+  const entBaseSemV10 = new Map<number, SemAccum>();
+  for (const e of allEnts) {
+    entBaseSemV10.set(
+      e.id,
+      buildEntityBaseSem(
+        e,
+        entById,
+        charById,
+        skillByMainIdPre,
+        preEntTargetBank.get(e.id) ?? "NONE",
+        queryById,
+        true,
+        true,
+      ),
+    );
+  }
+  const entSemV10ById = new Map<number, number[]>();
+  for (const e of allEnts) {
+    const base = entBaseSemV10.get(e.id);
+    if (base) {
+      entSemV10ById.set(e.id, buildEntitySemVec(e, base, entById, entBaseSemV10));
+    }
+  }
+  const staticSemV10Entries: { vocabId: number; row: number[] }[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    const vid = charVocabIds[i];
+    if (c && vid !== undefined) {
+      staticSemV10Entries.push({
+        vocabId: vid,
+        row: buildCharSemVec(c, entById, entBaseSemV10, skillByMainIdPre, queryById, true, true),
+      });
+    }
+  }
+  for (let i = 0; i < allEnts.length; i++) {
+    const e = allEnts[i];
+    const vid = entVocabIds[i];
+    const row = e ? entSemV10ById.get(e.id) : undefined;
+    if (e && vid !== undefined && row) {
+      staticSemV10Entries.push({ vocabId: vid, row });
+    }
+  }
+  for (let i = 0; i < skills.length; i++) {
+    const s = skills[i];
+    const vid = skillVocabIds[i];
+    if (s && vid !== undefined) {
+      const ownerChar = charById.get(Math.floor(s.mainId / 10));
+      const ownerEnt =
+        entById.get(s.mainId) ??
+        skillOwnerEnt.get(`${s.mainId}.${s.subId}`) ??
+        entById.get(Math.floor(s.mainId / 10));
+      staticSemV10Entries.push({
+        vocabId: vid,
+        row: buildSkillSemVec(
+          s,
+          ownerChar,
+          ownerEnt,
+          ownerEnt ? preEntTargetBank.get(ownerEnt.id) : undefined,
+          entById,
+          entBaseSemV10,
+          skillByMainIdPre,
+          charById,
+          queryById,
+          true,
+          true,
+        ),
+      });
+    }
+  }
+  staticSemV10Entries.sort((a, b) => a.vocabId - b.vocabId);
+
   // Append-only threat_bucket prefix hash over ascending vocab_id <= VOCAB_ACTIVE_LEN for DECK_LEGAL ents.
   const tbPairs: { vid: number; oid: number; bucket: number }[] = [];
   for (let i = 0; i < allEnts.length; i++) {
@@ -4615,6 +4715,7 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     "",
     `static STATIC_SEM_BIN: &[u8] = include_bytes!("static_sem.bin");`,
     `static STATIC_SEM_V9_BIN: &[u8] = include_bytes!("static_sem_v9.bin");`,
+    `static STATIC_SEM_V10_BIN: &[u8] = include_bytes!("static_sem_v10.bin");`,
     `const STATIC_SEM_RECORD_BYTES: usize = 2 + STATIC_SEM_DIM * 4;`,
     "",
     `/// Compute append-only FNV-1a-64 prefix hash over \`DECK_LEGAL\` \`(vocab_id, official_id, threat_bucket)\``,
@@ -4740,6 +4841,23 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `    table`,
     `}`,
     "",
+    `/// Build the v10 \`[VOCAB_SIZE * STATIC_SEM_DIM]\` static semantic prior table (\`static_sem_v10.bin\`).`,
+    `/// Fixes C1 (Void/Aligned swap) and C2 (rerollDice) while keeping v6/v7/v9 tables untouched.`,
+    `pub fn build_static_sem_v10_table() -> Vec<f32> {`,
+    `    debug_assert!(STATIC_SEM_V10_BIN.len().is_multiple_of(STATIC_SEM_RECORD_BYTES));`,
+    `    let mut table = vec![0.0f32; VOCAB_SIZE * STATIC_SEM_DIM];`,
+    `    for rec in STATIC_SEM_V10_BIN.chunks_exact(STATIC_SEM_RECORD_BYTES) {`,
+    `        let vocab_id = u16::from_le_bytes([rec[0], rec[1]]) as usize;`,
+    `        let base = vocab_id * STATIC_SEM_DIM;`,
+    `        if base + STATIC_SEM_DIM <= table.len() {`,
+    `            for (d, bytes) in rec[2..].chunks_exact(4).enumerate() {`,
+    `                table[base + d] = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);`,
+    `            }`,
+    `        }`,
+    `    }`,
+    `    table`,
+    `}`,
+    "",
   ];
 
   const modLines = [
@@ -4788,6 +4906,18 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     }
   }
 
+  const staticSemV10Buf = Buffer.alloc(staticSemV10Entries.length * semRecordBytes);
+  for (let i = 0; i < staticSemV10Entries.length; i++) {
+    const entry = staticSemV10Entries[i];
+    if (!entry) continue;
+    const { vocabId, row } = entry;
+    const off = i * semRecordBytes;
+    staticSemV10Buf.writeUInt16LE(vocabId, off);
+    for (let d = 0; d < STATIC_SEM_DIM; d++) {
+      staticSemV10Buf.writeFloatLE(row[d] ?? 0, off + 2 + d * 4);
+    }
+  }
+
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, "meta.rs"), metaLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "registry.rs"), regLines.join("\n"));
@@ -4795,6 +4925,7 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
   fs.writeFileSync(path.join(outDir, "vocab.rs"), vocabLines.join("\n"));
   fs.writeFileSync(path.join(outDir, "static_sem.bin"), staticSemBuf);
   fs.writeFileSync(path.join(outDir, "static_sem_v9.bin"), staticSemV9Buf);
+  fs.writeFileSync(path.join(outDir, "static_sem_v10.bin"), staticSemV10Buf);
   fs.writeFileSync(path.join(outDir, "mod.rs"), modLines.join("\n"));
 
   const obtSummary = TARGET_BANK_NAMES.map(
