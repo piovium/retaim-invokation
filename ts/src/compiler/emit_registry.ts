@@ -4566,6 +4566,15 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     tbPairs.map((p) => `${p.vid}:${p.oid}:${p.bucket}\n`).join(""),
   );
 
+  const activeVids = new Set<number>([...charVocabIds, ...entVocabIds, ...skillVocabIds]);
+  const vocabTombstones: { vid: number; key: string }[] = [];
+  for (const [key, vid] of vocabState.entries) {
+    if (!activeVids.has(vid)) {
+      vocabTombstones.push({ vid, key });
+    }
+  }
+  vocabTombstones.sort((a, b) => a.vid - b.vid);
+
   const vocabLines = [
     HEADER,
     `pub const VOCAB_SIZE: usize = ${VOCAB_SIZE};`,
@@ -4590,6 +4599,15 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `pub static SKILL_VOCAB_ID: [u16; ${skillVocabIds.length}] = [`,
     ...formatIdArrayLines(skillVocabIds),
     `];`,
+    "",
+    `/// Retired append-only \`vocab_registry.json\` entries retained so existing IDs never shift.`,
+    ...(vocabTombstones.length === 0
+      ? [`pub static VOCAB_TOMBSTONES: &[(u16, &str)] = &[];`]
+      : [
+          `pub static VOCAB_TOMBSTONES: &[(u16, &str)] = &[`,
+          ...vocabTombstones.map((t) => `    (${t.vid}, ${JSON.stringify(t.key)}),`),
+          `];`,
+        ]),
     "",
     `const _: () = assert!(DENSE_CHAR_ID_BASE + CHAR_VOCAB_ID.len() < DENSE_ENTITY_ID_BASE);`,
     `const _: () = assert!(DENSE_ENTITY_ID_BASE + ENTITY_VOCAB_ID.len() < DENSE_SKILL_ID_BASE);`,
@@ -4651,6 +4669,15 @@ fn query_${q.queryId}(reg: &RegistryV2, state: &GameStateV2, my_who: u8, params:
     `        if v >= 1 && v <= prefix_len {`,
     `            let s = &reg.skills[i];`,
     `            keys[v] = Some(format!("s:{}.{}", s.official_id, s.sub_id));`,
+    `        }`,
+    `    }`,
+    `    for &(vid, key) in VOCAB_TOMBSTONES {`,
+    `        let v = usize::from(vid);`,
+    `        if v >= 1 && v <= prefix_len {`,
+    `            if keys[v].is_some() {`,
+    `                return None;`,
+    `            }`,
+    `            keys[v] = Some(key.to_string());`,
     `        }`,
     `    }`,
     `    let mut hash = 0xcbf2_9ce4_8422_2325_u64;`,

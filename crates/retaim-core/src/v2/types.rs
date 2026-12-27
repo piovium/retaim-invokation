@@ -497,6 +497,7 @@ pub enum EntryStatusKind {
     Settled = 0,
     Pending = 1,
     PendingFromDrawn = 2,
+    PendingFromTransform = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

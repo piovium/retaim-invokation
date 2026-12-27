@@ -587,6 +587,8 @@ class TestModelV9(unittest.TestCase):
                 meta_b = dict(f.metadata() or {})
                 tens_b = {k: f.get_tensor(k).clone() for k in f.keys()}  # noqa: SIM118
 
+            cur_prefix = int(native.VOCAB_ACTIVE_LEN)
+            cur_len = cur_prefix + 1
             old_len = 4890
             old_ph = f"{int(native.vocab_prefix_hash(old_len - 1)):#018x}"
             old_tb = f"{int(native.compute_threat_bucket_prefix_hash_py(old_len - 1)):#018x}"
@@ -597,10 +599,10 @@ class TestModelV9(unittest.TestCase):
             ckpt_old = Path(td) / "arm_b_4890.safetensors"
             st_save_file(tens_b, str(ckpt_old), metadata=meta_old)
 
-            out_grow = Path(td) / "arm_b_4898.safetensors"
+            out_grow = Path(td) / f"arm_b_{cur_len}.safetensors"
             stats_g = rebake_checkpoint(ckpt_old, None, out_grow)
-            self.assertEqual(stats_g["reset_new_rows"], 8)
-            self.assertEqual(stats_g["vocab_active_len"], 4898)
+            self.assertEqual(stats_g["reset_new_rows"], cur_len - old_len)
+            self.assertEqual(stats_g["vocab_active_len"], cur_len)
             with safe_open(str(ckpt_old), framework="pt", device="cpu") as fo, safe_open(
                 str(out_grow), framework="pt", device="cpu"
             ) as fn:
@@ -609,17 +611,21 @@ class TestModelV9(unittest.TestCase):
                 self.assertEqual(float((en[1:old_len] - eo[1:old_len]).abs().max().item()), 0.0)
                 self.assertEqual(float(en[old_len:].abs().max().item()), 0.0)
 
-            # 3. External v7.4.0 append-only growth (4898 -> 4899)
+            # 3. External v7.4.0 append-only growth (cur_len -> cur_len + 1)
+            next_vid = cur_prefix + 1
+            ext_active_len = next_vid + 1
             reg_src = REPO_ROOT / "vocab_registry.json"
             reg = json.loads(reg_src.read_text(encoding="utf-8"))
-            reg["entries"]["e:999999"] = 4898
-            reg["next_id"] = 4899
+            reg["entries"]["e:999999"] = next_vid
+            reg["next_id"] = ext_active_len
             ext_reg = Path(td) / "v74_vocab.json"
             ext_reg.write_text(json.dumps(reg), encoding="utf-8")
-            ext_full, _, ext_new_ph = _fnv1a64_vocab_registry_hashes(reg["entries"], 4897, 4898)
+            ext_full, _, ext_new_ph = _fnv1a64_vocab_registry_hashes(
+                reg["entries"], cur_prefix, next_vid
+            )
 
             raw = bytearray(bytes(native.gts_ir_tokens_bytes()))
-            struct.pack_into("<I", raw, 16, 4899)
+            struct.pack_into("<I", raw, 16, ext_active_len)
             struct.pack_into("<Q", raw, 40, int(ext_new_ph, 16))
             struct.pack_into("<Q", raw, 48, int(ext_full, 16))
             ext_bin = Path(td) / "v74_gts_ir.bin"
@@ -655,16 +661,16 @@ class TestModelV9(unittest.TestCase):
                 threat_bucket_prefix_hash=new_tb_hex, gts_bus_prefix_hash=new_bus_hex,
             )
             self.assertEqual(stats_ext["reset_new_rows"], 1)
-            self.assertEqual(stats_ext["vocab_active_len"], 4899)
+            self.assertEqual(stats_ext["vocab_active_len"], ext_active_len)
             with safe_open(str(ext_out), framework="pt", device="cpu") as fext:
                 mext = dict(fext.metadata() or {})
                 en_ext = fext.get_tensor("id_emb.weight")
-            self.assertEqual(mext["vocab_active_len"], "4899")
+            self.assertEqual(mext["vocab_active_len"], str(ext_active_len))
             self.assertEqual(mext["vocab_hash"], ext_full)
             self.assertEqual(mext["vocab_prefix_hash"], ext_new_ph)
             self.assertEqual(mext["threat_bucket_prefix_hash"], new_tb_hex)
             self.assertEqual(mext["gts_bus_prefix_hash"], new_bus_hex)
-            self.assertEqual(float(en_ext[4898:].abs().max().item()), 0.0)
+            self.assertEqual(float(en_ext[next_vid:].abs().max().item()), 0.0)
 
 
 if __name__ == "__main__":

@@ -1991,6 +1991,7 @@ impl GameV2 {
                     (50021052, "usedCount") => ex.radiance_in_flux_count = values,
                     (50211081, "count") => ex.rite_of_resurrection_count = values,
                     (50301306, "techniquesPlayedCount") => ex.techniques_played_count = values,
+                    (50303141, "count") => ex.cold_water_play_card_count = values,
                     (50322022, "disposedSupportCount") => ex.disposed_support_count = values,
                     (50332051, "disposedSupportCount") => {
                         ex.disposed_support_and_summons[0].0 = values[0];

@@ -480,6 +480,8 @@ pub struct ExtensionsState {
     pub rite_of_resurrection_count: [u16; 2],
     /// `50301306` TechniquesPlayedCountExtension
     pub techniques_played_count: [u16; 2],
+    /// `50303141` FrozenBlessingColdWaterPlayCardCountExtension
+    pub cold_water_play_card_count: [u16; 2],
     /// `50322022` DisposedSupportCountExtension
     pub disposed_support_count: [u16; 2],
     /// `50322023` DamageTypeCountExtension: DamageKind taken per player in exact insertion order.
@@ -505,6 +507,7 @@ impl Default for ExtensionsState {
             radiance_in_flux_count: [0; 2],
             rite_of_resurrection_count: [0; 2],
             techniques_played_count: [0; 2],
+            cold_water_play_card_count: [0; 2],
             disposed_support_count: [0; 2],
             damage_types: [FixedVec::new(), FixedVec::new()],
             lyresong_is_first: [true, true],
@@ -527,6 +530,7 @@ impl ExtensionsState {
             radiance_in_flux_count,
             rite_of_resurrection_count,
             techniques_played_count,
+            cold_water_play_card_count,
             disposed_support_count,
             damage_types,
             lyresong_is_first,
@@ -542,6 +546,7 @@ impl ExtensionsState {
         dst.radiance_in_flux_count = *radiance_in_flux_count;
         dst.rite_of_resurrection_count = *rite_of_resurrection_count;
         dst.techniques_played_count = *techniques_played_count;
+        dst.cold_water_play_card_count = *cold_water_play_card_count;
         dst.disposed_support_count = *disposed_support_count;
         damage_types[0].copy_active_into(&mut dst.damage_types[0]);
         damage_types[1].copy_active_into(&mut dst.damage_types[1]);

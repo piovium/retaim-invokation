@@ -1329,12 +1329,14 @@ pub fn h_get_event_prop_f(ctx: &FilterCtx<'_>, prop: &str) -> HVal {
                 entity_uid,
                 entity_area,
                 from_drawn,
+                from_transform,
                 overflowed,
                 ..
             } => match prop {
                 "entity" | "card" => HVal::Uid(*entity_uid),
                 "who" => HVal::Int(i32::from(entity_area.who)),
                 "fromDrawn" => HVal::Bool(*from_drawn),
+                "fromTransform" => HVal::Bool(*from_transform),
                 "overflowed" => HVal::Bool(*overflowed),
                 _ => HVal::Null,
             },
@@ -1467,6 +1469,10 @@ pub fn h_get_ext_prop_f(ctx: &FilterCtx<'_>, ext_idx: u8, prop: &str) -> HVal {
             HVal::Int(i32::from(ex.techniques_played_count[0])),
             HVal::Int(i32::from(ex.techniques_played_count[1])),
         ]),
+        (50303141, "count") => HVal::List(vec![
+            HVal::Int(i32::from(ex.cold_water_play_card_count[0])),
+            HVal::Int(i32::from(ex.cold_water_play_card_count[1])),
+        ]),
         (50311308, "defIds") => HVal::List(vec![
             defs_to_list(ex.non_initial_played[0].as_slice()),
             defs_to_list(ex.non_initial_played[1].as_slice()),
@@ -1524,6 +1530,9 @@ pub fn h_set_ext_field(ctx: &mut EngineCtx<'_>, ext_idx: u8, prop: &str, who: us
         (50211081, "count") => ex.rite_of_resurrection_count[who] = val.as_i32().max(0) as u16,
         (50301306, "techniquesPlayedCount") => {
             ex.techniques_played_count[who] = val.as_i32().max(0) as u16;
+        }
+        (50303141, "count") => {
+            ex.cold_water_play_card_count[who] = val.as_i32().max(0) as u16;
         }
         (50311308, "defIds") => {
             ex.non_initial_played[who].clear();

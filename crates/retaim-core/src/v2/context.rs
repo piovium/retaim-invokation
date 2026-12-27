@@ -637,10 +637,12 @@ pub fn eval_detailed_event(
             CurrentEventRo::Queued(QueuedEventV2::EntrySettled {
                 entity_uid,
                 entity_area,
+                from_transform,
                 ..
             }),
         ) => {
             *entity_uid == caller_uid
+                && !*from_transform
                 && caller_area.kind != AreaKind::Pile
                 && matches!(
                     entity_area.kind,
@@ -652,14 +654,17 @@ pub fn eval_detailed_event(
             CurrentEventRo::Queued(QueuedEventV2::EntrySettled {
                 entity_uid,
                 entity_area,
+                from_transform,
                 overflowed,
                 ..
             }),
         ) => {
-            matches!(
-                entity_area.kind,
-                AreaKind::Hands | AreaKind::RemovedEntities
-            ) && !*overflowed
+            !*from_transform
+                && matches!(
+                    entity_area.kind,
+                    AreaKind::Hands | AreaKind::RemovedEntities
+                )
+                && !*overflowed
                 && (listen == ListenTo::All || caller_area.who == entity_area.who)
                 && find_entity_info(reg, state, *entity_uid)
                     .is_some_and(|ci| ci.area.who == entity_area.who)
@@ -670,11 +675,13 @@ pub fn eval_detailed_event(
                 entity_uid,
                 entity_area,
                 from_drawn,
+                from_transform,
                 overflowed,
                 ..
             }),
         ) => {
             *from_drawn
+                && !*from_transform
                 && matches!(
                     entity_area.kind,
                     AreaKind::Hands | AreaKind::RemovedEntities
@@ -2254,6 +2261,7 @@ impl<'a> EngineCtx<'a> {
             // Characters
             for ch in &mut self.state.players[who as usize].characters {
                 if ch.entry_status != EntryStatusKind::Settled {
+                    let from_transform = ch.entry_status == EntryStatusKind::PendingFromTransform;
                     let uid = ch.uid;
                     let def_idx = ch.def_idx;
                     ch.entry_status = EntryStatusKind::Settled;
@@ -2266,6 +2274,7 @@ impl<'a> EngineCtx<'a> {
                         },
                         entity_def: def_idx,
                         from_drawn: false,
+                        from_transform,
                         overflowed: is_battle_begin,
                     });
                 }
@@ -2274,6 +2283,7 @@ impl<'a> EngineCtx<'a> {
             for c in self.state.players[who as usize].hands.as_mut_slice() {
                 if c.entry_status != EntryStatusKind::Settled {
                     let from_drawn = c.entry_status == EntryStatusKind::PendingFromDrawn;
+                    let from_transform = c.entry_status == EntryStatusKind::PendingFromTransform;
                     let uid = c.uid;
                     let def_idx = c.def_idx;
                     c.entry_status = EntryStatusKind::Settled;
@@ -2286,17 +2296,19 @@ impl<'a> EngineCtx<'a> {
                         },
                         entity_def: def_idx,
                         from_drawn,
+                        from_transform,
                         overflowed: false,
                     });
                 }
             }
-            // RemovedEntities (overflowed cards retain Pending/PendingFromDrawn!)
+            // RemovedEntities (overflowed cards retain Pending/PendingFromDrawn/PendingFromTransform!)
             for rm in self.state.players[who as usize]
                 .removed_entities
                 .as_mut_slice()
             {
                 if rm.entry_status != EntryStatusKind::Settled {
                     let from_drawn = rm.entry_status == EntryStatusKind::PendingFromDrawn;
+                    let from_transform = rm.entry_status == EntryStatusKind::PendingFromTransform;
                     let uid = rm.uid;
                     let def_idx = rm.def_idx;
                     rm.entry_status = EntryStatusKind::Settled;
@@ -2309,6 +2321,7 @@ impl<'a> EngineCtx<'a> {
                         },
                         entity_def: def_idx,
                         from_drawn,
+                        from_transform,
                         overflowed: true,
                     });
                 }
@@ -3911,7 +3924,7 @@ impl<'a> EngineCtx<'a> {
                 let old_didx = p.characters[slot].def_idx;
                 p.characters[slot].def_idx = new_didx;
                 p.characters[slot].max_energy = cd.max_energy;
-                p.characters[slot].entry_status = EntryStatusKind::Pending;
+                p.characters[slot].entry_status = EntryStatusKind::PendingFromTransform;
                 // Exact upstream `base/mutation.ts:514-522`: move roundSkillLog entries to newDef,
                 // inserting an empty sentinel entry if oldDef had none.
                 let mut moved = false;
@@ -3937,7 +3950,7 @@ impl<'a> EngineCtx<'a> {
                     for e in ch.entities.as_mut_slice() {
                         if e.uid == uid {
                             e.def_idx = new_didx;
-                            e.entry_status = EntryStatusKind::Pending;
+                            e.entry_status = EntryStatusKind::PendingFromTransform;
                             p.listen_dirty = true;
                             return;
                         }
@@ -3946,7 +3959,7 @@ impl<'a> EngineCtx<'a> {
                 for cs in p.combat_statuses.as_mut_slice() {
                     if cs.uid == uid {
                         cs.def_idx = new_didx;
-                        cs.entry_status = EntryStatusKind::Pending;
+                        cs.entry_status = EntryStatusKind::PendingFromTransform;
                         p.listen_dirty = true;
                         return;
                     }
@@ -3954,7 +3967,7 @@ impl<'a> EngineCtx<'a> {
                 for sm in p.summons.as_mut_slice() {
                     if sm.uid == uid {
                         sm.def_idx = new_didx;
-                        sm.entry_status = EntryStatusKind::Pending;
+                        sm.entry_status = EntryStatusKind::PendingFromTransform;
                         p.listen_dirty = true;
                         return;
                     }
@@ -3962,7 +3975,7 @@ impl<'a> EngineCtx<'a> {
                 for sp in p.supports.as_mut_slice() {
                     if sp.uid == uid {
                         sp.def_idx = new_didx;
-                        sp.entry_status = EntryStatusKind::Pending;
+                        sp.entry_status = EntryStatusKind::PendingFromTransform;
                         p.listen_dirty = true;
                         return;
                     }
@@ -3970,7 +3983,7 @@ impl<'a> EngineCtx<'a> {
                 for hc in p.hands.as_mut_slice() {
                     if hc.uid == uid {
                         hc.def_idx = new_didx;
-                        hc.entry_status = EntryStatusKind::Pending;
+                        hc.entry_status = EntryStatusKind::PendingFromTransform;
                         p.listen_dirty = true;
                         return;
                     }
@@ -3978,7 +3991,7 @@ impl<'a> EngineCtx<'a> {
                 for pc in p.pile.as_mut_slice() {
                     if pc.uid == uid {
                         pc.def_idx = new_didx;
-                        pc.entry_status = EntryStatusKind::Pending;
+                        pc.entry_status = EntryStatusKind::PendingFromTransform;
                         p.listen_dirty = true;
                         return;
                     }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // AUTO-GENERATED from `piovium/genius-invokation` `packages/assets-manager/src/data/share_id.json`.
-// Upstream commit: 4f9cf0ba124eccfa03829e774c9eba7ceefd9d3e
+// Upstream commit: 2c37634b1285738ec2d7183a7e22ecd3ebf5db06
 // Sorted lookup tables for O(log N) 68-char deck share code encoding/decoding.
 
 use crate::types::OfficialId;

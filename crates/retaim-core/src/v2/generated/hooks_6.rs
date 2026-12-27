@@ -92,7 +92,7 @@ pub fn hook_78(ctx: &mut EngineCtx<'_>) {
 #[inline(never)]
 pub fn hook_86(ctx: &mut EngineCtx<'_>) {
     let mut l_subtilty = HVal::Int(({ let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "serpentsSubtlety") }).as_i32().saturating_add((if (HVal::Bool(ctx.is_preview)).is_truthy() { HVal::Int(0i32) } else { HVal::Int(2i32) }).as_i32()));
-    let _ = { let u_ent = (HVal::Uid(ctx.self_uid)).as_uid(); let nv = HVal::Int(0i32); if let Some(u) = u_ent { ctx.var_set(u, 97u8, nv.as_i32()); } nv };
+    let _ = { let u_ent = (HVal::Uid(ctx.self_uid)).as_uid(); let nv = HVal::Int(0i32); if let Some(u) = u_ent { ctx.var_set(u, 96u8, nv.as_i32()); } nv };
     if (HVal::Bool((l_subtilty.clone()).as_i32() >= (HVal::Int(7i32)).as_i32())).is_truthy() {
 {
 let _ = { let _dt = DamageKind::from_u8((HVal::Int(8i32)).as_i32() as u8); let _val = (HVal::Int(3i32)).as_i32(); let ts = (HVal::from_entity_list(&ctx.query(184, &[]))).to_uids(); ctx.damage_targets(_dt, _val, &ts); HVal::Null };
@@ -141,7 +141,7 @@ pub fn hook_142(ctx: &mut EngineCtx<'_>) {
 #[inline(never)]
 pub fn hook_150(ctx: &mut EngineCtx<'_>) {
     ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[84]);
-    ctx.insert_entity_on_stage(17u16, ctx.self_who, Uid::NONE, &[(98u8, ctx.fast_op_nums[85])], false);
+    ctx.insert_entity_on_stage(17u16, ctx.self_who, Uid::NONE, &[(97u8, ctx.fast_op_nums[85])], false);
     ctx.insert_entity_on_stage(129u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
@@ -183,7 +183,7 @@ pub fn hook_190(ctx: &mut EngineCtx<'_>) {
     let mut l_surplusSt = { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(113102u32); h_call_method(ctx, &r, "hasStatus", &[_arg_0]) };
     if (l_surplusSt.clone()).is_truthy() {
 {
-let _ = { let u_ent = (l_surplusSt.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 116u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 116u8, nv.as_i32()); } nv };
+let _ = { let u_ent = (l_surplusSt.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 115u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 115u8, nv.as_i32()); } nv };
 }
 } else { {
 let _ = { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(113102u32); h_call_method(ctx, &r, "addStatus", &[_arg_0]) };
@@ -699,7 +699,7 @@ pub fn hook_542(ctx: &mut EngineCtx<'_>) {
 #[inline(never)]
 pub fn hook_550(ctx: &mut EngineCtx<'_>) {
     let mut l_pearl = { let r = HVal::Uid(ctx.self_uid); let _arg_0 = HVal::Def(124032u32); h_call_method(ctx, &r, "hasStatus", &[_arg_0]) };
-    let _ = { let u_ent = (l_pearl.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 129u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 129u8, nv.as_i32()); } nv };
+    let _ = { let u_ent = (l_pearl.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 128u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 128u8, nv.as_i32()); } nv };
 }
 #[inline(never)]
 pub fn hook_558(ctx: &mut EngineCtx<'_>) {
@@ -847,10 +847,10 @@ pub fn hook_654(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_662(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 111u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 111u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 110u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 110u8, nv.as_i32()); nv };
     if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "star") }).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy() {
 {
-let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 111u8))).as_i32() - (HVal::Int(4i32)).as_i32()); ctx.var_set(ctx.self_uid, 111u8, nv.as_i32()); nv };
+let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 110u8))).as_i32() - (HVal::Int(4i32)).as_i32()); ctx.var_set(ctx.self_uid, 110u8, nv.as_i32()); nv };
 let _ = { let _dt = DamageKind::from_u8((HVal::Int(1i32)).as_i32() as u8); let _val = (HVal::Int(1i32)).as_i32(); ctx.damage_default(_dt, _val); HVal::Null };
 if ({ let l = ctx.query(128, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy() {
 {
@@ -876,7 +876,7 @@ pub fn hook_686(ctx: &mut EngineCtx<'_>) {
 #[inline(never)]
 pub fn hook_694(ctx: &mut EngineCtx<'_>) {
     let mut l_costSubtelty = HVal::Int([(HVal::Int(2i32)).as_i32(), ({ let o = { let o = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "serpentsSubtlety") }).as_i32()].into_iter().min().unwrap_or(0));
-    let _ = { let u_ent = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 97u8)))).as_i32() - (l_costSubtelty.clone()).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 97u8, nv.as_i32()); } nv };
+    let _ = { let u_ent = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 96u8)))).as_i32() - (l_costSubtelty.clone()).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 96u8, nv.as_i32()); } nv };
     let _ = { let r = HVal::Event; let _arg_0 = l_costSubtelty.clone(); h_call_method(ctx, &r, "deductVoidCost", &[_arg_0]) };
 }
 #[inline(never)]
@@ -1193,7 +1193,7 @@ pub fn hook_1022(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1030(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 129u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 129u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 128u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 128u8, nv.as_i32()); nv };
 }
 #[inline(never)]
 pub fn hook_1038(ctx: &mut EngineCtx<'_>) {
@@ -1209,7 +1209,7 @@ pub fn hook_1054(ctx: &mut EngineCtx<'_>) {
 for fi_0 in _for_xs {
 let mut v_state = fi_0;
 {
-let _ = { let u_ent = (v_state.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 129u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 129u8, nv.as_i32()); } nv };
+let _ = { let u_ent = (v_state.clone()).as_uid(); let nv = HVal::Int((HVal::Int(u_ent.map_or(0, |u| ctx.var_get(u, 128u8)))).as_i32() + (HVal::Int(1i32)).as_i32()); if let Some(u) = u_ent { ctx.var_set(u, 128u8, nv.as_i32()); } nv };
 }
 }
 }
@@ -1237,7 +1237,7 @@ let _ = { let us = (l_burning.clone()).to_uids(); for u in us { ctx.enqueue_trig
 }
 #[inline(never)]
 pub fn hook_1094(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 120u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 119u8, nv.as_i32()); nv };
     let _ = { let _dt = DamageKind::from_u8((HVal::Int(1i32)).as_i32() as u8); let _val = (HVal::Int(2i32)).as_i32(); ctx.damage_default(_dt, _val); HVal::Null };
 }
 #[inline(never)]
@@ -1346,13 +1346,13 @@ pub fn hook_1190(ctx: &mut EngineCtx<'_>) {
 pub fn hook_1198(ctx: &mut EngineCtx<'_>) {
     if ({ let lv = HVal::Bool(!({ let l = ctx.query(177, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy()); if lv.is_truthy() { HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).as_i32() > (HVal::Int(3i32)).as_i32()) } else { lv } }).is_truthy() {
 {
-let _ = { let nv = HVal::Int(3i32); ctx.var_set(ctx.self_uid, 129u8, nv.as_i32()); nv };
+let _ = { let nv = HVal::Int(3i32); ctx.var_set(ctx.self_uid, 128u8, nv.as_i32()); nv };
 }
 }
 }
 #[inline(never)]
 pub fn hook_1206(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 133u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 132u8, nv.as_i32()); nv };
     let mut l_ch = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };
     let _ = { let r = l_ch.clone(); let _arg_0 = { let o = l_ch.clone(); h_get_prop(ctx, &o, "energy") }; h_call_method(ctx, &r, "loseEnergy", &[_arg_0]) };
 }
@@ -1533,7 +1533,7 @@ let _ = {
 }
 #[inline(never)]
 pub fn hook_1438(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 91u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 91u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 90u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 90u8, nv.as_i32()); nv };
     if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "progress") }).as_i32() >= (HVal::Int(1i32)).as_i32())).is_truthy() {
 {
 let _ = { let _val = (HVal::Int(2i32)).as_i32(); let _kind = HealKind::Normal; let ts = (HVal::from_entity_list(&ctx.query(203, &[]))).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
@@ -1543,7 +1543,7 @@ let _ = { ctx.dispose(ctx.self_uid, DisposeReason::Generic, false); HVal::Null }
 }
 #[inline(never)]
 pub fn hook_1446(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 91u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 91u8, nv.as_i32()); nv };
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 90u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 90u8, nv.as_i32()); nv };
     if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "progress") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy() {
 {
 let _ = {
@@ -1594,7 +1594,7 @@ pub fn hook_1462(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1470(ctx: &mut EngineCtx<'_>) {
-    ctx.insert_entity_on_stage(17u16, ctx.self_who, Uid::NONE, &[(98u8, ctx.fast_op_nums[829])], false);
+    ctx.insert_entity_on_stage(17u16, ctx.self_who, Uid::NONE, &[(97u8, ctx.fast_op_nums[829])], false);
 }
 #[inline(never)]
 pub fn hook_1478(ctx: &mut EngineCtx<'_>) {
@@ -1616,122 +1616,36 @@ let _ = { let us = (l_burningFlame.clone()).to_uids(); for u in us { ctx.enqueue
 }
 #[inline(never)]
 pub fn hook_1502(ctx: &mut EngineCtx<'_>) {
-    let mut l_targets = HVal::from_entity_list(&ctx.query(213, &[]));
-    if let HVal::List(_for_xs) = l_targets.clone() {
-for fi_0 in _for_xs {
-let mut l_card = fi_0;
+    let _ = { let ts = (HVal::from_entity_list(&ctx.query(181, &[]))).to_uids(); for u in ts { ctx.apply_aura(u, DamageKind::from_u8((HVal::Int(1i32)).as_i32() as u8), false); } HVal::Null };
+    if (HVal::Bool(({ let o = { let o = HVal::Ext(6u8); h_get_prop(ctx, &o, "count") }; let k = { let v = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }; match v { HVal::Str("my") => HVal::Str("opp"), HVal::Str("opp") => HVal::Str("my"), _ => HVal::Int(v.as_i32() ^ 1) } }; h_index(ctx, &o, &k) }).as_i32() < (HVal::Int(2i32)).as_i32())).is_truthy() {
 {
-let _ = { let us = (l_card.clone()).to_uids(); for u in us { ctx.attach_cost_increase(u, 1i32); } HVal::Null };
-let _ = { let us = (l_card.clone()).to_uids(); let ov = Vec::new(); if let Some(didx) = ctx.reg.find_entity((HVal::Def(207u32)).as_u32()) { for u in us { ctx.attach(u, didx, &ov); } } HVal::Null };
-}
+let _ = { let _val = (HVal::Int(2i32)).as_i32(); let _kind = HealKind::Normal; let ts = (HVal::from_entity_list(&ctx.query(203, &[]))).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
 }
 }
 }
 #[inline(never)]
 pub fn hook_1510(ctx: &mut EngineCtx<'_>) {
-    if ({ let l = ctx.query(102, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }).is_truthy() {
-{
-let _ = { let _dt = DamageKind::from_u8((HVal::Int(3i32)).as_i32() as u8); let _val = (HVal::Int(1i32)).as_i32(); let ts = (HVal::from_entity_list(&ctx.query(181, &[]))).to_uids(); ctx.damage_targets(_dt, _val, &ts); HVal::Null };
-}
-}
+    { let ts = ctx.query(147, &[]); if let Some(&u) = ts.as_slice().first() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.switch_active(w, u, None, None, true); } } }
 }
 #[inline(never)]
 pub fn hook_1518(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(1u8), ctx.fast_op_nums[872]);
+    ctx.damage_default(DamageKind::from_u8(2u8), ctx.fast_op_nums[873]);
 }
 #[inline(never)]
 pub fn hook_1526(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
-    if (HVal::Bool(ctx.check_is_charged())).is_truthy() {
-{
-let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
-}
-}
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[880].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1534(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = HVal::Event;  h_call_method(ctx, &r, "deductAllCost", &[]) };
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 92u8, nv.as_i32()); nv };
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[885].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1542(ctx: &mut EngineCtx<'_>) {
-    let _ = { let _st = HVal::Str("seq"); let _diff = _st.as_str() == "diff"; let _abs = ctx.absorb_dice_mode(ctx.self_who, _diff, ({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "reignite") }).as_i32().max(0) as u8); HVal::List(_abs.iter().map(|&d| HVal::Int(d as i32)).collect()) };
-    let _ = { ctx.immune((HVal::Int(1i32)).as_i32()); HVal::Null };
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 94u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 94u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1550(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[892]);
-}
-#[inline(never)]
-pub fn hook_1558(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[900]);
-}
-#[inline(never)]
-pub fn hook_1566(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost((ctx.fast_op_nums[905].clamp(0, 255) as u8));
-}
-#[inline(never)]
-pub fn hook_1574(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost((ctx.fast_op_nums[910].clamp(0, 255) as u8));
-}
-#[inline(never)]
-pub fn hook_1582(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[917]);
-}
-#[inline(never)]
-pub fn hook_1590(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 29u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1598(ctx: &mut EngineCtx<'_>) {
-    let _ = {
-          let k = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method(ctx, &r, "element", &[]) };
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
-}
-#[inline(never)]
-pub fn hook_1606(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 59u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 59u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1614(ctx: &mut EngineCtx<'_>) {
-    let _ = {
-          let k = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method(ctx, &r, "element", &[]) };
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
-}
-#[inline(never)]
-pub fn hook_1622(ctx: &mut EngineCtx<'_>) {
     let _ = {
           let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids();
           let ov = Vec::new();
           let mut last = HVal::Null;
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301106u32)).as_u32()) {
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(303242u32)).as_u32()) {
             for u in ts {
               if let Some((w, _)) = ctx.find_char_pos(u) {
                 if let Some(nu) = ctx.insert_entity_on_stage(didx, w, u, &ov, false) { last = HVal::Uid(nu); }
@@ -1742,28 +1656,85 @@ pub fn hook_1622(ctx: &mut EngineCtx<'_>) {
         };
 }
 #[inline(never)]
+pub fn hook_1550(ctx: &mut EngineCtx<'_>) {
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[893].max(0) as usize));
+    ctx.generate_random_element_dice(ctx.self_who, (ctx.fast_op_nums[894].clamp(0, 255) as u8), false, false);
+}
+#[inline(never)]
+pub fn hook_1558(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[901]);
+}
+#[inline(never)]
+pub fn hook_1566(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[906]);
+}
+#[inline(never)]
+pub fn hook_1574(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[911]);
+}
+#[inline(never)]
+pub fn hook_1582(ctx: &mut EngineCtx<'_>) {
+    let _ = { let r = HVal::Event; let _arg_0 = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "extraDamage") }; h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
+}
+#[inline(never)]
+pub fn hook_1590(ctx: &mut EngineCtx<'_>) {
+    let _ = {
+          let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids();
+          let ov = Vec::new();
+          let mut last = HVal::Null;
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301111u32)).as_u32()) {
+            for u in ts {
+              if let Some((w, _)) = ctx.find_char_pos(u) {
+                if let Some(nu) = ctx.insert_entity_on_stage(didx, w, u, &ov, false) { last = HVal::Uid(nu); }
+              }
+            }
+          }
+          last
+        };
+}
+#[inline(never)]
+pub fn hook_1598(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[924]);
+}
+#[inline(never)]
+pub fn hook_1606(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[930]);
+}
+#[inline(never)]
+pub fn hook_1614(ctx: &mut EngineCtx<'_>) {
+    if (HVal::Bool(({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "target") }; h_get_prop(ctx, &o, "health") }).as_i32() <= (HVal::Int(6i32)).as_i32())).is_truthy() {
+{
+let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(3i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
+}
+} else { {
+let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
+} }
+}
+#[inline(never)]
+pub fn hook_1622(ctx: &mut EngineCtx<'_>) {
+    ctx.e_increase_damage(ctx.fast_op_nums[939]);
+}
+#[inline(never)]
 pub fn hook_1630(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[941]);
+    ctx.e_increase_damage(ctx.fast_op_nums[942]);
 }
 #[inline(never)]
 pub fn hook_1638(ctx: &mut EngineCtx<'_>) {
-    let _ = { let us = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); for u in us { ctx.gain_energy(u, (HVal::Int(1i32)).as_i32()); } HVal::Null };
+    ctx.e_increase_damage(ctx.fast_op_nums[948]);
 }
 #[inline(never)]
 pub fn hook_1646(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
-    let _ = h_draw_cards(ctx, &({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "solidarity") }), &(HVal::Null));
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 103u8, nv.as_i32()); nv };
+    ctx.e_increase_damage(ctx.fast_op_nums[950]);
 }
 #[inline(never)]
 pub fn hook_1654(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[955]);
+    let _ = { let us = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); for u in us { ctx.gain_energy(u, (HVal::Int(1i32)).as_i32()); } HVal::Null };
 }
 #[inline(never)]
 pub fn hook_1662(ctx: &mut EngineCtx<'_>) {
-    let _ = { let d = ctx.discard_max_cost_hands(ctx.self_who, (HVal::Int(1i32)).as_i32().max(0) as usize); HVal::List(d.iter().map(|&u| HVal::Uid(u)).collect()) };
-    let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "decreaseDamage", &[_arg_0]) };
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 103u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 103u8, nv.as_i32()); nv };
+    let _ = { let r = HVal::Event; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "increaseDamage", &[_arg_0]) };
+    let _ = h_draw_cards(ctx, &({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "solidarity") }), &(HVal::Null));
+    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 102u8, nv.as_i32()); nv };
 }
 #[inline(never)]
 pub fn hook_1670(ctx: &mut EngineCtx<'_>) {
@@ -1771,11 +1742,56 @@ pub fn hook_1670(ctx: &mut EngineCtx<'_>) {
 }
 #[inline(never)]
 pub fn hook_1678(ctx: &mut EngineCtx<'_>) {
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[966].clamp(0, 255) as u8));
+}
+#[inline(never)]
+pub fn hook_1686(ctx: &mut EngineCtx<'_>) {
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[970].max(0) as usize));
+}
+#[inline(never)]
+pub fn hook_1694(ctx: &mut EngineCtx<'_>) {
+    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "count") }).as_i32() < (HVal::Int(2i32)).as_i32())).is_truthy() {
+{
+let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 29u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 29u8, nv.as_i32()); nv };
+let mut l_v = { let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "count") };
+if (HVal::Bool((l_v.clone()).js_eq(&(HVal::Int(1i32))))).is_truthy() {
+{
+let _ = {
+          let k = { let r = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") };  h_call_method(ctx, &r, "element", &[]) };
+          let ww = ctx.self_who;
+          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
+          let _opt = HVal::Null;
+          match k {
+            HVal::Str("randomElement") => {
+              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
+              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
+              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
+            }
+            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
+            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
+          }
+          HVal::Null
+        };
+}
+} else { if (HVal::Bool((l_v.clone()).js_eq(&(HVal::Int(2i32))))).is_truthy() {
+{
+let _ = h_draw_cards(ctx, &(HVal::Int(1i32)), &(HVal::Null));
+}
+} }
+}
+}
+}
+#[inline(never)]
+pub fn hook_1702(ctx: &mut EngineCtx<'_>) {
+    ctx.insert_entity_on_stage(729u16, ctx.self_who, Uid::NONE, &[], false);
+}
+#[inline(never)]
+pub fn hook_1710(ctx: &mut EngineCtx<'_>) {
     let _ = {
           let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids();
           let ov = Vec::new();
           let mut last = HVal::Null;
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301203u32)).as_u32()) {
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301205u32)).as_u32()) {
             for u in ts {
               if let Some((w, _)) = ctx.find_char_pos(u) {
                 if let Some(nu) = ctx.insert_entity_on_stage(didx, w, u, &ov, false) { last = HVal::Uid(nu); }
@@ -1786,93 +1802,55 @@ pub fn hook_1678(ctx: &mut EngineCtx<'_>) {
         };
 }
 #[inline(never)]
-pub fn hook_1686(ctx: &mut EngineCtx<'_>) {
-    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[969].max(0) as usize));
-}
-#[inline(never)]
-pub fn hook_1694(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int(0i32); ctx.var_set(ctx.self_uid, 29u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1702(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 31u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 31u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1710(ctx: &mut EngineCtx<'_>) {
-    let _ = { let us = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); for u in us { ctx.gain_energy(u, (HVal::Int(1i32)).as_i32()); } HVal::Null };
-}
-#[inline(never)]
 pub fn hook_1718(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_adventure(ctx.self_who);
+    ctx.insert_entity_on_stage(730u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_1726(ctx: &mut EngineCtx<'_>) {
-    ctx.e_increase_damage(ctx.fast_op_nums[987]);
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 77u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 77u8, nv.as_i32()); nv };
 }
 #[inline(never)]
 pub fn hook_1734(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(1u8), (ctx.fast_op_nums[991].clamp(0, 255) as u8));
+    ctx.e_deduct_cost(DiceKind::from_u8(2u8), (ctx.fast_op_nums[992].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1742(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_cost(DiceKind::from_u8(4u8), (ctx.fast_op_nums[999].clamp(0, 255) as u8));
+    ctx.e_fix_dice(DiceKind::from_u8(4u8), (ctx.fast_op_nums[1000].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1750(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_cost(DiceKind::from_u8(7u8), (ctx.fast_op_nums[1007].clamp(0, 255) as u8));
+    ctx.e_deduct_cost(DiceKind::from_u8(7u8), (ctx.fast_op_nums[1008].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1758(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = HVal::Event; let _arg_0 = { let r = { let l = ctx.query(146, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method(ctx, &r, "element", &[]) }; let _arg_1 = HVal::Int(2i32); h_call_method(ctx, &r, "fixDice", &[_arg_0, _arg_1]) };
+    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[1013].clamp(0, 255) as u8));
+    ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_1766(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1020].clamp(0, 255) as u8));
+    let mut l_absorbed = { let _st = HVal::Str("seq"); let _diff = _st.as_str() == "diff"; let _abs = ctx.absorb_dice_mode(ctx.self_who, _diff, (HVal::Int(2i32)).as_i32().max(0) as u8); HVal::List(_abs.iter().map(|&d| HVal::Int(d as i32)).collect()) };
+    let _ = { let nv = { let o = l_absorbed.clone(); h_get_prop(ctx, &o, "length") }; ctx.var_set(ctx.self_uid, 29u8, nv.as_i32()); nv };
+    let _ = { let nv = { let lv = { let o = l_absorbed.clone(); let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }; ctx.var_set(ctx.self_uid, 32u8, nv.as_i32()); nv };
+    let _ = { let nv = { let lv = { let o = l_absorbed.clone(); let k = HVal::Int(1i32); h_index(ctx, &o, &k) }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } }; ctx.var_set(ctx.self_uid, 33u8, nv.as_i32()); nv };
 }
 #[inline(never)]
 pub fn hook_1774(ctx: &mut EngineCtx<'_>) {
-    let _ = {
-          let k = { let r = { let l = ctx.query(146, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method(ctx, &r, "element", &[]) };
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 61u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 61u8, nv.as_i32()); nv };
+    if ({ let lv = HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "forbidden") }).as_i32() >= (HVal::Int(6i32)).as_i32()); if lv.is_truthy() { HVal::Bool(({ let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") }).as_i32() > (HVal::Int(0i32)).as_i32()) } else { lv } }).is_truthy() {
+{
+let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 61u8))).as_i32() - (HVal::Int(6i32)).as_i32()); ctx.var_set(ctx.self_uid, 61u8, nv.as_i32()); nv };
+let mut l_candidates = {
+        let mut _out = Vec::new();
+        if let HVal::List(xs_0) = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") } {
+          for (idx_2, it_1) in xs_0.into_iter().enumerate() {
+            let mut l_card = it_1.clone(); 
+            if (HVal::Bool(!({ let r = l_card.clone(); let _arg_0 = HVal::Def(208u32); h_call_method(ctx, &r, "withAttachment", &[_arg_0]) }).is_truthy())).is_truthy() { _out.push(it_1); }
           }
-          HVal::Null
-        };
-}
-#[inline(never)]
-pub fn hook_1782(ctx: &mut EngineCtx<'_>) {
-    let _ = {
-          let k = HVal::Str("randomElement");
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 90u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 90u8, nv.as_i32()); nv };
-}
-#[inline(never)]
-pub fn hook_1790(ctx: &mut EngineCtx<'_>) {
-    let mut l_mySimulankaSummons = { let v = const_SIMULANKA_QUERY(); match v { HVal::List(_) => v, HVal::Uid(u) if u.is_some() => HVal::List(vec![HVal::Uid(u)]), HVal::Int(qid) if qid >= 0 => HVal::from_entity_list(&ctx.query(qid as QueryIdx, &[])), _ => HVal::List(Vec::new()) } };
-    let mut l_chosen = {
-          let v = l_mySimulankaSummons.clone();
+        }
+        HVal::List(_out)
+      };
+let mut l_target = {
+          let v = l_candidates.clone();
           match v {
             HVal::List(xs) => {
               // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
@@ -1883,292 +1861,357 @@ pub fn hook_1790(ctx: &mut EngineCtx<'_>) {
             _ => HVal::Null
           }
         };
-    if (l_chosen.clone()).is_truthy() {
+if (l_target.clone()).is_truthy() {
 {
-let _ = { let us = (l_chosen.clone()).to_uids(); for u in us { ctx.enqueue_trigger_end_phase_skill(u); } HVal::Null };
+let _ = { let us = (l_target.clone()).to_uids(); let ov = Vec::new(); if let Some(didx) = ctx.reg.find_entity((HVal::Def(208u32)).as_u32()) { for u in us { ctx.attach(u, didx, &ov); } } HVal::Null };
 }
 }
+}
+}
+}
+#[inline(never)]
+pub fn hook_1782(ctx: &mut EngineCtx<'_>) {
+    let mut l_target = { let l = ctx.query(117, &[h_get_prop(ctx, &h_get_event_prop(ctx, "entity"), "id").as_i32()]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };
+    let _ = { let r = l_target.clone(); let _arg_0 = HVal::Str("usage"); let _arg_1 = HVal::Int(1i32); h_call_method(ctx, &r, "addVariable", &[_arg_0, _arg_1]) };
+}
+#[inline(never)]
+pub fn hook_1790(ctx: &mut EngineCtx<'_>) {
+    if ({ let r = HVal::Event; let _arg_0 = HVal::Str("elemental"); h_call_method(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy() {
+{
+let _ = {
+          let ov = Vec::new();
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301032u32)).as_u32()) {
+            ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
+          } else { HVal::Null }
+        };
+}
+} else { if ({ let r = HVal::Event; let _arg_0 = HVal::Str("burst"); h_call_method(ctx, &r, "isSkillType", &[_arg_0]) }).is_truthy() {
+{
+let _ = {
+          let ov = Vec::new();
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(301037u32)).as_u32()) {
+            ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
+          } else { HVal::Null }
+        };
+}
+} }
 }
 #[inline(never)]
 pub fn hook_1798(ctx: &mut EngineCtx<'_>) {
-    ctx.create_hand_card(ctx.self_who, 702u16, false);
+    ctx.create_hand_card(ctx.self_who, 703u16, false);
+    ctx.finish_adventure(ctx.self_who);
 }
 #[inline(never)]
 pub fn hook_1806(ctx: &mut EngineCtx<'_>) {
-    let mut l_target = { let l = ctx.query(214, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };
-    if (l_target.clone()).is_truthy() {
+    let mut l_chosen = {
+          let v = HVal::from_entity_list(&ctx.query(87, &[]));
+          let cnt = (HVal::Int(2i32)).as_i32().max(0) as usize;
+          match v {
+            HVal::List(mut xs) => {
+              let stop = ctx.state.rng.shuffle_tail(&mut xs, cnt);
+              HVal::List(xs[stop..].to_vec())
+            }
+            _ => HVal::List(Vec::new())
+          }
+        };
+    if let HVal::List(_for_xs) = l_chosen.clone() {
+for fi_0 in _for_xs {
+let mut l_card = fi_0;
 {
-let _ = { let us = (l_target.clone()).to_uids(); for u in us { ctx.attach_cost_increase(u, 1i32); } HVal::Null };
-let _ = { let us = (l_target.clone()).to_uids(); let ov = Vec::new(); if let Some(didx) = ctx.reg.find_entity((HVal::Def(207u32)).as_u32()) { for u in us { ctx.attach(u, didx, &ov); } } HVal::Null };
+let _ = { let us = (l_card.clone()).to_uids(); for u in us { ctx.attach_cost_reduction(u, 1i32); } HVal::Null };
+}
 }
 }
 }
 #[inline(never)]
 pub fn hook_1814(ctx: &mut EngineCtx<'_>) {
-    let _ = { ctx.call_snippet(1u16, None); HVal::Null };
+    let mut l_absorbed = { let _st = HVal::Str("seq"); let _diff = _st.as_str() == "diff"; let _abs = ctx.absorb_dice_mode(ctx.self_who, _diff, (HVal::Int(2i32)).as_i32().max(0) as u8); HVal::List(_abs.iter().map(|&d| HVal::Int(d as i32)).collect()) };
+    {
+let mut l_i = HVal::Int(0i32);
+let mut _guard = 0u32;
+let mut _first = true;
+while _guard < 128 {
+if !_first { let _ = { let old = l_i.as_i32(); l_i = HVal::Int(old + 1); HVal::Int(old) }; }
+_first = false;
+if !((HVal::Bool((l_i.clone()).as_i32() < ({ let o = l_absorbed.clone(); h_get_prop(ctx, &o, "length") }).as_i32())).is_truthy()) { break; }
+_guard += 1;
+{
+let _ = { ctx.call_snippet(2u16, None); HVal::Null };
+}
+}
+}
 }
 #[inline(never)]
 pub fn hook_1822(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 78u8))).as_i32() - ({ let r = HVal::Event;  h_call_method(ctx, &r, "diceCostSize", &[]) }).as_i32()); ctx.var_set(ctx.self_uid, 78u8, nv.as_i32()); nv };
-    let _ = { let r = HVal::Event;  h_call_method(ctx, &r, "deductAllCost", &[]) };
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 78u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 78u8, nv.as_i32()); nv };
 }
 #[inline(never)]
 pub fn hook_1830(ctx: &mut EngineCtx<'_>) {
-    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "collected") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy() {
+    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 71u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 71u8, nv.as_i32()); nv };
+    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "inspiration") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy() {
 {
 let _ = h_draw_cards(ctx, &(HVal::Int(2i32)), &(HVal::Null));
-let _ = {
-          let k = HVal::Int(8i32);
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(2i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
 let _ = { ctx.dispose(ctx.self_uid, DisposeReason::Generic, false); HVal::Null };
 }
 }
 }
 #[inline(never)]
 pub fn hook_1838(ctx: &mut EngineCtx<'_>) {
-    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1045].clamp(0, 255) as u8));
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1046].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1846(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int([({ let o = { let o = HVal::Ext(7u8); h_get_prop(ctx, &o, "disposedSupportCount") }; let k = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }; h_index(ctx, &o, &k) }).as_i32(), (HVal::Int(6i32)).as_i32()].into_iter().min().unwrap_or(0)); ctx.var_set(ctx.self_uid, 52u8, nv.as_i32()); nv };
+    { let ts = ctx.query(146, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(744u16, w, u, &[], false); } } }
+    ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_1854(ctx: &mut EngineCtx<'_>) {
-    let mut l_card = {
-          let v = const_SERENE_SUPPORTS();
-          match v {
-            HVal::List(xs) => {
-              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
-              let r = ctx.state.rng.step() as usize;
-              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
-            }
-            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
-            _ => HVal::Null
-          }
-        };
-    let _ = {
-          if let Some(didx) = ctx.reg.find_entity((l_card.clone()).as_u32()) {
-            HVal::Uid(ctx.create_hand_card(ctx.self_who, didx, false))
-          } else { HVal::Null }
-        };
+    ctx.e_deduct_omni_cost((ctx.fast_op_nums[1049].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1862(ctx: &mut EngineCtx<'_>) {
-    { let ts = ctx.query(146, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(10u16, w, u, &[], false); } } }
+    ctx.abort_preview();
+    { let ts = ctx.query(203, &[]); ctx.heal_targets(ctx.fast_op_nums[1050], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_1870(ctx: &mut EngineCtx<'_>) {
-    let _ = { let nv = HVal::Int((HVal::Int(ctx.var_get(ctx.self_uid, 89u8))).as_i32() + (HVal::Int(1i32)).as_i32()); ctx.var_set(ctx.self_uid, 89u8, nv.as_i32()); nv };
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1053].max(0) as usize));
+    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[1054].clamp(0, 255) as u8));
 }
 #[inline(never)]
 pub fn hook_1878(ctx: &mut EngineCtx<'_>) {
-    let mut l_element = { let r = { let l = ctx.query(146, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) };  h_call_method(ctx, &r, "element", &[]) };
-    let _ = { let ts = (HVal::from_entity_list(&ctx.query(150, &[]))).to_uids(); for u in ts { ctx.apply_aura(u, DamageKind::from_u8((l_element.clone()).as_i32() as u8), false); } HVal::Null };
-    let _ = { let ts = (HVal::from_entity_list(&ctx.query(142, &[]))).to_uids(); for u in ts { ctx.apply_aura(u, DamageKind::from_u8((l_element.clone()).as_i32() as u8), false); } HVal::Null };
+    ctx.insert_entity_on_stage(673u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_1886(ctx: &mut EngineCtx<'_>) {
-    let _ = h_draw_cards(ctx, &(HVal::Int(1i32)), &(HVal::Null));
-    let mut l_defeatedCount = { let o = HVal::from_entity_list(&ctx.query(188, &[])); h_get_prop(ctx, &o, "length") };
-    if (HVal::Bool((l_defeatedCount.clone()).as_i32() > (HVal::Int(0i32)).as_i32())).is_truthy() {
-{
-let mut l_increasedValue = HVal::Int((l_defeatedCount.clone()).as_i32().saturating_mul((HVal::Int(2i32)).as_i32()));
-let _ = { let us = (HVal::from_entity_list(&ctx.query(52, &[]))).to_uids(); for u in us { ctx.increase_max_health(u, (l_increasedValue.clone()).as_i32()); } HVal::Null };
-}
-}
+    ctx.enqueue_select_card(ctx.self_who, &[300008u32, 300009u32], 2, PlayTargetMode::SkipIfRequired);
 }
 #[inline(never)]
 pub fn hook_1894(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(1u8), (ctx.fast_op_nums[1061].clamp(0, 255) as u8));
-    ctx.e_fix_dice(DiceKind::from_u8(4u8), (ctx.fast_op_nums[1062].clamp(0, 255) as u8));
+    ctx.enqueue_select_card(ctx.self_who, &[303041u32, 303042u32], 1, PlayTargetMode::SkipIfRequired);
+    ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_1902(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(1u8), (ctx.fast_op_nums[1069].clamp(0, 255) as u8));
-    ctx.e_fix_dice(DiceKind::from_u8(7u8), (ctx.fast_op_nums[1070].clamp(0, 255) as u8));
+    ctx.enqueue_select_card(ctx.self_who, &[303081u32, 303082u32], 1, PlayTargetMode::SkipIfRequired);
+    ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_1910(ctx: &mut EngineCtx<'_>) {
-    ctx.e_fix_dice(DiceKind::from_u8(3u8), (ctx.fast_op_nums[1077].clamp(0, 255) as u8));
-    ctx.e_fix_dice(DiceKind::from_u8(4u8), (ctx.fast_op_nums[1078].clamp(0, 255) as u8));
+    ctx.enqueue_select_card(ctx.self_who, &[303121u32, 303122u32], 1, PlayTargetMode::SkipIfRequired);
+    ctx.dispose(ctx.self_uid, DisposeReason::Generic, false);
 }
 #[inline(never)]
 pub fn hook_1918(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(2u8), (ctx.fast_op_nums[1084].clamp(0, 255) as u8));
+    { let ts = ctx.query(146, &[]); ctx.heal_targets(ctx.fast_op_nums[1085], ts.as_slice(), HealKind::Normal); }
+    { let ts = ctx.query(153, &[]); ctx.heal_targets(ctx.fast_op_nums[1086], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_1926(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(6u8), (ctx.fast_op_nums[1092].clamp(0, 255) as u8));
+    ctx.insert_entity_on_stage(797u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_1934(ctx: &mut EngineCtx<'_>) {
-    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1094].max(0) as usize));
-    ctx.enqueue_switch_hands(ctx.self_who);
+    let mut l_chs = HVal::from_entity_list(&ctx.query(52, &[]));
+    let mut l_chCount = { let o = l_chs.clone(); h_get_prop(ctx, &o, "length") };
+    let mut l_totalHealth = {
+        let mut l_acc = HVal::Int(0i32);
+        if let HVal::List(xs_0) = l_chs.clone() {
+          for it_1 in xs_0 {
+            let mut l_ch = it_1;
+            l_acc = HVal::Int((l_acc.clone()).as_i32().saturating_add(({ let o = l_ch.clone(); h_get_prop(ctx, &o, "health") }).as_i32()));
+          }
+        }
+        l_acc
+      };
+    let mut l_avgHealth = HVal::Int(({ let a = (l_totalHealth.clone()).as_i32(); let b = (l_chCount.clone()).as_i32(); HVal::Int(if b != 0 { a / b } else { 0 }) }).as_i32());
+    let mut l_remainder = { let a = (l_totalHealth.clone()).as_i32(); let b = (l_chCount.clone()).as_i32(); HVal::Int(if b != 0 { a % b } else { 0 }) };
+    {
+let mut l_i = HVal::Int(0i32);
+let mut _guard = 0u32;
+let mut _first = true;
+while _guard < 128 {
+if !_first { let _ = { let old = l_i.as_i32(); l_i = HVal::Int(old + 1); HVal::Int(old) }; }
+_first = false;
+if !((HVal::Bool((l_i.clone()).as_i32() < (l_chCount.clone()).as_i32())).is_truthy()) { break; }
+_guard += 1;
+{
+let mut l_currentHealth = { let o = { let o = l_chs.clone(); let k = l_i.clone(); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "health") };
+let mut l_expectHealth = HVal::Int((l_avgHealth.clone()).as_i32().saturating_add((if (HVal::Bool((l_i.clone()).as_i32() < (l_remainder.clone()).as_i32())).is_truthy() { HVal::Int(1i32) } else { HVal::Int(0i32) }).as_i32()));
+if (HVal::Bool((l_currentHealth.clone()).as_i32() > (l_expectHealth.clone()).as_i32())).is_truthy() {
+{
+let _ = { let _dt = DamageKind::from_u8((HVal::Int(8i32)).as_i32() as u8); let _val = (HVal::Int((l_currentHealth.clone()).as_i32().saturating_sub((l_expectHealth.clone()).as_i32()))).as_i32(); let ts = ({ let o = l_chs.clone(); let k = l_i.clone(); h_index(ctx, &o, &k) }).to_uids(); ctx.damage_targets(_dt, _val, &ts); HVal::Null };
+}
+} else { if (HVal::Bool((l_currentHealth.clone()).as_i32() < (l_expectHealth.clone()).as_i32())).is_truthy() {
+{
+let _ = { let _val = (HVal::Int((l_expectHealth.clone()).as_i32().saturating_sub((l_currentHealth.clone()).as_i32()))).as_i32(); let _kind = { let _opt = { let mut pairs = Vec::new(); pairs.push(("kind", HVal::Str("distribution"))); HVal::Obj(pairs) }; let _ks = _opt.get_obj_field("kind").map_or(_opt.as_str(), HVal::as_str); match _ks { "revive" => HealKind::Revive, "distribution" => HealKind::Distribution, "immuneDefeated" => HealKind::ImmuneDefeated, _ => HealKind::Normal } }; let ts = ({ let o = l_chs.clone(); let k = l_i.clone(); h_index(ctx, &o, &k) }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+}
+} }
+}
+}
+}
+    let _ = { ctx.settle_boundary(); HVal::Null };
+    let _ = { let _val = (HVal::Int(1i32)).as_i32(); let _kind = HealKind::Normal; let ts = (HVal::from_entity_list(&ctx.query(52, &[]))).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
 }
 #[inline(never)]
 pub fn hook_1942(ctx: &mut EngineCtx<'_>) {
-    ctx.generate_dice(ctx.self_who, DiceKind::from_u8(8u8), (ctx.fast_op_nums[1098].clamp(0, 255) as u8));
-    { let ts = ctx.query(146, &[]); for &u in ts.iter() { ctx.gain_energy(u, ctx.fast_op_nums[1099]); } }
-    ctx.insert_entity_on_stage(807u16, ctx.self_who, Uid::NONE, &[], false);
+    ctx.insert_entity_on_stage(808u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_1950(ctx: &mut EngineCtx<'_>) {
-    let _ = { let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; let _arg_0 = HVal::Int(2i32); h_call_method(ctx, &r, "consumeUsage", &[_arg_0]) };
+    { let ts = ctx.query(12, &[]); for &u in ts.iter() { ctx.dispose(u, DisposeReason::Generic, false); } }
 }
 #[inline(never)]
 pub fn hook_1958(ctx: &mut EngineCtx<'_>) {
-    ctx.insert_entity_on_stage(739u16, ctx.self_who, Uid::NONE, &[], false);
-}
-#[inline(never)]
-pub fn hook_1966(ctx: &mut EngineCtx<'_>) {
-    let _ = { let us = ({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }).to_uids(); for u in us { ctx.dispose(u, DisposeReason::Generic, false); } HVal::Null };
-    let mut l_candidates = {
-          let fv = HVal::Str("support");
-          let fstr = fv.as_str();
-          let mut _out = Vec::new();
-          for &idx in ctx.reg.entity_insertion_order.iter() {
-            let e = &ctx.reg.entities[idx as usize];
-            if (e.flags & ent_flag::OBTAINABLE) == 0 || !matches!(e.kind, EntityKind::EventCard | EntityKind::Equipment | EntityKind::Support) { continue; }
-            let ok = if fstr == "__eligibleEventCardFilter__" {
-              e.kind == EntityKind::EventCard && (e.tags & (tag_bit::FOOD | tag_bit::LEGEND)) == 0
-            } else if fstr == "eventCard" {
-              e.kind == EntityKind::EventCard
-            } else if fstr == "support" {
-              e.kind == EntityKind::Support
-            } else if fstr == "equipment" {
-              e.kind == EntityKind::Equipment
-            } else if !fstr.is_empty() {
-              (e.tags & tag_str_to_bit(fstr)) != 0
-            } else {
-              true
-            };
-            if ok { _out.push(HVal::DefObj(e.official_id, false)); }
-          }
-          HVal::List(_out)
-        };
-    let mut l_card0 = {
-          let v = l_candidates.clone();
-          match v {
-            HVal::List(xs) => {
-              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
-              let r = ctx.state.rng.step() as usize;
-              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
-            }
-            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
-            _ => HVal::Null
-          }
-        };
-    let mut l_card1 = {
-          let v = l_candidates.clone();
-          match v {
-            HVal::List(xs) => {
-              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
-              let r = ctx.state.rng.step() as usize;
-              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
-            }
-            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
-            _ => HVal::Null
-          }
-        };
-    let _ = {
-          if let Some(didx) = ctx.reg.find_entity(({ let o = l_card0.clone(); h_get_prop(ctx, &o, "id") }).as_u32()) {
-            HVal::Uid(ctx.create_hand_card(ctx.self_who, didx, false))
-          } else { HVal::Null }
-        };
-    let _ = {
-          if let Some(didx) = ctx.reg.find_entity(({ let o = l_card1.clone(); h_get_prop(ctx, &o, "id") }).as_u32()) {
-            HVal::Uid(ctx.create_hand_card(ctx.self_who, didx, false))
-          } else { HVal::Null }
-        };
+    let _ = { let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) };  h_call_method(ctx, &r, "unequipWeapon", &[]) };
     let _ = {
           let ov = Vec::new();
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(303229u32)).as_u32()) {
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(303222u32)).as_u32()) {
             ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
           } else { HVal::Null }
         };
 }
 #[inline(never)]
+pub fn hook_1966(ctx: &mut EngineCtx<'_>) {
+    if let HVal::List(_for_xs) = HVal::from_entity_list(&ctx.query(12, &[])) {
+for fi_0 in _for_xs {
+let mut l_summon = fi_0;
+{
+let _ = { let r = l_summon.clone();  h_call_method(ctx, &r, "consumeUsage", &[]) };
+}
+}
+}
+}
+#[inline(never)]
 pub fn hook_1974(ctx: &mut EngineCtx<'_>) {
-    ctx.create_pile_cards(ctx.self_who, 1156u16, (ctx.fast_op_nums[1109].max(0) as usize), "top");
+    ctx.convert_dice(ctx.self_who, DiceKind::from_u8(8u8), u8::MAX);
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1110].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_1982(ctx: &mut EngineCtx<'_>) {
-    ctx.create_pile_cards(ctx.self_who, 1162u16, (ctx.fast_op_nums[1112].max(0) as usize), "random");
-    ctx.create_pile_cards((ctx.self_who ^ 1), 1162u16, (ctx.fast_op_nums[1113].max(0) as usize), "random");
-    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1114].max(0) as usize));
-    ctx.draw_cards((ctx.self_who ^ 1), (ctx.fast_op_nums[1115].max(0) as usize));
+    let _ = { ctx.swap_player_hand_cards(); HVal::Null };
+    let mut l_oppHandsCount = { let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") };
+    let mut l_myHandsCount = { let o = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "hands") }; h_get_prop(ctx, &o, "length") };
+    if (HVal::Bool((l_oppHandsCount.clone()).as_i32() < (l_myHandsCount.clone()).as_i32())).is_truthy() {
+{
+let _ = h_draw_cards(ctx, &(HVal::Int((l_myHandsCount.clone()).as_i32().saturating_sub((l_oppHandsCount.clone()).as_i32()))), &({ let mut pairs = Vec::new(); pairs.push(("who", HVal::Str("opp"))); HVal::Obj(pairs) }));
+}
+} else { if (HVal::Bool((l_oppHandsCount.clone()).as_i32() > (l_myHandsCount.clone()).as_i32())).is_truthy() {
+{
+let _ = h_draw_cards(ctx, &(HVal::Int((l_oppHandsCount.clone()).as_i32().saturating_sub((l_myHandsCount.clone()).as_i32()))), &({ let mut pairs = Vec::new(); pairs.push(("who", HVal::Str("my"))); HVal::Obj(pairs) }));
+}
+} }
 }
 #[inline(never)]
 pub fn hook_1990(ctx: &mut EngineCtx<'_>) {
-    let _ = {
-          let ov = parse_var_overrides(ctx.reg, Some(&({ let mut pairs = Vec::new(); pairs.push(("overrideVariables", { let mut pairs = Vec::new(); pairs.push(("usage", HVal::Int((HVal::Int(1i32)).as_i32().saturating_add(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "supports") }).as_i32())))); pairs.push(("effect", HVal::Int((HVal::Int(1i32)).as_i32().saturating_add(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "summons") }).as_i32())))); HVal::Obj(pairs) })); HVal::Obj(pairs) })));
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(303245u32)).as_u32()) {
-            ctx.insert_entity_on_stage(didx, { let wv = HVal::Str("my"); let wv_inner = wv.get_obj_field("who").unwrap_or(&wv); match wv_inner { HVal::Str("opp") => ctx.self_who ^ 1, HVal::Str("my") => ctx.self_who, HVal::Player(w) => *w, HVal::Int(n) => (*n & 1) as u8, _ => ctx.self_who } }, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
-          } else { HVal::Null }
-        };
+    let mut l_ext = HVal::Ext(12u8);
+    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "supports") }).as_i32() < (HVal::Int(4i32)).as_i32())).is_truthy() {
+{
+let _ = { let nv = { let o = { let o = l_ext.clone(); h_get_prop(ctx, &o, "disposedSupportCount") }; let k = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }; h_index(ctx, &o, &k) }; ctx.var_set(ctx.self_uid, 114u8, nv.as_i32()); nv };
+}
+}
+    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "summons") }).as_i32() < (HVal::Int(4i32)).as_i32())).is_truthy() {
+{
+let _ = { let nv = { let o = { let o = l_ext.clone(); h_get_prop(ctx, &o, "disposedSummonsCount") }; let k = { let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "who") }; h_index(ctx, &o, &k) }; ctx.var_set(ctx.self_uid, 112u8, nv.as_i32()); nv };
+}
+}
 }
 #[inline(never)]
 pub fn hook_1998(ctx: &mut EngineCtx<'_>) {
-    let mut l_exp = { let lv = { let o = { let o = { let l = ctx.query(123, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "exp") }; if !matches!(lv, HVal::Null) { lv } else { HVal::Int(0i32) } };
-    if (HVal::Bool((l_exp.clone()).as_i32() >= (HVal::Int(4i32)).as_i32())).is_truthy() {
+    let mut l_characters = HVal::from_entity_list(&ctx.query(196, &[]));
+    let mut l_elements = {
+        let mut _out = Vec::new();
+        if let HVal::List(xs_0) = l_characters.clone() {
+          for (idx_2, it_1) in xs_0.into_iter().enumerate() {
+            let mut l_ch = it_1.clone(); 
+            _out.push({ let r = l_ch.clone();  h_call_method(ctx, &r, "element", &[]) });
+          }
+        }
+        HVal::List(_out)
+      };
+    let mut l_weapons = {
+        let mut _out = Vec::new();
+        if let HVal::List(xs_3) = l_characters.clone() {
+          for (idx_5, it_4) in xs_3.into_iter().enumerate() {
+            let mut l_ch = it_4.clone(); 
+            _out.push({ let r = l_ch.clone();  h_call_method(ctx, &r, "weaponTag", &[]) });
+          }
+        }
+        HVal::List(_out)
+      };
+    let mut l_nations = {
+        let mut _out = Vec::new();
+        if let HVal::List(xs_6) = l_characters.clone() {
+          for (idx_8, it_7) in xs_6.into_iter().enumerate() {
+            let mut l_ch = it_7.clone(); 
+            match { let r = l_ch.clone();  h_call_method(ctx, &r, "nationTags", &[]) } { HVal::List(ys) => _out.extend(ys), other => _out.push(other) }
+          }
+        }
+        HVal::List(_out)
+      };
+    if (HVal::Bool(({ let o = {
+            let mut s = Vec::new();
+            if let HVal::List(xs) = l_elements.clone() {
+              for x in xs { if !s.iter().any(|y: &HVal| y.js_eq(&x)) { s.push(x); } }
+            }
+            HVal::List(s)
+          }; h_get_prop(ctx, &o, "size") }).as_i32() < ({ let o = l_characters.clone(); h_get_prop(ctx, &o, "length") }).as_i32())).is_truthy() {
 {
-let _ = { let _dt = DamageKind::from_u8((HVal::Int(0i32)).as_i32() as u8); let _val = (HVal::Int(1i32)).as_i32(); let ts = (HVal::from_entity_list(&ctx.query(146, &[]))).to_uids(); ctx.damage_targets(_dt, _val, &ts); HVal::Null };
+let _ = { let _val = (HVal::Int(1i32)).as_i32(); let _kind = HealKind::Normal; let ts = (HVal::from_entity_list(&ctx.query(203, &[]))).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
+}
+}
+    if (HVal::Bool(({ let o = {
+            let mut s = Vec::new();
+            if let HVal::List(xs) = l_weapons.clone() {
+              for x in xs { if !s.iter().any(|y: &HVal| y.js_eq(&x)) { s.push(x); } }
+            }
+            HVal::List(s)
+          }; h_get_prop(ctx, &o, "size") }).as_i32() < ({ let o = l_characters.clone(); h_get_prop(ctx, &o, "length") }).as_i32())).is_truthy() {
+{
+let _ = h_draw_cards(ctx, &(HVal::Int(1i32)), &(HVal::Null));
+}
+}
+    if (HVal::Bool(({ let o = {
+            let mut s = Vec::new();
+            if let HVal::List(xs) = l_nations.clone() {
+              for x in xs { if !s.iter().any(|y: &HVal| y.js_eq(&x)) { s.push(x); } }
+            }
+            HVal::List(s)
+          }; h_get_prop(ctx, &o, "size") }).as_i32() < ({ let o = l_nations.clone(); h_get_prop(ctx, &o, "length") }).as_i32())).is_truthy() {
+{
 let _ = { ctx.enqueue_adventure(ctx.self_who); HVal::Null };
 }
 }
-    let _ = { ctx.enqueue_adventure(ctx.self_who); HVal::Null };
 }
 #[inline(never)]
 pub fn hook_2006(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(842u16, w, u, &[], false); } } }
+    let _ = { let us = (HVal::Uid(ctx.self_uid)).to_uids(); for u in us { ctx.attach_cost_reduction(u, 1i32); } HVal::Null };
 }
 #[inline(never)]
 pub fn hook_2014(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(846u16, w, u, &[], false); } } }
+    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(847u16, w, u, &[], false); } } }
 }
 #[inline(never)]
 pub fn hook_2022(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(852u16, w, u, &[], false); } } }
+    { let ts = ctx.query(5, &[]); for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(853u16, w, u, &[], false); } } }
 }
 #[inline(never)]
 pub fn hook_2030(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(859u16, w, u, &[], false); } } }
+    let _ = { let _val = ({ let o = HVal::from_entity_list(&ctx.query(118, &[])); h_get_prop(ctx, &o, "length") }).as_i32(); let _kind = HealKind::Normal; let ts = ({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }).to_uids(); ctx.heal_targets(_val, &ts, _kind); HVal::Null };
 }
 #[inline(never)]
 pub fn hook_2038(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { ctx.increase_max_health(u, ctx.fast_op_nums[1125]); } }
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1126].max(0) as usize));
+    ctx.insert_entity_on_stage(864u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_2046(ctx: &mut EngineCtx<'_>) {
-    let _ = { let us = (HVal::from_entity_list(&ctx.query(147, &[]))).to_uids(); if let Some(&u) = us.first() && let Some((w, _)) = ctx.find_char_pos(u) { ctx.switch_active(w, u, None, None, true); } HVal::Null };
-    let _ = { ctx.convert_dice(ctx.self_who, DiceKind::from_u8((HVal::Int(8i32)).as_i32() as u8), { let cv = HVal::Int(2i32); if cv.as_str() == "all" { u8::MAX } else { cv.as_i32().max(0) as u8 } }); HVal::Null };
-    if (HVal::Bool(!({ let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "declaredEnd") }).is_truthy())).is_truthy() {
-{
-let _ = { ctx.continue_next_turn(ctx.self_who); HVal::Null };
-}
-}
-}
-#[inline(never)]
-pub fn hook_2054(ctx: &mut EngineCtx<'_>) {
-    let _ = { let _dt = DamageKind::from_u8((HVal::Int(2i32)).as_i32() as u8); let _val = (HVal::Int(1i32)).as_i32(); ctx.damage_default(_dt, _val); HVal::Null };
+    let _ = { let us = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids(); for u in us { ctx.consume_nightsoul(u, 1i32); } HVal::Null };
     let _ = {
-          let ts = (HVal::from_entity_list(&ctx.query(181, &[]))).to_uids();
+          let ts = ({ let o = HVal::Uid(ctx.self_uid); h_get_prop(ctx, &o, "master") }).to_uids();
           let ov = Vec::new();
           let mut last = HVal::Null;
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(122052u32)).as_u32()) {
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(113157u32)).as_u32()) {
             for u in ts {
               if let Some((w, _)) = ctx.find_char_pos(u) {
                 if let Some(nu) = ctx.insert_entity_on_stage(didx, w, u, &ov, false) { last = HVal::Uid(nu); }
@@ -2177,221 +2220,254 @@ pub fn hook_2054(ctx: &mut EngineCtx<'_>) {
           }
           last
         };
-    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
+    if (HVal::Bool(({ let o = HVal::Vars(ctx.self_uid); h_get_prop(ctx, &o, "usage") }).js_eq(&(HVal::Int(1i32))))).is_truthy() {
 {
-let _ = { ctx.dispose(ctx.self_uid, DisposeReason::Generic, false); HVal::Null };
+let _ = h_draw_cards(ctx, &(HVal::Int(4i32)), &(HVal::Null));
 }
 }
+}
+#[inline(never)]
+pub fn hook_2054(ctx: &mut EngineCtx<'_>) {
+    ctx.damage_default(DamageKind::from_u8(3u8), ctx.fast_op_nums[1128]);
 }
 #[inline(never)]
 pub fn hook_2062(ctx: &mut EngineCtx<'_>) {
-    ctx.damage_default(DamageKind::from_u8(0u8), ctx.fast_op_nums[1134]);
+    let _ = { let _dt = DamageKind::from_u8((HVal::Int(0i32)).as_i32() as u8); let _val = (HVal::Int(1i32)).as_i32(); ctx.damage_default(_dt, _val); HVal::Null };
+    let pat_0 = HVal::from_entity_list(&ctx.max_cost_hands({ let wv = HVal::Str("opp"); match wv { HVal::Str("opp") => ctx.self_who ^ 1, HVal::Player(w) => w, _ => ctx.self_who } }, (HVal::Int(1i32)).as_i32().max(0) as usize));
+let mut l_handCard = h_index(ctx, &pat_0, &HVal::Int(0i32));
+    if (l_handCard.clone()).is_truthy() {
+{
+let _ = {
+          let us = (l_handCard.clone()).to_uids();
+          let mut out = HVal::Null;
+          for u in us { if let Some(nu) = ctx.steal_hand_card(ctx.self_who ^ 1, ctx.self_who, u) { out = HVal::Uid(nu); } }
+          out
+        };
+}
+}
+    let _ = h_draw_cards(ctx, &(HVal::Int(1i32)), &({ let mut pairs = Vec::new(); pairs.push(("who", HVal::Str("opp"))); HVal::Obj(pairs) }));
 }
 #[inline(never)]
 pub fn hook_2070(ctx: &mut EngineCtx<'_>) {
-    let _ = h_draw_cards(ctx, &HVal::Int(ctx.fast_op_nums[1137]), &HVal::Obj(vec![("withTag", HVal::Str("technique"))]));
-    ctx.insert_entity_on_stage(738u16, ctx.self_who, Uid::NONE, &[], false);
-}
-#[inline(never)]
-pub fn hook_2078(ctx: &mut EngineCtx<'_>) {
-    if ({ let r = HVal::Event;  h_call_method(ctx, &r, "isDiscardOrTuning", &[]) }).is_truthy() {
+    let _ = { ctx.abort_preview(); HVal::Null };
+    let _ = { let us = (HVal::from_entity_list(&ctx.query(147, &[]))).to_uids(); if let Some(&u) = us.first() && let Some((w, _)) = ctx.find_char_pos(u) { ctx.switch_active(w, u, None, None, true); } HVal::Null };
+    let mut l_takeMax = {
+          let v = { let mut arr = Vec::new(); arr.push(HVal::Bool(true)); arr.push(HVal::Bool(false)); HVal::List(arr) };
+          match v {
+            HVal::List(xs) => {
+              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
+              let r = ctx.state.rng.step() as usize;
+              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
+            }
+            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
+            _ => HVal::Null
+          }
+        };
+    let mut l_pile = {
+      let mut _groups: Vec<(&'static str, HVal)> = Vec::new();
+      if let HVal::List(_xs) = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "pile") } {
+        for it_0 in _xs {
+          let mut l_card = it_0.clone();
+          let _k = h_key_to_static_str(&({ let r = l_card.clone();  h_call_method(ctx, &r, "diceCost", &[]) }));
+          if let Some((_, HVal::List(bucket))) = _groups.iter_mut().find(|(gk, _)| *gk == _k) {
+            bucket.push(it_0);
+          } else {
+            _groups.push((_k, HVal::List(vec![it_0])));
+          }
+        }
+      }
+      h_sort_group_keys(&mut _groups);
+      HVal::Obj(_groups)
+    };
+    let mut l_costs = { match { match l_pile.clone() { HVal::Obj(ps) => HVal::List(ps.into_iter().map(|(k, _)| HVal::Str(k)).collect()), _ => HVal::List(Vec::new()) } } { HVal::List(xs) => HVal::List(xs.into_iter().map(|x| HVal::Int(x.as_i32())).collect()), _ => HVal::List(Vec::new()) } };
+    if (HVal::Bool(({ let o = l_costs.clone(); h_get_prop(ctx, &o, "length") }).js_eq(&(HVal::Int(0i32))))).is_truthy() {
 {
 return;
 }
 }
-    if (HVal::Bool(({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "entity") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "type") }).js_eq(&(HVal::Str("support"))))).is_truthy() {
+    let mut l_targetCost = if (l_takeMax.clone()).is_truthy() { { let o = l_costs.clone(); let k = HVal::Int(({ let o = l_costs.clone(); h_get_prop(ctx, &o, "length") }).as_i32().saturating_sub((HVal::Int(1i32)).as_i32())); h_index(ctx, &o, &k) } } else { { let o = l_costs.clone(); let k = HVal::Int(0i32); h_index(ctx, &o, &k) } };
+    let mut l_candidates = { let o = l_pile.clone(); let k = l_targetCost.clone(); h_index(ctx, &o, &k) };
+    let mut l_targetCard = {
+          let v = l_candidates.clone();
+          match v {
+            HVal::List(xs) => {
+              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
+              let r = ctx.state.rng.step() as usize;
+              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
+            }
+            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
+            _ => HVal::Null
+          }
+        };
+    if (l_targetCard.clone()).is_truthy() {
 {
-let _ = { let w_idx = ({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).as_i32(); let nv = HVal::Int((h_index(ctx, &h_get_ext_prop(ctx, 7u8, "disposedSupportCount"), &HVal::Int(w_idx))).as_i32() + 1); h_set_ext_field(ctx, 7u8, "disposedSupportCount", w_idx as usize, nv.clone()); nv };
+let _ = h_draw_cards(ctx, &(l_targetCard.clone()), &(HVal::Null));
+}
+}
+}
+#[inline(never)]
+pub fn hook_2078(ctx: &mut EngineCtx<'_>) {
+    if ({
+        let mut _res = true;
+        if let HVal::List(xs_0) = { let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "onTimeState") }; h_get_prop(ctx, &o, "players") }; let k = { let o = HVal::Event; h_get_prop(ctx, &o, "who") }; h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "initialPile") } {
+          for (idx_2, it_1) in xs_0.into_iter().enumerate() {
+            let mut l_card = it_1.clone(); 
+            if !(HVal::Bool(!({ let o = l_card.clone(); h_get_prop(ctx, &o, "id") }).js_eq(&({ let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") })))).is_truthy() { _res = false; break; }
+          }
+        }
+        HVal::Bool(_res)
+      }).is_truthy() {
+{
+if (HVal::Bool(!({ let r = { let o = { let o = HVal::Ext(7u8); h_get_prop(ctx, &o, "defIds") }; let k = { let o = HVal::Event; h_get_prop(ctx, &o, "who") }; h_index(ctx, &o, &k) }; let _arg_0 = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }; h_call_method(ctx, &r, "includes", &[_arg_0]) }).is_truthy())).is_truthy() {
+{
+let _ = {
+          let w_idx = ({ let o = HVal::Event; h_get_prop(ctx, &o, "who") }).as_i32() as usize;
+          let nv = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "card") }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") };
+          let mut cur = h_index(ctx, &h_get_ext_prop(ctx, 7u8, "defIds"), &HVal::Int(w_idx as i32));
+          if let HVal::List(ref mut xs) = cur { xs.push(nv); }
+          h_set_ext_field(ctx, 7u8, "defIds", w_idx, cur);
+          HVal::Null
+        };
+}
+}
 }
 }
 }
 #[inline(never)]
 pub fn hook_2086(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 11022u32);
+    ctx.enqueue_use_skill(ctx.self_who, 11013u32);
 }
 #[inline(never)]
 pub fn hook_2094(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 11111u32);
+    ctx.enqueue_use_skill(ctx.self_who, 11102u32);
 }
 #[inline(never)]
 pub fn hook_2102(ctx: &mut EngineCtx<'_>) {
-    ctx.insert_entity_on_stage(519u16, ctx.self_who, Uid::NONE, &[], false);
-    ctx.enqueue_use_skill(ctx.self_who, 12031u32);
+    ctx.enqueue_use_skill(ctx.self_who, 12033u32);
 }
 #[inline(never)]
 pub fn hook_2110(ctx: &mut EngineCtx<'_>) {
-    if (HVal::Bool(({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).js_eq(&(HVal::Def(1211u32))))).is_truthy() {
-{
-let _ = { let _sv = HVal::Def(12112u32); match _sv { HVal::Str("normal") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Normal), HVal::Str("elemental") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Elemental), HVal::Str("burst") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Burst), _ => ctx.enqueue_use_skill(ctx.self_who, _sv.as_u32()) }; HVal::Null };
-}
-} else { {
-let _ = { let _sv = HVal::Def(12122u32); match _sv { HVal::Str("normal") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Normal), HVal::Str("elemental") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Elemental), HVal::Str("burst") => ctx.enqueue_use_skill_by_kind(ctx.self_who, SkillKind::Burst), _ => ctx.enqueue_use_skill(ctx.self_who, _sv.as_u32()) }; HVal::Null };
-} }
+    ctx.enqueue_use_skill(ctx.self_who, 12101u32);
 }
 #[inline(never)]
 pub fn hook_2118(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 13042u32);
+    ctx.enqueue_use_skill(ctx.self_who, 13033u32);
 }
 #[inline(never)]
 pub fn hook_2126(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 13113u32);
+    ctx.enqueue_use_skill(ctx.self_who, 13102u32);
 }
 #[inline(never)]
 pub fn hook_2134(ctx: &mut EngineCtx<'_>) {
-    if ({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; let _arg_0 = HVal::Def(214011u32); h_call_method(ctx, &r, "hasEquipment", &[_arg_0]) }).is_truthy() {
-{
-let _ = {
-          let ov = Vec::new();
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(114012u32)).as_u32()) {
-            ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
-          } else { HVal::Null }
-        };
-}
-} else { {
-let _ = {
-          let ov = Vec::new();
-          if let Some(didx) = ctx.reg.find_entity((HVal::Def(114011u32)).as_u32()) {
-            ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
-          } else { HVal::Null }
-        };
-} }
+    ctx.enqueue_use_skill(ctx.self_who, 14012u32);
 }
 #[inline(never)]
 pub fn hook_2142(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 14083u32);
+    ctx.enqueue_use_skill(ctx.self_who, 14073u32);
 }
 #[inline(never)]
 pub fn hook_2150(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 15013u32);
+    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { ctx.gain_energy(u, ctx.fast_op_nums[1140]); } }
 }
 #[inline(never)]
 pub fn hook_2158(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 15072u32);
+    ctx.enqueue_use_skill(ctx.self_who, 15062u32);
 }
 #[inline(never)]
 pub fn hook_2166(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 15162u32);
+    { let ts = ctx.query(203, &[]); ctx.heal_targets(ctx.fast_op_nums[1141], ts.as_slice(), HealKind::Normal); }
 }
 #[inline(never)]
 pub fn hook_2174(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 16051u32);
+    ctx.insert_entity_on_stage(304u16, ctx.self_who, Uid::NONE, &[], false);
 }
 #[inline(never)]
 pub fn hook_2182(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 17012u32);
+    ctx.insert_entity_on_stage(343u16, (ctx.self_who ^ 1), Uid::NONE, &[], false);
+    ctx.enqueue_use_skill(ctx.self_who, 16141u32);
 }
 #[inline(never)]
 pub fn hook_2190(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 17112u32);
+    ctx.enqueue_use_skill(ctx.self_who, 17082u32);
 }
 #[inline(never)]
 pub fn hook_2198(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 22022u32);
+    ctx.enqueue_use_skill(ctx.self_who, 22014u32);
 }
 #[inline(never)]
 pub fn hook_2206(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 23032u32);
+    if ({ let o = { let o = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; h_get_prop(ctx, &o, "variables") }; h_get_prop(ctx, &o, "fieryRebirthTriggered") }).is_truthy() {
+{
+let _ = {
+          let ts = ({ let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }).to_uids();
+          let ov = Vec::new();
+          let mut last = HVal::Null;
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(123024u32)).as_u32()) {
+            for u in ts {
+              if let Some((w, _)) = ctx.find_char_pos(u) {
+                if let Some(nu) = ctx.insert_entity_on_stage(didx, w, u, &ov, false) { last = HVal::Uid(nu); }
+              }
+            }
+          }
+          last
+        };
+let _ = { ctx.dispose(ctx.self_uid, DisposeReason::Generic, false); HVal::Null };
+}
+}
 }
 #[inline(never)]
 pub fn hook_2214(ctx: &mut EngineCtx<'_>) {
-    ctx.enqueue_use_skill(ctx.self_who, 25012u32);
+    let _ = {
+          let ov = Vec::new();
+          if let Some(didx) = ctx.reg.find_entity((HVal::Def(124065u32)).as_u32()) {
+            ctx.insert_entity_on_stage(didx, ctx.self_who, Uid::NONE, &ov, false).map_or(HVal::Null, HVal::Uid)
+          } else { HVal::Null }
+        };
+    if (HVal::Bool(!({ let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) }; let _arg_0 = HVal::Def(124061u32); h_call_method(ctx, &r, "hasStatus", &[_arg_0]) }).is_truthy())).is_truthy() {
+{
+let _ = { let r = { let l = ctx.query(181, &[]); l.as_slice().first().copied().map_or(HVal::Null, HVal::Uid) }; let _arg_0 = HVal::Int(1i32); h_call_method(ctx, &r, "loseEnergy", &[_arg_0]) };
+}
+}
 }
 #[inline(never)]
 pub fn hook_2222(ctx: &mut EngineCtx<'_>) {
-    ctx.create_pile_cards(ctx.self_who, 482u16, (ctx.fast_op_nums[1142].max(0) as usize), "random");
+    ctx.enqueue_use_skill(ctx.self_who, 27012u32);
 }
 #[inline(never)]
 pub fn hook_2230(ctx: &mut EngineCtx<'_>) {
-    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { if let Some((w, _)) = ctx.find_char_pos(u) { ctx.insert_entity_on_stage(718u16, w, u, &[], false); } } }
+    { let ts = { let mut l = EntityList::new(); if (0usize) < (ctx.target_len as usize) { l.push(ctx.targets[0usize]); } l }; for &u in ts.iter() { ctx.increase_max_health(u, ctx.fast_op_nums[1145]); } }
 }
 #[inline(never)]
 pub fn hook_2238(ctx: &mut EngineCtx<'_>) {
-    let mut l_diceType = { let r = { let o = { let o = HVal::Event; h_get_prop(ctx, &o, "targets") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) };  h_call_method(ctx, &r, "element", &[]) };
-    let mut l_elementKinds = {
-            let mut s = Vec::new();
-            if let HVal::List(xs) = {
-        let mut _out = Vec::new();
-        if let HVal::List(xs_0) = HVal::from_entity_list(&ctx.query(196, &[])) {
-          for (idx_2, it_1) in xs_0.into_iter().enumerate() {
-            let mut l_ch = it_1.clone(); 
-            _out.push({ let r = l_ch.clone();  h_call_method(ctx, &r, "element", &[]) });
-          }
-        }
-        HVal::List(_out)
-      } {
-              for x in xs { if !s.iter().any(|y: &HVal| y.js_eq(&x)) { s.push(x); } }
-            }
-            HVal::List(s)
-          };
-    if (HVal::Bool(({ let o = l_elementKinds.clone(); h_get_prop(ctx, &o, "size") }).as_i32() >= (HVal::Int(3i32)).as_i32())).is_truthy() {
-{
-let _ = {
-          let k = l_diceType.clone();
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(2i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
-}
-} else { {
-let _ = {
-          let k = l_diceType.clone();
-          let ww = ctx.self_who;
-          let cc = (HVal::Int(1i32)).as_i32().max(0) as u8;
-          let _opt = HVal::Null;
-          match k {
-            HVal::Str("randomElement") => {
-              let _inc_omni = _opt.get_obj_field("randomIncludeOmni").is_some_and(HVal::is_truthy);
-              let _allow_dup = _opt.get_obj_field("randomAllowDuplicate").is_some_and(HVal::is_truthy);
-              ctx.generate_random_element_dice(ww, cc, _inc_omni, _allow_dup);
-            }
-            HVal::Str("activeElement") => { let act = ctx.state.players[ww as usize].active_char_uid; let e = find_entity_info(ctx.reg, ctx.state, act).map_or(DiceKind::OmniOrAligned, |i| tag_bit::element_from_tags(i.tags)); ctx.generate_dice(ww, e, cc); }
-            _ => { ctx.generate_dice(ww, DiceKind::from_u8(k.as_i32() as u8), cc); }
-          }
-          HVal::Null
-        };
-} }
+    ctx.draw_cards(ctx.self_who, (ctx.fast_op_nums[1147].max(0) as usize));
 }
 #[inline(never)]
 pub fn hook_2246(ctx: &mut EngineCtx<'_>) {
-    ctx.create_hand_card(ctx.self_who, 697u16, false);
-}
-#[inline(never)]
-pub fn hook_2254(ctx: &mut EngineCtx<'_>) {
-    if (HVal::Bool(({ let o = {
-        let mut _out = Vec::new();
-        if let HVal::List(xs_0) = { let o = HVal::Player(ctx.self_who); h_get_prop(ctx, &o, "initialPile") } {
-          for (idx_2, it_1) in xs_0.into_iter().enumerate() {
-            let mut l_card = it_1.clone(); 
-            if ({ let r = { let o = l_card.clone(); h_get_prop(ctx, &o, "tags") }; let _arg_0 = HVal::Str("artifact"); h_call_method(ctx, &r, "includes", &[_arg_0]) }).is_truthy() { _out.push(it_1); }
+    let mut l_newCard = {
+          let v = { let mut arr = Vec::new(); arr.push(HVal::Def(301034u32)); arr.push(HVal::Def(301035u32)); arr.push(HVal::Def(301036u32)); HVal::List(arr) };
+          match v {
+            HVal::List(xs) => {
+              // Exact upstream StateMutator::random: ALWAYS calls stepRandom() even when empty!
+              let r = ctx.state.rng.step() as usize;
+              if xs.is_empty() { HVal::Null } else { xs[r % xs.len()].clone() }
+            }
+            HVal::Int(n) if n > 0 => HVal::Int(ctx.state.rng.next_bound(n as usize) as i32),
+            _ => HVal::Null
           }
-        }
-        HVal::List(_out)
-      }; h_get_prop(ctx, &o, "length") }).as_i32() >= (HVal::Int(6i32)).as_i32())).is_truthy() {
-{
-let _ = h_draw_cards(ctx, &(HVal::Int(1i32)), &({ let mut pairs = Vec::new(); pairs.push(("withTag", HVal::Str("artifact"))); HVal::Obj(pairs) }));
-}
-}
-}
-#[inline(never)]
-pub fn hook_2262(ctx: &mut EngineCtx<'_>) {
-    let mut l_oppTop = { let o = { let o = HVal::Player(ctx.self_who ^ 1); h_get_prop(ctx, &o, "pile") }; let k = HVal::Int(0i32); h_index(ctx, &o, &k) };
-    if (l_oppTop.clone()).is_truthy() {
-{
-let _ = {
-          if let Some(didx) = ctx.reg.find_entity(({ let o = { let o = l_oppTop.clone(); h_get_prop(ctx, &o, "definition") }; h_get_prop(ctx, &o, "id") }).as_u32()) {
+        };
+    let _ = {
+          if let Some(didx) = ctx.reg.find_entity((l_newCard.clone()).as_u32()) {
             HVal::Uid(ctx.create_hand_card(ctx.self_who, didx, false))
           } else { HVal::Null }
         };
 }
+#[inline(never)]
+pub fn hook_2254(ctx: &mut EngineCtx<'_>) {
+    let _ = { ctx.call_snippet(3u16, None); HVal::Null };
 }
+#[inline(never)]
+pub fn hook_2262(ctx: &mut EngineCtx<'_>) {
+    ctx.create_hand_card(ctx.self_who, 697u16, false);
+    ctx.create_hand_card(ctx.self_who, 697u16, false);
+    ctx.create_pile_cards(ctx.self_who, 697u16, (ctx.fast_op_nums[1156].max(0) as usize), "random");
 }

@@ -378,6 +378,7 @@ pub enum QueuedEventV2 {
         entity_area: EntityArea,
         entity_def: DefIdx,
         from_drawn: bool,
+        from_transform: bool,
         overflowed: bool,
     },
     SelectCardDone {

@@ -140,6 +140,13 @@ fn apply_extension_state_json(reg: &RegistryV2, ex: &mut ExtensionsState, id: u3
                 }
             }
         }
+        50303141 => {
+            if let Some(pair) = st["count"].as_array() {
+                for w in 0..2.min(pair.len()) {
+                    ex.cold_water_play_card_count[w] = pair[w].as_u64().unwrap_or(0) as u16;
+                }
+            }
+        }
         50311308 => {
             if let Some(pair) = st["defIds"].as_array() {
                 for w in 0..2.min(pair.len()) {

@@ -207,6 +207,7 @@ fn parse_entry_status(v: i64) -> EntryStatusKind {
     match v {
         1 => EntryStatusKind::Pending,
         2 => EntryStatusKind::PendingFromDrawn,
+        3 => EntryStatusKind::PendingFromTransform,
         _ => EntryStatusKind::Settled,
     }
 }
@@ -403,6 +404,7 @@ fn parse_extensions(
             50301306 => {
                 ex.techniques_played_count = read_u16_pair("techniquesPlayedCount", node_budget)?
             }
+            50303141 => ex.cold_water_play_card_count = read_u16_pair("count", node_budget)?,
             50311308 => read_def_pair("defIds", &mut ex.non_initial_played, node_budget)?,
             50322022 => {
                 ex.disposed_support_count = read_u16_pair("disposedSupportCount", node_budget)?

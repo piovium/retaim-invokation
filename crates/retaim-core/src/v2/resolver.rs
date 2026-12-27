@@ -781,7 +781,7 @@ pub fn resolve_skill_into_stack(
         return;
     }
 
-    // Preserve pre-skill caller def_idx (Azhdaha transform rule in upstream skill_resolver.ts:155).
+    // Fallback caller def_idx if character disappears before round skill log (#1253).
     let pre_caller_def = skill_ref.caller_def_idx;
     let caller_who = skill_ref.caller_area.who;
 
@@ -834,10 +834,15 @@ pub fn resolve_skill_into_stack(
         && sk.trigger_on == TriggerOn::Initiative
         && caller_who < 2
     {
-        // Push round skill log using pre-skill definition (exact Azhdaha parity).
+        // Push round skill log using post-skill definition (upstream skill_resolver.ts:154, #1253).
         let p = &mut state.players[caller_who as usize];
+        let post_caller_def = p
+            .characters
+            .iter()
+            .find(|c| c.uid == skill_ref.caller_uid)
+            .map_or(pre_caller_def, |c| c.def_idx);
         p.round_skill_log.push(RoundSkillEntry {
-            char_def_idx: pre_caller_def,
+            char_def_idx: post_caller_def,
             skill_idx: skill_ref.skill_idx,
         });
 

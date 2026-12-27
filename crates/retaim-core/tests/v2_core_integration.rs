@@ -644,7 +644,7 @@ fn m2_1_deck_legal_constant_q_pk8_vocab_prefix_and_fast_op_nums() {
     use retaim_core::v2::types::{DiceKind, EntityKind, Uid};
 
     let reg = &REGISTRY_V2;
-    assert_eq!(TOTAL_LUT_BYTES, 20_805);
+    assert_eq!(TOTAL_LUT_BYTES, 20_807);
 
     // 1. DECK_LEGAL exact count == 493 and matches share_id.json for action cards.
     let mut deck_legal_count = 0usize;

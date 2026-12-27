@@ -27,7 +27,7 @@ description = "Sync pinned vendor/genius-invokation protos and regenerate v2 Rus
 run = "cargo xtask sync --apply"
 
 [tasks.parity]
-description = "Run zero-ignored-fields upstream Vitest (190) and live TS oracle fuzz suites"
+description = "Run zero-ignored-fields upstream Vitest (189) and live TS oracle fuzz suites"
 run = "cargo test --release -p retaim-diff -- --ignored --nocapture --test-threads=1"
 
 [tasks.e2e]

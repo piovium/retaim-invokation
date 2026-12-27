@@ -49,7 +49,7 @@ fn run_v2_diff(args: &[&str]) {
 
 #[test]
 #[ignore = "requires built vendor/genius-invokation submodule with vitest; run with --ignored"]
-fn v2_parity_all_190_upstream_vitest_traces_zero_diff() {
+fn v2_parity_all_189_upstream_vitest_traces_zero_diff() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let gi_repo = resolve_gi_repo();
     let trace_path = std::env::temp_dir().join(format!(
@@ -78,7 +78,7 @@ fn v2_parity_all_190_upstream_vitest_traces_zero_diff() {
     let replay_status = Command::new(bin)
         .args(["v2-upstream", "--traces"])
         .arg(&trace_path)
-        .args(["--min-traces", "190", "--fail-on-diff"])
+        .args(["--min-traces", "189", "--fail-on-diff"])
         .status()
         .expect("failed to execute retaim-diff v2-upstream");
     let _ = std::fs::remove_file(&trace_path);

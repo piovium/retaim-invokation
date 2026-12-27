@@ -262,6 +262,7 @@ fn compute_carryover_fingerprint(
             | (u64::from(ext.disposed_support_and_summons[opp].0) << 32)
             | (u64::from(ext.disposed_support_and_summons[opp].1) << 48),
     );
+    bh = fnv1a_u64_mix(bh, u64::from(ext.cold_water_play_card_count[opp]));
     bh = fnv1a_u64_mix(bh, ext.absorbed[opp].len() as u64);
     for &el in ext.absorbed[opp].as_slice() {
         bh = fnv1a_u64_mix(bh, u64::from(el));
@@ -4102,7 +4103,8 @@ pub(crate) fn pub_infoset_hash(reg: &RegistryV2, state: &GameStateV2, observer: 
             &mut h,
             u64::from(ext.radiance_in_flux_count[pi])
                 | (u64::from(ext.techniques_played_count[pi]) << 16)
-                | (u64::from(ext.disposed_support_count[pi]) << 32),
+                | (u64::from(ext.disposed_support_count[pi]) << 32)
+                | (u64::from(ext.cold_water_play_card_count[pi]) << 48),
         );
         let dss = ext.disposed_support_and_summons[pi];
         mix(&mut h, u64::from(dss.0) | (u64::from(dss.1) << 16));
@@ -4247,7 +4249,8 @@ fn hash_lethal_state(state: &GameStateV2, observer: u8) -> u64 {
             &mut h,
             u64::from(ext.radiance_in_flux_count[pi])
                 | (u64::from(ext.techniques_played_count[pi]) << 16)
-                | (u64::from(ext.disposed_support_count[pi]) << 32),
+                | (u64::from(ext.disposed_support_count[pi]) << 32)
+                | (u64::from(ext.cold_water_play_card_count[pi]) << 48),
         );
         let dss = ext.disposed_support_and_summons[pi];
         mix(&mut h, u64::from(dss.0) | (u64::from(dss.1) << 16));

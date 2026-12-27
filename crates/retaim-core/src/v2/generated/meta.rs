@@ -6,7 +6,7 @@
 
 pub const UPSTREAM_VERSION: &str = "latest (v7.3.0)";
 pub const UPSTREAM_DATA_PKG: &str = "0.23.0+gi-7-3-0";
-pub const UPSTREAM_COMMIT: &str = "4f9cf0ba124eccfa03829e774c9eba7ceefd9d3e";
+pub const UPSTREAM_COMMIT: &str = "2c37634b1285738ec2d7183a7e22ecd3ebf5db06";
 
 pub const VAR_NAMES: &[&str] = &[
     "absorbedCount",
@@ -94,7 +94,6 @@ pub const VAR_NAMES: &[&str] = &[
     "nightsoul",
     "noUsageEffect",
     "normalAttackCount",
-    "oppPlayedCount",
     "organismCount",
     "pigeon",
     "playCount",
@@ -231,56 +230,55 @@ pub const VAR_MEMORY: u8 = 81;
 pub const VAR_NIGHTSOUL: u8 = 82;
 pub const VAR_NOUSAGEEFFECT: u8 = 83;
 pub const VAR_NORMALATTACKCOUNT: u8 = 84;
-pub const VAR_OPPPLAYEDCOUNT: u8 = 85;
-pub const VAR_ORGANISMCOUNT: u8 = 86;
-pub const VAR_PIGEON: u8 = 87;
-pub const VAR_PLAYCOUNT: u8 = 88;
-pub const VAR_PLAYEDCARD: u8 = 89;
-pub const VAR_POINT: u8 = 90;
-pub const VAR_PROGRESS: u8 = 91;
-pub const VAR_READINESS: u8 = 92;
-pub const VAR_REDUCTCOUNT: u8 = 93;
-pub const VAR_REIGNITE: u8 = 94;
-pub const VAR_RELIANCE: u8 = 95;
-pub const VAR_REWARD: u8 = 96;
-pub const VAR_SERPENTSSUBTLETY: u8 = 97;
-pub const VAR_SHIELD: u8 = 98;
-pub const VAR_SHIELDVALUE: u8 = 99;
-pub const VAR_SHOULDATTACHCATALYSISOFSTONE: u8 = 100;
-pub const VAR_SHOULDHEAL: u8 = 101;
-pub const VAR_SKILLISUSEDWITHKANKA: u8 = 102;
-pub const VAR_SOLIDARITY: u8 = 103;
-pub const VAR_SPIRIT: u8 = 104;
-pub const VAR_STACK: u8 = 105;
-pub const VAR_STAGE1: u8 = 106;
-pub const VAR_STAGE12: u8 = 107;
-pub const VAR_STAGE2: u8 = 108;
-pub const VAR_STAGE3: u8 = 109;
-pub const VAR_STAGE5: u8 = 110;
-pub const VAR_STAR: u8 = 111;
-pub const VAR_STOIC: u8 = 112;
-pub const VAR_SUMMONS: u8 = 113;
-pub const VAR_SUPP: u8 = 114;
-pub const VAR_SUPPORTS: u8 = 115;
-pub const VAR_SURPLUS: u8 = 116;
-pub const VAR_SWIRLED: u8 = 117;
-pub const VAR_SWIRLEDUSAGE: u8 = 118;
-pub const VAR_SWITCHCOUNT: u8 = 119;
-pub const VAR_TALENTEXTRADAMAGE: u8 = 120;
-pub const VAR_TECHNIQUESPLAYEDCOUNT: u8 = 121;
-pub const VAR_THOUGHT: u8 = 122;
-pub const VAR_TOTALMAXCOST: u8 = 123;
-pub const VAR_TOTALMAXCOSTCOUNT: u8 = 124;
-pub const VAR_TOTALUSAGE: u8 = 125;
-pub const VAR_TRIGGERONUSESKILL: u8 = 126;
-pub const VAR_TRIGGERSEAL: u8 = 127;
-pub const VAR_TRIGGERED: u8 = 128;
-pub const VAR_USAGE: u8 = 129;
-pub const VAR_USAGEPERROUND: u8 = 130;
-pub const VAR_USAGEPERROUND1: u8 = 131;
-pub const VAR_USAGEPERROUND2: u8 = 132;
-pub const VAR_VITALITY: u8 = 133;
-pub const VAR_WATERYREBIRTHTRIGGERED: u8 = 134;
+pub const VAR_ORGANISMCOUNT: u8 = 85;
+pub const VAR_PIGEON: u8 = 86;
+pub const VAR_PLAYCOUNT: u8 = 87;
+pub const VAR_PLAYEDCARD: u8 = 88;
+pub const VAR_POINT: u8 = 89;
+pub const VAR_PROGRESS: u8 = 90;
+pub const VAR_READINESS: u8 = 91;
+pub const VAR_REDUCTCOUNT: u8 = 92;
+pub const VAR_REIGNITE: u8 = 93;
+pub const VAR_RELIANCE: u8 = 94;
+pub const VAR_REWARD: u8 = 95;
+pub const VAR_SERPENTSSUBTLETY: u8 = 96;
+pub const VAR_SHIELD: u8 = 97;
+pub const VAR_SHIELDVALUE: u8 = 98;
+pub const VAR_SHOULDATTACHCATALYSISOFSTONE: u8 = 99;
+pub const VAR_SHOULDHEAL: u8 = 100;
+pub const VAR_SKILLISUSEDWITHKANKA: u8 = 101;
+pub const VAR_SOLIDARITY: u8 = 102;
+pub const VAR_SPIRIT: u8 = 103;
+pub const VAR_STACK: u8 = 104;
+pub const VAR_STAGE1: u8 = 105;
+pub const VAR_STAGE12: u8 = 106;
+pub const VAR_STAGE2: u8 = 107;
+pub const VAR_STAGE3: u8 = 108;
+pub const VAR_STAGE5: u8 = 109;
+pub const VAR_STAR: u8 = 110;
+pub const VAR_STOIC: u8 = 111;
+pub const VAR_SUMMONS: u8 = 112;
+pub const VAR_SUPP: u8 = 113;
+pub const VAR_SUPPORTS: u8 = 114;
+pub const VAR_SURPLUS: u8 = 115;
+pub const VAR_SWIRLED: u8 = 116;
+pub const VAR_SWIRLEDUSAGE: u8 = 117;
+pub const VAR_SWITCHCOUNT: u8 = 118;
+pub const VAR_TALENTEXTRADAMAGE: u8 = 119;
+pub const VAR_TECHNIQUESPLAYEDCOUNT: u8 = 120;
+pub const VAR_THOUGHT: u8 = 121;
+pub const VAR_TOTALMAXCOST: u8 = 122;
+pub const VAR_TOTALMAXCOSTCOUNT: u8 = 123;
+pub const VAR_TOTALUSAGE: u8 = 124;
+pub const VAR_TRIGGERONUSESKILL: u8 = 125;
+pub const VAR_TRIGGERSEAL: u8 = 126;
+pub const VAR_TRIGGERED: u8 = 127;
+pub const VAR_USAGE: u8 = 128;
+pub const VAR_USAGEPERROUND: u8 = 129;
+pub const VAR_USAGEPERROUND1: u8 = 130;
+pub const VAR_USAGEPERROUND2: u8 = 131;
+pub const VAR_VITALITY: u8 = 132;
+pub const VAR_WATERYREBIRTHTRIGGERED: u8 = 133;
 
 pub const CUSTOM_EVENT_NAMES: &[&str] = &[
     "alldevouringNarwhal/starfallShowerDisposeCard",
@@ -321,7 +319,7 @@ pub const SHADOW_WATCHED_HOOK_HASHES: &[(u32, u64)] = &[
     (116094, 0xB979446A1F96193C_u64),
     (116095, 0x627C9BA2034BAD90_u64),
     (116096, 0xB0F8A1BFBE27DC2E_u64),
-    (116146, 0x5E2EDD452CE32808_u64),
+    (116146, 0xEAEE23FF614B2C78_u64),
     (122041, 0xE04B849D2A1A903F_u64),
     (123031, 0x30062D51714E546B_u64),
     (123032, 0x09AB72F205D555AC_u64),
@@ -349,7 +347,7 @@ pub const SHADOW_WATCHED_HOOK_HASHES: &[(u32, u64)] = &[
     (321011, 0x2AEA4E91699CDA45_u64),
     (321032, 0x6A55C2702C387E97_u64),
     (321033, 0x8FB88E54DA130A76_u64),
-    (321034, 0x779EF5A4FDA6914A_u64),
+    (321034, 0x482D409AC0C12FF8_u64),
     (321040, 0xF2921FD16C5B30FF_u64),
     (322005, 0x164F64E0E426D2A0_u64),
     (322016, 0xAD26BF7A5CCBD72B_u64),

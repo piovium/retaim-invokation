@@ -1160,6 +1160,8 @@ impl ShadowSession {
         let reg = &REGISTRY_V2;
         let w = who & 1;
         self.extensions.lyresong_is_first[w] = false;
+        self.extensions.cold_water_play_card_count[w] =
+            self.extensions.cold_water_play_card_count[w].saturating_add(1);
         let Some(def_idx) = reg.find_entity(def_id) else {
             return;
         };
@@ -1742,6 +1744,9 @@ impl ShadowSession {
                                     // (e.g. Countdown/via-select when `queued_play_cards` is empty).
                                     let turn_w = (self.tracked_turn as usize) & 1;
                                     self.extensions.lyresong_is_first[turn_w] = false;
+                                    self.extensions.cold_water_play_card_count[turn_w] =
+                                        self.extensions.cold_water_play_card_count[turn_w]
+                                            .saturating_add(1);
                                     self.set_support_hidden_var(
                                         st_snap.as_ref(),
                                         Some(turn_w),
@@ -1817,6 +1822,7 @@ impl ShadowSession {
                             }
                             "onRoundEnd" => {
                                 self.extensions.lyresong_is_first = [true, true];
+                                self.extensions.cold_water_play_card_count = [0, 0];
                             }
                             _ => {}
                         }
@@ -1947,6 +1953,7 @@ impl ShadowSession {
                         self.has_defeated_this_round = [false; 2];
                         self.round_skill_log = [FixedVec::new(), FixedVec::new()];
                         self.extensions.lyresong_is_first = [true, true];
+                        self.extensions.cold_water_play_card_count = [0, 0];
                         self.reset_all_usage_per_round();
                     }
                     self.round_first_player = self.tracked_turn & 1;

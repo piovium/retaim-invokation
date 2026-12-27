@@ -842,6 +842,10 @@ fn serialize_extensions(reg: &RegistryV2, ex: &ExtensionsState) -> Vec<Canonical
                 field: "techniquesPlayedCount",
                 values: ex.techniques_played_count,
             },
+            50303141 => CanonicalExtState::IntPair {
+                field: "count",
+                values: ex.cold_water_play_card_count,
+            },
             50311308 => CanonicalExtState::DefListPair {
                 field: "defIds",
                 values: [
