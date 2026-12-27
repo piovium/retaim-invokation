@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 from collections import Counter
 from pathlib import Path
@@ -108,6 +109,98 @@ def train_r0_duel_oracle(
     return losses
 
 
+def compute_sqre_fitness(
+    opp_scores: list[float],
+    opp_weights: list[float] | None = None,
+    *,
+    beta: float = 2.0,
+) -> float:
+    """Stackelberg Quantal-Response Equilibrium (SQRE) win rate against an adapting meta.
+
+    `q_beta(j) ∝ p_j * exp(-beta * w_j)`, `J_SQRE = sum_j q_beta(j) * w_j`.
+    Reduces smoothly to meta-weighted average (`beta == 0`) and minimax worst-case (`beta -> inf`).
+    """
+    if not opp_scores:
+        return 0.5
+    ws = (
+        [max(0.0, float(w)) for w in opp_weights]
+        if opp_weights is not None and len(opp_weights) == len(opp_scores)
+        else [1.0] * len(opp_scores)
+    )
+    if sum(ws) <= 0.0:
+        ws = [1.0] * len(opp_scores)
+    active = [(p, float(s)) for p, s in zip(ws, opp_scores) if p > 0.0]
+    if not active:
+        return 0.5
+    if math.isnan(beta):
+        raise ValueError("sqre beta must not be NaN")
+    if math.isinf(beta):
+        return min(s for _, s in active) if beta > 0.0 else max(s for _, s in active)
+    b = max(0.0, float(beta))
+    if b == 0.0:
+        tot = sum(p for p, _ in active)
+        return sum(p * s for p, s in active) / tot
+    exps = [-b * s for _, s in active]
+    m_exp = max(exps)
+    q_unnorm = [p * math.exp(e - m_exp) for (p, _), e in zip(active, exps)]
+    q_sum = sum(q_unnorm)
+    if q_sum <= 0.0 or not math.isfinite(q_sum):
+        return min(s for _, s in active)
+    return sum(q * s for q, (_, s) in zip(q_unnorm, active)) / q_sum
+
+
+def compute_drop_weights(
+    card_telemetry: dict[int, list[int]] | None,
+) -> dict[int, float]:
+    """Convert per-card `[played, tuned, stuck]` counts into soft drop-proposal weights.
+
+    Strictly a soft proposal priority heuristic (never hard-rejects high-burn silver bullets):
+    slots that are frequently tuned or left stuck unplayed are tested for replacement first,
+    while CRN rollout win rate remains the sole arbiter.
+    """
+    if not card_telemetry:
+        return {}
+    out: dict[int, float] = {}
+    for cid, vals in card_telemetry.items():
+        if not vals or len(vals) < 3:
+            continue
+        p, t, s = max(0, int(vals[0])), max(0, int(vals[1])), max(0, int(vals[2]))
+        actions = p + t
+        burn_rate = (t / actions) if actions > 0 else 0.0
+        stuck_rate = s / max(1, p + t + s)
+        out[int(cid)] = round(1.0 + 2.0 * burn_rate + 1.0 * stuck_rate, 4)
+    return out
+
+
+def select_trio_speed_archive(
+    records: list[dict[str, Any]],
+    *,
+    score_key: str = "stage1",
+    max_per_cell: int = 1,
+) -> list[dict[str, Any]]:
+    """Maintain a `(Trio × Speed-Bin)` diversity archive (`Fast <4R, Mid 4-5R, Slow >5R`).
+
+    Prevents premature convergence to a single tempo archetype so Fast/Mid/Slow shells co-exist
+    for Conquest Ban-1 coverage without imposing any hard `mean_round` penalty.
+    """
+    cells: dict[tuple[tuple[int, int, int], str], list[dict[str, Any]]] = {}
+    for rec in records:
+        st = rec.get(score_key) or {}
+        mr = float(st.get("mean_round", 4.0))
+        speed_bin = "fast" if mr < 4.0 else ("mid" if mr <= 5.0 else "slow")
+        trio = tuple(sorted(int(c) for c in rec["chars"]))
+        assert len(trio) == 3
+        cell_key = (trio, speed_bin)
+        cells.setdefault(cell_key, []).append(rec)
+
+    kept: list[dict[str, Any]] = []
+    for bucket in cells.values():
+        bucket.sort(key=lambda r: float((r.get(score_key) or {}).get("fitness", 0.0)), reverse=True)
+        kept.extend(bucket[: max(1, max_per_cell)])
+    kept.sort(key=lambda r: float((r.get(score_key) or {}).get("fitness", 0.0)), reverse=True)
+    return kept
+
+
 def compute_forge_fitness(
     main_wr: float,
     s0_wr: float,
@@ -116,6 +209,9 @@ def compute_forge_fitness(
     *,
     mirror_wr: float | None = None,
     anti_cheese_wr: float | None = None,
+    opp_scores: list[float] | None = None,
+    opp_weights: list[float] | None = None,
+    sqre_beta: float = 0.0,
     s1_hinge_floor: float = 0.45,
     s1_hinge_weight: float = 0.25,
     mirror_hinge_floor: float = 0.48,
@@ -123,7 +219,12 @@ def compute_forge_fitness(
     cheese_gap_tol: float = 0.08,
     cheese_weight: float = 0.30,
 ) -> dict[str, float]:
-    """Compute asymmetric Seat-1 / mirror / anti-cheese penalized fitness."""
+    """Compute regime-clean fitness (`SQRE(beta)` when `sqre_beta > 0`, plus Seat-1/anti-cheese hinges)."""
+    eff_wr = (
+        compute_sqre_fitness(opp_scores, opp_weights, beta=sqre_beta)
+        if (sqre_beta > 0.0 and opp_scores)
+        else main_wr
+    )
     s1_pen = s1_hinge_weight * max(0.0, s1_hinge_floor - s1_wr)
     mir_pen = (
         mirror_hinge_weight * max(0.0, mirror_hinge_floor - mirror_wr)
@@ -134,10 +235,11 @@ def compute_forge_fitness(
     if anti_cheese_wr is not None:
         gap = max(0.0, (main_wr - anti_cheese_wr) - cheese_gap_tol)
         cheese_pen = cheese_weight * gap
-    fitness = main_wr - s1_pen - mir_pen - cheese_pen
+    fitness = eff_wr - s1_pen - mir_pen - cheese_pen
     return {
         "fitness": round(fitness, 6),
         "main_wr": round(main_wr, 6),
+        "sqre_wr": round(eff_wr, 6),
         "s0_wr": round(s0_wr, 6),
         "s1_wr": round(s1_wr, 6),
         "mean_round": round(mean_round, 4),
@@ -185,12 +287,23 @@ class BlindDeckEvaluator:
         max_batch: int = 256,
         amp_dtype: torch.dtype | None = None,
         num_workers: int = 4,
+        compile_model: bool = False,
+        mps_prior_weight: float = 0.0,
+        mps_prior_path: str | None = None,
     ) -> None:
-        self.net = net.eval()
-        self.anti_cheese_net = anti_cheese_net.eval() if anti_cheese_net is not None else None
+        net_eval = net.eval()
+        ac_eval = anti_cheese_net.eval() if anti_cheese_net is not None else None
+        if compile_model and device.type == "cuda":
+            net_eval = torch.compile(net_eval)  # type: ignore[assignment]
+            if ac_eval is not None:
+                ac_eval = torch.compile(ac_eval)  # type: ignore[assignment]
+        self.net = net_eval
+        self.anti_cheese_net = ac_eval
         self.device = device
         self.amp_dtype = amp_dtype
         self.num_workers = num_workers
+        self.mps_prior_weight = float(mps_prior_weight)
+        self.mps_prior_path = mps_prior_path
         self.bufs, self.ptrs = _alloc_search_io(max_batch)
 
     def _make_callbacks(self, model: EvalNet):
@@ -253,6 +366,8 @@ class BlindDeckEvaluator:
         c_puct: float = 1.5,
         max_lethal_depth: int = 5,
         use_dual_anti_cheese: bool = False,
+        collect_telemetry: bool = False,
+        crn_group_size: int = 0,
     ) -> dict[str, Any]:
         ra, la = self._make_callbacks(self.net)
         kwargs: dict[str, Any] = {
@@ -263,12 +378,94 @@ class BlindDeckEvaluator:
             "c_puct": c_puct,
             "max_lethal_depth": max_lethal_depth,
             "num_workers": self.num_workers,
+            "collect_telemetry": collect_telemetry,
+            "crn_group_size": crn_group_size,
+            "mps_prior_weight": self.mps_prior_weight,
+            "mps_prior_path": self.mps_prior_path,
         }
         if use_dual_anti_cheese and self.anti_cheese_net is not None:
             rb, lb = self._make_callbacks(self.anti_cheese_net)
             kwargs["eval_root_b_fn"] = rb
             kwargs["eval_leaves_b_fn"] = lb
         return native.PyBatchBlindSearch.paired_deck_eval(decks_a, decks_b, ra, la, self.ptrs, **kwargs)
+
+    def evaluate_candidates_batched(
+        self,
+        cand_codes: list[str],
+        opp_codes: list[str],
+        *,
+        seed: int,
+        num_worlds: int = 2,
+        sims_per_world: int = 32,
+        max_considered_actions: int = 12,
+        c_puct: float = 1.5,
+        max_lethal_depth: int = 5,
+        use_dual_anti_cheese: bool = False,
+        collect_telemetry: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Evaluate ALL candidates against the EXACT same `(opp, seed, seat)` CRN matrix in ONE
+        cross-batched `paired_deck_eval` call (5-8x GPU throughput + zero CRN drift)."""
+        if not cand_codes or not opp_codes:
+            return []
+        n_opps = len(opp_codes)
+        flat_a: list[str] = []
+        flat_b: list[str] = []
+        for code in cand_codes:
+            flat_a.extend([code] * n_opps)
+            flat_b.extend(opp_codes)
+        res = self.evaluate_pairs(
+            flat_a,
+            flat_b,
+            seed=seed,
+            num_worlds=num_worlds,
+            sims_per_world=sims_per_world,
+            max_considered_actions=max_considered_actions,
+            c_puct=c_puct,
+            max_lethal_depth=max_lethal_depth,
+            use_dual_anti_cheese=use_dual_anti_cheese,
+            collect_telemetry=collect_telemetry,
+            crn_group_size=n_opps,
+        )
+        winners = list(res["game_winners"])
+        rounds = list(res["game_rounds"])
+        pair_scores = [float(x) for x in res["pair_scores_a"]]
+        pair_tel = res.get("pair_card_telemetry") if collect_telemetry else None
+
+        out: list[dict[str, Any]] = []
+        for ci in range(len(cand_codes)):
+            p0 = ci * n_opps
+            p1 = p0 + n_opps
+            g0 = 2 * p0
+            g1 = 2 * p1
+            sub_w = winners[g0:g1]
+            sub_r = rounds[g0:g1]
+            sub_ps = pair_scores[p0:p1]
+            s0_games = sub_w[0::2]
+            s1_games = sub_w[1::2]
+            s0_wr = sum(1.0 if w == 0 else (0.0 if w == 1 else 0.5) for w in s0_games) / max(1, len(s0_games))
+            s1_wr = sum(1.0 if w == 0 else (0.0 if w == 1 else 0.5) for w in s1_games) / max(1, len(s1_games))
+            main_wr = sum(sub_ps) / max(1, len(sub_ps))
+            mean_r = sum(sub_r) / max(1, len(sub_r))
+            agg_tel: dict[int, list[int]] = {}
+            if pair_tel is not None:
+                for entry in pair_tel[p0:p1]:
+                    for oid, vals in entry.items():
+                        k = int(oid)
+                        acc = agg_tel.setdefault(k, [0, 0, 0])
+                        acc[0] += int(vals[0])
+                        acc[1] += int(vals[1])
+                        acc[2] += int(vals[2])
+            out.append(
+                {
+                    "main_wr": main_wr,
+                    "s0_wr": s0_wr,
+                    "s1_wr": s1_wr,
+                    "mean_round": mean_r,
+                    "pair_scores": sub_ps,
+                    "card_telemetry": agg_tel,
+                }
+            )
+        return out
 
 
 def mutate_package_strict(
@@ -279,10 +476,15 @@ def mutate_package_strict(
     k_slots: int = 2,
     *,
     max_attempts: int = 32,
+    drop_weights: dict[int, float] | None = None,
 ) -> tuple[list[int], str] | None:
-    """Apply a tournament-strict `k_slots` (`2/4/6/8`) swap preserving playset & singleton rules."""
-    if k_slots not in (2, 4, 6, 8):
-        raise ValueError(f"k_slots must be one of (2, 4, 6, 8), got {k_slots}")
+    """Apply a tournament-strict `k_slots` (`1/2/4/6/8`) swap preserving playset & singleton rules.
+
+    Supports first-class singletons (`k_slots=1`, including `2->1+1` splits) and soft telemetry-guided
+    `drop_weights` (prioritizing frequently tuned/stuck slots while letting CRN rollouts decide).
+    """
+    if k_slots not in (1, 2, 4, 6, 8):
+        raise ValueError(f"k_slots must be one of (1, 2, 4, 6, 8), got {k_slots}")
     if not legal_pool:
         return None
     legend_raw, blessing_raw = native.singleton_card_ids()
@@ -291,7 +493,18 @@ def mutate_package_strict(
 
     for _ in range(max_attempts):
         trial = list(cards)
-        drop_idxs = rng.sample(range(len(trial)), min(k_slots, len(trial)))
+        n_drop = min(k_slots, len(trial))
+        if drop_weights:
+            # Weighted without-replacement sampling via Efraimidis-Spirakis keys.
+            scored_idxs = []
+            for idx, cid in enumerate(trial):
+                w = max(1e-3, float(drop_weights.get(int(cid), 1.0)))
+                u = max(1e-12, rng.random())
+                scored_idxs.append((u ** (1.0 / w), idx))
+            scored_idxs.sort(key=lambda x: x[0], reverse=True)
+            drop_idxs = [idx for _, idx in scored_idxs[:n_drop]]
+        else:
+            drop_idxs = rng.sample(range(len(trial)), n_drop)
         counts = Counter(trial)
         for idx in drop_idxs:
             old_c = trial[idx]
@@ -353,6 +566,46 @@ def _summarize_eval(res: dict[str, Any]) -> tuple[float, float, float, float]:
     return main_wr, s0_wr, s1_wr, mean_r
 
 
+def run_crn_successive_halving(
+    cand_codes: list[str],
+    eval_fn: Any,
+    *,
+    rungs: tuple[int, ...] = (64, 128, 256, 512),
+    seed: int = 42,
+    top_k: int = 4,
+) -> list[dict[str, Any]]:
+    """CRN-synchronized Successive Halving over shared `(opp, seed)` prefixes per rung.
+
+    `eval_fn(code, num_games, rung_seed)` must return a dict with `win_rate` (and optional
+    `_pair_means`). All surviving candidates share the exact same `rung_seed` at each rung to
+    minimize paired-difference variance and eliminate fixed-seed Winner's Curse.
+    """
+    if not cand_codes or not rungs:
+        return []
+    survivors = list(dict.fromkeys(cand_codes))
+    history: dict[str, dict[str, Any]] = {}
+    for ri, g_budget in enumerate(rungs):
+        r_seed = (seed + 10_007 * (ri + 1)) & 0xFFFF_FFFF
+        rung_rows: list[tuple[float, str, dict[str, Any]]] = []
+        for code in survivors:
+            st = eval_fn(code, int(g_budget), r_seed)
+            wr = float(st.get("win_rate", 0.5))
+            history[code] = {
+                "share_code": code,
+                "rung_games": int(g_budget),
+                "win_rate": wr,
+                "stats": st,
+            }
+            rung_rows.append((wr, code, st))
+        rung_rows.sort(key=lambda x: x[0], reverse=True)
+        if ri + 1 < len(rungs):
+            keep = max(top_k, math.ceil(len(rung_rows) / 2))
+            survivors = [c for _, c, _ in rung_rows[:keep]]
+        else:
+            survivors = [c for _, c, _ in rung_rows]
+    return [history[c] for c in survivors]
+
+
 def run_forge_v9(
     evaluator: BlindDeckEvaluator,
     seed_decks: list[dict[str, Any]],
@@ -368,11 +621,22 @@ def run_forge_v9(
     num_worlds: int = 2,
     max_lethal_depth: int = 5,
     seed: int = 20261225,
+    sqre_beta: float = 0.0,
+    opp_weights: list[float] | None = None,
+    mps_prior_path: str | None = None,
+    mps_seed_fraction: float = 0.25,
+    collect_telemetry: bool = True,
 ) -> dict[str, Any]:
-    """Run two-stage `DSA-ME` (`8x32 -> 16x64`) deck evolution with distinct-trio tracking."""
+    """Run two-stage cross-batched CRN `DSA-ME` (`8x32 -> 16x64`) with trio×speed diversity."""
     rng = random.Random(seed)
     if not seed_decks or not opp_codes:
         raise ValueError("seed_decks and opp_codes must be non-empty")
+    if opp_weights is not None and len(opp_weights) != len(opp_codes):
+        raise ValueError(
+            f"opp_weights length ({len(opp_weights)}) must match opp_codes ({len(opp_codes)})"
+        )
+    if mps_prior_path and not Path(mps_prior_path).is_file():
+        raise FileNotFoundError(f"mps_prior_path not found: {mps_prior_path}")
 
     # Build shared legal action card pool from seed decks (tournament-strict validated on every swap).
     candidates: list[dict[str, Any]] = []
@@ -391,7 +655,7 @@ def run_forge_v9(
     seen_codes: set[str] = set()
 
     # Reserve up to half the candidate budget for unmutated seeds (distinct trios first) so
-    # `mutate_package_strict` always explores 2/4/6/8-slot swaps even with large seed pools.
+    # `mutate_package_strict` always explores 1/2/4/6/8-slot swaps even with large seed pools.
     seed_quota = (
         min(len(parsed_seeds), max(1, num_candidates // 2))
         if num_candidates >= 2
@@ -422,7 +686,39 @@ def run_forge_v9(
             trio_counts[trio_key] += 1
             candidates.append({"name": name, "chars": chars_l, "cards": cards_l, "share_code": code, "swap_k": 0})
 
-    swap_choices = (2, 4, 6, 8)
+    # Optional RMPS v2 warm-start seeds (strictly capped at <= 25% of candidate budget to avoid
+    # human-netdeck monoculture, with Blessing-singleton repair enforced inside `PyMpsPrior`).
+    if mps_prior_path and Path(mps_prior_path).is_file() and mps_seed_fraction > 0.0:
+        mps_cap = min(
+            max(0, num_candidates - len(candidates)),
+            int(num_candidates * min(0.25, mps_seed_fraction)),
+        )
+        if mps_cap > 0 and hasattr(native, "PyMpsPrior"):
+            mps = native.PyMpsPrior.load(str(mps_prior_path))
+            for mi in range(mps_cap):
+                base_name, chars_l, _, _ = parsed_seeds[mi % len(parsed_seeds)]
+                sampled = mps.sample_decks(chars_l, 1, (seed + 7001 + mi) & 0xFFFF_FFFF)
+                if not sampled:
+                    continue
+                sc = sampled[0]
+                if sc in seen_codes:
+                    continue
+                _, s_cards = native.decode_share_code_full(sc)
+                seen_codes.add(sc)
+                trio_key = tuple(sorted(chars_l))
+                assert len(trio_key) == 3
+                trio_counts[trio_key] += 1
+                candidates.append(
+                    {
+                        "name": f"{base_name}_mps_{len(candidates)}",
+                        "chars": chars_l,
+                        "cards": sorted(int(c) for c in s_cards),
+                        "share_code": sc,
+                        "swap_k": 30,
+                    }
+                )
+
+    swap_choices = (1, 2, 4, 6, 8)
     attempts = 0
     while len(candidates) < num_candidates and attempts < num_candidates * 8:
         attempts += 1
@@ -448,66 +744,138 @@ def run_forge_v9(
             }
         )
 
-    # Stage 1 screening (`8x32`)
-    stage1_results: list[dict[str, Any]] = []
-    for ci, cand in enumerate(candidates):
-        opps = [opp_codes[(ci * 3 + j) % len(opp_codes)] for j in range(stage1_pairs)]
-        decks_a = [cand["share_code"]] * stage1_pairs
-        res1 = evaluator.evaluate_pairs(
-            decks_a,
-            opps,
-            seed=seed + ci * 101,
+    # Stage 1 screening — cross-candidate batched with EXACT shared CRN `(opp, seed, seat)` streams!
+    stage1_opps = [opp_codes[j % len(opp_codes)] for j in range(stage1_pairs)]
+    stage1_w = (
+        [opp_weights[j % len(opp_weights)] for j in range(stage1_pairs)]
+        if opp_weights
+        else None
+    )
+    cand_codes_1 = [c["share_code"] for c in candidates]
+    batch1 = evaluator.evaluate_candidates_batched(
+        cand_codes_1,
+        stage1_opps,
+        seed=(seed + 101) & 0xFFFF_FFFF,
+        num_worlds=num_worlds,
+        sims_per_world=stage1_sims,
+        max_lethal_depth=max_lethal_depth,
+        collect_telemetry=collect_telemetry,
+    )
+    batch1_ac = (
+        evaluator.evaluate_candidates_batched(
+            cand_codes_1,
+            stage1_opps,
+            seed=(seed + 50_101) & 0xFFFF_FFFF,
             num_worlds=num_worlds,
             sims_per_world=stage1_sims,
             max_lethal_depth=max_lethal_depth,
+            use_dual_anti_cheese=True,
+            collect_telemetry=False,
         )
-        m_wr, s0_wr, s1_wr, mr = _summarize_eval(res1)
-        ac_wr: float | None = None
-        if evaluator.anti_cheese_net is not None:
-            res_ac = evaluator.evaluate_pairs(
-                decks_a,
-                opps,
-                seed=seed + 50_000 + ci * 101,
-                num_worlds=num_worlds,
-                sims_per_world=stage1_sims,
-                max_lethal_depth=max_lethal_depth,
-                use_dual_anti_cheese=True,
-            )
-            ac_wr, _, _, _ = _summarize_eval(res_ac)
-        fit = compute_forge_fitness(m_wr, s0_wr, s1_wr, mr, anti_cheese_wr=ac_wr)
-        stage1_results.append({**cand, "stage1": fit})
+        if evaluator.anti_cheese_net is not None
+        else None
+    )
+
+    stage1_results: list[dict[str, Any]] = []
+    for ci, cand in enumerate(candidates):
+        r1 = batch1[ci]
+        ac_wr = batch1_ac[ci]["main_wr"] if batch1_ac is not None else None
+        fit = compute_forge_fitness(
+            r1["main_wr"],
+            r1["s0_wr"],
+            r1["s1_wr"],
+            r1["mean_round"],
+            anti_cheese_wr=ac_wr,
+            opp_scores=r1["pair_scores"],
+            opp_weights=stage1_w,
+            sqre_beta=sqre_beta,
+        )
+        stage1_results.append(
+            {
+                **cand,
+                "stage1": fit,
+                "card_telemetry": r1["card_telemetry"],
+            }
+        )
 
     stage1_results.sort(key=lambda r: r["stage1"]["fitness"], reverse=True)
+    archive = select_trio_speed_archive(stage1_results, score_key="stage1", max_per_cell=1)
 
-    # Stage 2 finalist evaluation (`16x64`)
-    finalists = stage1_results[: min(stage2_top, len(stage1_results))]
-    stage2_results: list[dict[str, Any]] = []
-    for fi, cand in enumerate(finalists):
-        opps = [opp_codes[(fi * 5 + j) % len(opp_codes)] for j in range(stage2_pairs)]
-        decks_a = [cand["share_code"]] * stage2_pairs
-        res2 = evaluator.evaluate_pairs(
-            decks_a,
-            opps,
-            seed=seed + 100_000 + fi * 131,
+    # Seed Stage 2 finalists from the `(Trio × Speed-Bin)` diversity archive first, then backfill
+    # any remaining slots up to `stage2_top` from overall `stage1_results`.
+    target_top = min(stage2_top, len(stage1_results))
+    finalists: list[dict[str, Any]] = []
+    seen_fin: set[str] = set()
+    for rec in archive:
+        if len(finalists) >= target_top:
+            break
+        sc = str(rec["share_code"])
+        if sc not in seen_fin:
+            seen_fin.add(sc)
+            finalists.append(rec)
+    for rec in stage1_results:
+        if len(finalists) >= target_top:
+            break
+        sc = str(rec["share_code"])
+        if sc not in seen_fin:
+            seen_fin.add(sc)
+            finalists.append(rec)
+
+    stage2_opps = [opp_codes[j % len(opp_codes)] for j in range(stage2_pairs)]
+    stage2_w = (
+        [opp_weights[j % len(opp_weights)] for j in range(stage2_pairs)]
+        if opp_weights
+        else None
+    )
+    cand_codes_2 = [c["share_code"] for c in finalists]
+    batch2 = evaluator.evaluate_candidates_batched(
+        cand_codes_2,
+        stage2_opps,
+        seed=(seed + 100_131) & 0xFFFF_FFFF,
+        num_worlds=num_worlds,
+        sims_per_world=stage2_sims,
+        max_lethal_depth=max_lethal_depth,
+        collect_telemetry=collect_telemetry,
+    )
+    batch2_ac = (
+        evaluator.evaluate_candidates_batched(
+            cand_codes_2,
+            stage2_opps,
+            seed=(seed + 150_131) & 0xFFFF_FFFF,
             num_worlds=num_worlds,
             sims_per_world=stage2_sims,
             max_lethal_depth=max_lethal_depth,
+            use_dual_anti_cheese=True,
+            collect_telemetry=False,
         )
-        m_wr, s0_wr, s1_wr, mr = _summarize_eval(res2)
-        ac_wr = None
-        if evaluator.anti_cheese_net is not None:
-            res_ac2 = evaluator.evaluate_pairs(
-                decks_a,
-                opps,
-                seed=seed + 150_000 + fi * 131,
-                num_worlds=num_worlds,
-                sims_per_world=stage2_sims,
-                max_lethal_depth=max_lethal_depth,
-                use_dual_anti_cheese=True,
-            )
-            ac_wr, _, _, _ = _summarize_eval(res_ac2)
-        fit2 = compute_forge_fitness(m_wr, s0_wr, s1_wr, mr, anti_cheese_wr=ac_wr)
-        stage2_results.append({**cand, "stage2": fit2})
+        if evaluator.anti_cheese_net is not None
+        else None
+    )
+
+    stage2_results: list[dict[str, Any]] = []
+    for fi, cand in enumerate(finalists):
+        r2 = batch2[fi]
+        ac_wr = batch2_ac[fi]["main_wr"] if batch2_ac is not None else None
+        fit2 = compute_forge_fitness(
+            r2["main_wr"],
+            r2["s0_wr"],
+            r2["s1_wr"],
+            r2["mean_round"],
+            anti_cheese_wr=ac_wr,
+            opp_scores=r2["pair_scores"],
+            opp_weights=stage2_w,
+            sqre_beta=sqre_beta,
+        )
+        dw = compute_drop_weights(r2["card_telemetry"])
+        top_weak = sorted(dw.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        stage2_results.append(
+            {
+                **cand,
+                "stage2": fit2,
+                "card_telemetry": r2["card_telemetry"],
+                "top_weak_cards": [[cid, w] for cid, w in top_weak],
+            }
+        )
 
     stage2_results.sort(key=lambda r: r["stage2"]["fitness"], reverse=True)
     distinct_trios = len({tuple(sorted(c["chars"])) for c in candidates})
@@ -516,6 +884,8 @@ def run_forge_v9(
         "min_trios_cap": min_trios_cap,
         "num_candidates": len(candidates),
         "anti_cheese_active": evaluator.anti_cheese_net is not None,
+        "sqre_beta": sqre_beta,
+        "archive_cells": len(archive),
         "stage1_count": len(stage1_results),
         "stage2_results": stage2_results,
     }
@@ -557,6 +927,11 @@ def main() -> None:
     parser.add_argument("--stage2-sims", type=int, default=64)
     parser.add_argument("--worlds", type=int, default=2)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--max-batch", type=int, default=1024)
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile on CUDA")
+    parser.add_argument("--sqre-beta", type=float, default=2.0, help="SQRE meta-adaptation beta (0=mean)")
+    parser.add_argument("--mps-prior-path", type=str, default="", help="Optional RMPS v2 binary path")
+    parser.add_argument("--mps-prior-weight", type=float, default=0.0, help="RMPS prior blend inside blind search")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=20261225)
     parser.add_argument("--out", type=str, default="")
@@ -571,8 +946,12 @@ def main() -> None:
         net,
         device,
         anti_cheese_net=ac_net,
+        max_batch=args.max_batch,
         amp_dtype=amp_dtype,
         num_workers=args.workers,
+        compile_model=args.compile,
+        mps_prior_weight=args.mps_prior_weight,
+        mps_prior_path=args.mps_prior_path or None,
     )
     seed_decks = load_decks(Path(args.decks))
     opp_codes = [str(d["share_code"]) for d in load_decks(Path(args.opps))]
@@ -588,6 +967,8 @@ def main() -> None:
         stage2_sims=args.stage2_sims,
         num_worlds=args.worlds,
         seed=args.seed,
+        sqre_beta=args.sqre_beta,
+        mps_prior_path=args.mps_prior_path or None,
     )
     if args.out:
         out_p = Path(args.out)

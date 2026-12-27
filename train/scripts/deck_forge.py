@@ -222,8 +222,15 @@ def generate_swap_candidates(
     *,
     include_singletons: bool = False,
     max_swaps: int | None = None,
+    rng: random.Random | None = None,
+    drop_weights: dict[int, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Generate tournament-strict legal `-k x old -> +k x new` swap candidates."""
+    """Generate tournament-strict legal `-k x old -> +k x new` swap candidates.
+
+    When `rng` or `drop_weights` is provided, removable slots and replacement cards are
+    ordered/sampled across the full deck & legal pool (weighted by `drop_weights` when given)
+    instead of deterministically truncating at the lowest official card IDs.
+    """
     from retaim_train import _retaim_native as native
 
     if len(base_cards) != 30:
@@ -237,6 +244,88 @@ def generate_swap_candidates(
     out: list[dict[str, Any]] = []
 
     removable_2 = sorted(cid for cid, cnt in counts.items() if cnt == 2)
+    removable_1 = sorted(cid for cid, cnt in counts.items() if cnt >= 1)
+
+    if rng is not None or drop_weights is not None:
+        dw = drop_weights or {}
+        if rng is not None:
+            # Efraimidis-Spirakis weighted key ordering so every slot & card across the full
+            # ID range has fair coverage even under small `max_swaps`.
+            def _order_drops(items: list[int]) -> list[int]:
+                scored = []
+                for cid in items:
+                    w = max(1e-3, float(dw.get(cid, 1.0)))
+                    u = max(1e-12, rng.random())
+                    scored.append((u ** (1.0 / w), cid))
+                scored.sort(key=lambda x: x[0], reverse=True)
+                return [cid for _, cid in scored]
+
+            rem2_ord = _order_drops(removable_2)
+            rem1_ord = _order_drops(removable_1)
+            pool_ord = list(pool_set)
+            rng.shuffle(pool_ord)
+        else:
+            rem2_ord = sorted(removable_2, key=lambda c: (-float(dw.get(c, 1.0)), c))
+            rem1_ord = sorted(removable_1, key=lambda c: (-float(dw.get(c, 1.0)), c))
+            pool_ord = pool_set
+
+        # Diagonal stride across `(rems × pool_ord)` so EVERY emitted swap varies BOTH `old_id`
+        # AND `new_id` across the full deck and full legal pool, even under small `max_swaps`.
+        def _emit_round_robin(rems: list[int], copies: int, cap: int | None) -> bool:
+            if not rems or not pool_ord:
+                return False
+            n_r = len(rems)
+            n_p = len(pool_ord)
+            for offset in range(n_r):
+                for step in range(n_p):
+                    old_id = rems[(step + offset) % n_r]
+                    new_id = pool_ord[step]
+                    if copies == 2:
+                        if counts.get(new_id, 0) != 0:
+                            continue
+                        new_cards = [new_id if int(c) == old_id else int(c) for c in base_cards]
+                    else:
+                        if new_id == old_id or counts.get(new_id, 0) >= 2:
+                            continue
+                        new_cards = [int(c) for c in base_cards]
+                        new_cards[new_cards.index(old_id)] = new_id
+                    sig = tuple(sorted(new_cards))
+                    if sig in seen_sigs:
+                        continue
+                    try:
+                        new_code = native.encode_share_code_strict(char_list, new_cards)
+                    except (ValueError, OverflowError):
+                        continue
+                    seen_sigs.add(sig)
+                    out.append(
+                        {
+                            "copies": copies,
+                            "remove": [old_id] * copies,
+                            "add": [new_id] * copies,
+                            "cards": new_cards,
+                            "share_code": new_code,
+                            "label": f"-{copies}x{old_id}+{copies}x{new_id}",
+                        }
+                    )
+                    if cap is not None and len(out) >= cap:
+                        return True
+            return False
+
+        if include_singletons:
+            # Interleave 2-copy and 1-copy (including 2->1+1 splits) fairly under `max_swaps`.
+            pair_cap = max_swaps // 2 if max_swaps is not None else None
+            if pair_cap is not None and pair_cap > 0:
+                _emit_round_robin(rem2_ord, 2, pair_cap)
+                _emit_round_robin(rem1_ord, 1, max_swaps)
+                if len(out) < max_swaps:
+                    _emit_round_robin(rem2_ord, 2, max_swaps)
+            else:
+                if not _emit_round_robin(rem2_ord, 2, max_swaps):
+                    _emit_round_robin(rem1_ord, 1, max_swaps)
+        else:
+            _emit_round_robin(rem2_ord, 2, max_swaps)
+        return out
+
     for old_id in removable_2:
         for new_id in pool_set:
             if counts.get(new_id, 0) != 0:
@@ -264,7 +353,6 @@ def generate_swap_candidates(
                 return out
 
     if include_singletons:
-        removable_1 = sorted(cid for cid, cnt in counts.items() if cnt >= 1)
         for old_id in removable_1:
             for new_id in pool_set:
                 if new_id == old_id or counts.get(new_id, 0) >= 2:

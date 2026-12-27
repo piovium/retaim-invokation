@@ -7,6 +7,7 @@
 // Every Rayon/CPU-heavy entrypoint releases the GIL via `py.detach(...)`.
 
 mod blind_search;
+mod mps_py;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -1497,6 +1498,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<blind_search::SearchIoPtrs>()?;
     m.add_class::<blind_search::SearchStepOutPtrs>()?;
     m.add_class::<blind_search::PyBatchBlindSearch>()?;
+    m.add_class::<mps_py::PyMpsPrior>()?;
     m.add_function(wrap_pyfunction!(compute_gae_eor_hl_targets_ptrs, m)?)?;
     m.add_function(wrap_pyfunction!(dense_to_vocab_lut, m)?)?;
     m.add_function(wrap_pyfunction!(static_sem_table, m)?)?;

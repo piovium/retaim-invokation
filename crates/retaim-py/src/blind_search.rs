@@ -782,6 +782,14 @@ fn parse_deck_arg(item: &Bound<'_, PyAny>) -> PyResult<([u32; 3], [u32; 30])> {
 
 #[inline]
 fn advance_forced_states(game: &mut GameV2) -> u128 {
+    advance_forced_states_with_hook(game, |_, _| {})
+}
+
+#[inline]
+fn advance_forced_states_with_hook<F: FnMut(&GameV2, Action)>(
+    game: &mut GameV2,
+    mut on_step: F,
+) -> u128 {
     let reg = &REGISTRY_V2;
     for _ in 0..16 {
         if game.state.is_terminal() {
@@ -806,6 +814,7 @@ fn advance_forced_states(game: &mut GameV2) -> u128 {
             }
         }
         if let Some(act) = Action::from_index(only_idx, game.state.waiting.is_choose_active()) {
+            on_step(game, act);
             game.step_rl(reg, act);
         } else {
             return bits;
@@ -1719,6 +1728,10 @@ impl PyBatchBlindSearch {
         worker_wm = 0,
         leaf_wm = 512,
         coalesce_us = 250,
+        collect_telemetry = false,
+        crn_group_size = 0,
+        mps_prior_weight = 0.0,
+        mps_prior_path = None,
     ))]
     fn paired_deck_eval<'py>(
         py: Python<'py>,
@@ -1739,6 +1752,10 @@ impl PyBatchBlindSearch {
         worker_wm: usize,
         leaf_wm: usize,
         coalesce_us: u64,
+        collect_telemetry: bool,
+        crn_group_size: usize,
+        mps_prior_weight: f32,
+        mps_prior_path: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let m = decks_a.len();
         if m == 0 || m != decks_b.len() {
@@ -1828,19 +1845,67 @@ impl PyBatchBlindSearch {
             use_opp_oracle_leaf: false,
             disable_def_guard: false,
             max_lethal_depth: max_lethal_depth.min(9),
+            mps_prior_weight: if mps_prior_weight.is_finite() {
+                mps_prior_weight.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            mps_prior_path,
             ..BeliefSearchConfig::default()
         };
+
+        struct PairCardTelemetry {
+            n_unique: usize,
+            oids: [u32; 30],
+            played: [u32; 30],
+            tuned: [u32; 30],
+            stuck: [u32; 30],
+        }
+        impl PairCardTelemetry {
+            fn from_deck(cards: &[u32; 30]) -> Self {
+                let mut sorted = *cards;
+                sorted.sort_unstable();
+                let mut oids = [0u32; 30];
+                let mut n_unique = 0usize;
+                for &cid in &sorted {
+                    if n_unique == 0 || oids[n_unique - 1] != cid {
+                        oids[n_unique] = cid;
+                        n_unique += 1;
+                    }
+                }
+                Self {
+                    n_unique,
+                    oids,
+                    played: [0u32; 30],
+                    tuned: [0u32; 30],
+                    stuck: [0u32; 30],
+                }
+            }
+            #[inline]
+            fn slot_of(&self, oid: u32) -> Option<usize> {
+                self.oids[..self.n_unique].binary_search(&oid).ok()
+            }
+        }
 
         let t0 = Instant::now();
         let broker = BatchEvalBroker::new_with_watermarks(n_workers, eff_worker_wm, leaf_wm);
         let next_game = AtomicUsize::new(0);
         let game_outcomes: Vec<Mutex<(u8, u16)>> =
             (0..n_games).map(|_| Mutex::new((255u8, 0u16))).collect();
+        let pair_telemetry: Vec<Mutex<PairCardTelemetry>> = if collect_telemetry {
+            parsed_a
+                .iter()
+                .map(|(_, da_k)| Mutex::new(PairCardTelemetry::from_deck(da_k)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let reg = &REGISTRY_V2;
         let parsed_a_ref = &parsed_a;
         let parsed_b_ref = &parsed_b;
         let cfg_ref = &search_cfg;
         let outcomes_ref = &game_outcomes;
+        let pair_tel_ref = &pair_telemetry;
 
         let mut root_eval_calls = 0usize;
         let mut leaf_eval_calls = 0usize;
@@ -1974,13 +2039,23 @@ impl PyBatchBlindSearch {
                         }
                         let pair_k = g / 2;
                         let a_seat = (g & 1) as u8;
+                        let seed_idx = if crn_group_size > 0 {
+                            pair_k % crn_group_size
+                        } else {
+                            pair_k
+                        };
                         let pair_seed = seed
                             .wrapping_mul(1_664_525)
-                            .wrapping_add((pair_k as u32).wrapping_mul(1_013_904_223))
+                            .wrapping_add((seed_idx as u32).wrapping_mul(1_013_904_223))
                             .wrapping_add(17)
                             .max(1);
                         let (da_c, da_k) = parsed_a_ref[pair_k];
                         let (db_c, db_k) = parsed_b_ref[pair_k];
+                        let mut local_tel = if collect_telemetry {
+                            Some(PairCardTelemetry::from_deck(&da_k))
+                        } else {
+                            None
+                        };
                         let (c0, k0, c1, k1) = if a_seat == 0 {
                             (da_c, da_k, db_c, db_k)
                         } else {
@@ -2003,7 +2078,55 @@ impl PyBatchBlindSearch {
                                 continue;
                             }
                         };
-                        let mut legal_bits = advance_forced_states(&mut game);
+                        let record_tel = |gv: &GameV2, act: Action, tel: &mut Option<PairCardTelemetry>| {
+                            let Some(t) = tel.as_mut() else {
+                                return;
+                            };
+                            if gv.state.current_actor() != Some(a_seat) {
+                                return;
+                            }
+                            let p = &gv.state.players[a_seat as usize];
+                            match act {
+                                Action::PlayCard { hand_idx, .. } => {
+                                    if let Some(hc) = p.hands.as_slice().get(usize::from(hand_idx))
+                                        && !hc.not_initial
+                                    {
+                                        let oid =
+                                            reg.entities[usize::from(hc.def_idx)].official_id;
+                                        if let Some(s) = t.slot_of(oid) {
+                                            t.played[s] = t.played[s].saturating_add(1);
+                                        }
+                                    }
+                                }
+                                Action::ElementalTuning { hand_idx, .. } => {
+                                    if let Some(hc) = p.hands.as_slice().get(usize::from(hand_idx))
+                                        && !hc.not_initial
+                                    {
+                                        let oid =
+                                            reg.entities[usize::from(hc.def_idx)].official_id;
+                                        if let Some(s) = t.slot_of(oid) {
+                                            t.tuned[s] = t.tuned[s].saturating_add(1);
+                                        }
+                                    }
+                                }
+                                Action::DeclareEnd => {
+                                    for hc in p.hands.as_slice() {
+                                        if hc.not_initial {
+                                            continue;
+                                        }
+                                        let oid =
+                                            reg.entities[usize::from(hc.def_idx)].official_id;
+                                        if let Some(s) = t.slot_of(oid) {
+                                            t.stuck[s] = t.stuck[s].saturating_add(1);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        };
+                        let mut legal_bits = advance_forced_states_with_hook(&mut game, |gv, a| {
+                            record_tel(gv, a, &mut local_tel);
+                        });
                         let mut cache_a = MatchEvalCache::with_capacity(256);
                         let mut cache_b = MatchEvalCache::with_capacity(256);
                         let mut step_counter = 0u32;
@@ -2055,13 +2178,25 @@ impl PyBatchBlindSearch {
                             if let Some(act) =
                                 Action::from_index(act_idx, game.state.waiting.is_choose_active())
                             {
+                                record_tel(&game, act, &mut local_tel);
                                 game.step_rl_sub(reg, act, act_sub);
                             }
                             step_counter = step_counter.saturating_add(1);
-                            legal_bits = advance_forced_states(&mut game);
+                            legal_bits = advance_forced_states_with_hook(&mut game, |gv, a| {
+                                record_tel(gv, a, &mut local_tel);
+                            });
                         }
 
                         if !broker_ref.is_aborted() {
+                            if let Some(lt) = local_tel {
+                                let mut dst =
+                                    pair_tel_ref[pair_k].lock().unwrap_or_else(|e| e.into_inner());
+                                for s in 0..lt.n_unique {
+                                    dst.played[s] = dst.played[s].saturating_add(lt.played[s]);
+                                    dst.tuned[s] = dst.tuned[s].saturating_add(lt.tuned[s]);
+                                    dst.stuck[s] = dst.stuck[s].saturating_add(lt.stuck[s]);
+                                }
+                            }
                             let w_ab = if game.state.is_terminal() {
                                 let w = game.state.winner;
                                 if w == a_seat {
@@ -2259,6 +2394,18 @@ impl PyBatchBlindSearch {
         d.set_item("root_eval_items", root_eval_items)?;
         d.set_item("leaf_eval_items", leaf_eval_items)?;
         d.set_item("elapsed_ms", t0.elapsed().as_secs_f64() * 1000.0)?;
+        if collect_telemetry {
+            let py_tel = pyo3::types::PyList::empty(py);
+            for cell in &pair_telemetry {
+                let t = cell.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = PyDict::new(py);
+                for s in 0..t.n_unique {
+                    entry.set_item(t.oids[s], [t.played[s], t.tuned[s], t.stuck[s]])?;
+                }
+                py_tel.append(entry)?;
+            }
+            d.set_item("pair_card_telemetry", py_tel)?;
+        }
         Ok(d)
     }
 }
