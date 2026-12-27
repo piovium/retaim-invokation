@@ -50,6 +50,114 @@ pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEv
 #[derive(Clone, Copy)]
 pub struct DirectEvaluator<'a, M: BurnSearchModel + ?Sized = RetaimNet>(pub &'a M, pub &'a Device);
 
+/// Direct two-tier Burn evaluator routing root + `d == 1` to flagship `self.0` and `d >= 2` to `self.1`.
+#[derive(Clone, Copy)]
+pub struct TwoTierDirectEvaluator<'a, M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized>(
+    pub &'a M1,
+    pub &'a M2,
+    pub &'a Device,
+);
+
+impl<M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized> SearchEvaluator
+    for TwoTierDirectEvaluator<'_, M1, M2>
+{
+    #[inline]
+    fn uses_gpu_buckets(&self) -> bool {
+        cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
+    }
+
+    #[inline]
+    fn batch_bucket(&self, bsz: usize) -> usize {
+        eval_batch_bucket(bsz)
+    }
+
+    fn eval_root_with_belief(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+    ) -> Vec<f32> {
+        run_root_with_belief(self.0, self.2, obs, tok, eq, None, mask)
+    }
+
+    fn eval_leaves(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves(self.0, self.2, obs, tok, eq, None, mask, bsz)
+    }
+
+    fn eval_leaves_with_oracle(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves_with_oracle(self.0, self.2, obs, tok, eq, None, priv_v, mask, bsz)
+    }
+
+    fn eval_root_with_belief_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+    ) -> Vec<f32> {
+        run_root_with_belief(self.0, self.2, obs, tok, eq, my_deck, mask)
+    }
+
+    fn eval_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves(self.0, self.2, obs, tok, eq, my_deck, mask, bsz)
+    }
+
+    fn eval_leaves_with_oracle_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        priv_v: &[f32],
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves_with_oracle(self.0, self.2, obs, tok, eq, my_deck, priv_v, mask, bsz)
+    }
+
+    #[inline]
+    fn has_fast_leaf(&self) -> bool {
+        true
+    }
+
+    fn eval_fast_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        run_leaves(self.1, self.2, obs, tok, eq, my_deck, mask, bsz)
+    }
+}
+
 /// Smallest pre-warmed bucket >= `bsz` (on GPU backends); unpadded `bsz` on CPU backends.
 #[inline]
 pub const fn eval_batch_bucket(bsz: usize) -> usize {
@@ -540,6 +648,7 @@ enum EvalMsg {
         reply: SyncSender<Vec<f32>>,
     },
     Leaves(LeavesReq),
+    FastLeaves(LeavesReq),
     LeavesWithOracle {
         obs: Vec<f32>,
         tok: Vec<i32>,
@@ -615,6 +724,7 @@ pub struct InferenceClient {
     /// Live count of rooms currently executing a search call (drives VOI scaling & micro-coalescing).
     searching_rooms: Arc<std::sync::atomic::AtomicUsize>,
     model_arch: String,
+    has_fast_leaf: bool,
 }
 
 impl InferenceClient {
@@ -824,6 +934,43 @@ impl SearchEvaluator for InferenceClient {
             panic!("FATAL: inference server stopped during eval_leaves_with_oracle")
         })
     }
+
+    #[inline]
+    fn has_fast_leaf(&self) -> bool {
+        self.has_fast_leaf
+    }
+
+    fn eval_fast_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        if !self.has_fast_leaf {
+            return self.eval_leaves_deck(obs, tok, eq, my_deck, mask, bsz);
+        }
+        if bsz == 0 {
+            return Vec::new();
+        }
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if let Err(e) = self.send_msg(EvalMsg::FastLeaves(LeavesReq {
+            obs: obs.to_vec(),
+            tok: tok.to_vec(),
+            eq: eq.to_vec(),
+            my_deck: my_deck.map(<[i32]>::to_vec),
+            mask: mask.to_vec(),
+            bsz,
+            reply: reply_tx,
+        })) {
+            panic!("FATAL: inference worker dead during eval_fast_leaves: {e}");
+        }
+        reply_rx
+            .recv()
+            .unwrap_or_else(|_| panic!("FATAL: inference server stopped during eval_fast_leaves"))
+    }
 }
 
 /// Dedicated single-thread GPU/CPU inference server owning the sole `Device` and [`LoadedModel`].
@@ -856,6 +1003,7 @@ impl InferenceServer {
     }
 
     /// Spawn the inference worker thread with oracle-leaf warmup and an abnormal-exit callback.
+    #[cfg(test)]
     pub fn spawn_with_init_opts_and_fatal<F>(
         warm_oracle: bool,
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -864,15 +1012,30 @@ impl InferenceServer {
     where
         F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
     {
+        Self::spawn_with_init_fast_leaf(warm_oracle, on_fatal, move || {
+            let (device, net) = init_fn()?;
+            Ok((device, net, None))
+        })
+    }
+
+    /// Spawn the inference worker thread with an optional distilled `FastLeaf` model for `d >= 2`.
+    pub fn spawn_with_init_fast_leaf<F>(
+        warm_oracle: bool,
+        on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
+        init_fn: F,
+    ) -> Result<(Self, InferenceClient), String>
+    where
+        F: FnOnce() -> Result<(Device, LoadedModel, Option<LoadedModel>), String> + Send + 'static,
+    {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, bool), String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let worker = thread::Builder::new()
             .name("retaim-gpu-infer".to_string())
             .spawn(move || {
-                let (device, net) = match init_fn() {
-                    Ok(pair) => pair,
+                let (device, net, fast_net) = match init_fn() {
+                    Ok(triple) => triple,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
                         return;
@@ -884,13 +1047,17 @@ impl InferenceServer {
                     clean_shutdown: false,
                 };
                 warmup_net_opts(&net, &device, warm_oracle);
-                let _ = ready_tx.send(Ok(net.arch_name().to_string()));
-                let clean = worker_loop(device, net, rx, warm_oracle);
+                if let Some(ref fn_m) = fast_net {
+                    warmup_net_opts(fn_m, &device, false);
+                }
+                let has_fl = fast_net.is_some();
+                let _ = ready_tx.send(Ok((net.arch_name().to_string(), has_fl)));
+                let clean = worker_loop(device, net, fast_net, rx, warm_oracle);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn inference worker thread: {e}"))?;
 
-        let model_arch = ready_rx
+        let (model_arch, has_fast_leaf) = ready_rx
             .recv()
             .map_err(|_| "inference worker exited before reporting ready".to_string())??;
 
@@ -905,6 +1072,7 @@ impl InferenceServer {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch,
+            has_fast_leaf,
         };
         Ok((
             Self {
@@ -915,16 +1083,17 @@ impl InferenceServer {
         ))
     }
 
-    /// Spawn a native Apple Silicon Metal (`MetalRetaimV6` / `MetalRetaimV7` auto-dispatched)
-    /// inference worker thread with cross-room `Leaves` coalescing (unpadded `B = 1..=64`) and
-    /// fail-closed hot-reload.
-    pub fn spawn_native_metal(
+    /// Spawn a native Apple Silicon Metal (`MetalRetaimV6` / `MetalRetaimV7` / `MetalRetaimV9`)
+    /// inference worker thread with cross-room `Leaves` coalescing (unpadded `B = 1..=64`)
+    /// and an optional distilled `FastLeaf` checkpoint.
+    pub fn spawn_native_metal_with_fast_leaf(
         ckpt_path: String,
+        fast_leaf_ckpt: Option<String>,
         warm_oracle: bool,
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<(Self, InferenceClient), String> {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, bool), String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let active_rooms = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -933,7 +1102,7 @@ impl InferenceServer {
         let worker = thread::Builder::new()
             .name("retaim-native-metal".to_string())
             .spawn(move || {
-                let eval = match MetalBatchEvaluator::from_file(&ckpt_path) {
+                let mut eval = match MetalBatchEvaluator::from_file(&ckpt_path) {
                     Ok(m) => m,
                     Err(e) => {
                         let _ = ready_tx.send(Err(format!(
@@ -942,19 +1111,31 @@ impl InferenceServer {
                         return;
                     }
                 };
+                if let Some(ref fl_path) = fast_leaf_ckpt {
+                    eval = match eval.with_fast_leaf_file(fl_path) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(format!(
+                                "failed to load native Metal fast-leaf checkpoint {fl_path}: {e}"
+                            )));
+                            return;
+                        }
+                    };
+                }
                 let mut guard = WorkerDeathGuard {
                     worker_dead: Arc::clone(&worker_dead_thread),
                     on_fatal,
                     clean_shutdown: false,
                 };
                 warmup_native_metal(&eval, warm_oracle);
-                let _ = ready_tx.send(Ok(eval.metadata().arch.clone()));
+                let has_fl = eval.has_fast_leaf();
+                let _ = ready_tx.send(Ok((eval.metadata().arch.clone(), has_fl)));
                 let clean = worker_loop_native_metal(eval, rx, warm_oracle, searching_rooms_thread);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
 
-        let model_arch = ready_rx.recv().map_err(|_| {
+        let (model_arch, has_fast_leaf) = ready_rx.recv().map_err(|_| {
             "native Metal inference worker exited before reporting ready".to_string()
         })??;
 
@@ -968,6 +1149,7 @@ impl InferenceServer {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms,
             model_arch,
+            has_fast_leaf,
         };
         Ok((
             Self {
@@ -1050,6 +1232,7 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
     net: &M,
     device: &Device,
     first: LeavesReq,
+    is_fast: bool,
     rx: &Receiver<EvalMsg>,
     pending: &mut VecDeque<EvalMsg>,
     staging: &mut WorkerStagingBuf,
@@ -1059,11 +1242,22 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
 
     // Only read ahead from `rx` when no barrier/pending request is already queued.
     // Stopping immediately on the first non-coalescable message preserves strict FIFO ordering
-    // across `Reload`, `Shutdown`, `RootWithBelief`, `LeavesWithOracle`, and oversized `Leaves`.
+    // across `Reload`, `Shutdown`, `RootWithBelief`, `LeavesWithOracle`, and opposite-tier batches.
     if pending.is_empty() && combined_bsz < MAX_COALESCE_BATCH {
         while let Ok(next) = rx.try_recv() {
             match next {
-                EvalMsg::Leaves(req) if combined_bsz + req.bsz <= MAX_COALESCE_BATCH => {
+                EvalMsg::Leaves(req)
+                    if !is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                {
+                    combined_bsz += req.bsz;
+                    group.push(req);
+                    if combined_bsz >= MAX_COALESCE_BATCH {
+                        break;
+                    }
+                }
+                EvalMsg::FastLeaves(req)
+                    if is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                {
                     combined_bsz += req.bsz;
                     group.push(req);
                     if combined_bsz >= MAX_COALESCE_BATCH {
@@ -1169,6 +1363,7 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
 fn worker_loop(
     device: Device,
     mut net: LoadedModel,
+    fast_net: Option<LoadedModel>,
     rx: Receiver<EvalMsg>,
     warm_oracle: bool,
 ) -> bool {
@@ -1212,11 +1407,41 @@ fn worker_loop(
             }
             EvalMsg::Leaves(req) => {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    process_leaves_batch(&net, &device, req, &rx, &mut pending, &mut staging);
+                    process_leaves_batch(
+                        &net,
+                        &device,
+                        req,
+                        false,
+                        &rx,
+                        &mut pending,
+                        &mut staging,
+                    );
                 }));
                 if let Err(payload) = res {
                     eprintln!(
                         "[RetaimAI] FATAL: eval_leaves failed in worker: {}",
+                        format_panic_payload(payload)
+                    );
+                    let _ = std::io::Write::flush(&mut std::io::stderr());
+                    return false;
+                }
+            }
+            EvalMsg::FastLeaves(req) => {
+                let target_net = fast_net.as_ref().unwrap_or(&net);
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    process_leaves_batch(
+                        target_net,
+                        &device,
+                        req,
+                        true,
+                        &rx,
+                        &mut pending,
+                        &mut staging,
+                    );
+                }));
+                if let Err(payload) = res {
+                    eprintln!(
+                        "[RetaimAI] FATAL: eval_fast_leaves failed in worker: {}",
                         format_panic_payload(payload)
                     );
                     let _ = std::io::Write::flush(&mut std::io::stderr());
@@ -1320,10 +1545,20 @@ pub(crate) fn warmup_native_metal(eval: &MetalBatchEvaluator, warm_oracle: bool)
         let priv_v = vec![0.0f32; PRIVILEGED_DIM];
         let _ = eval.eval_leaves_with_oracle(&obs, &tok, &eq, &priv_v, &mask, 1);
     }
+    if eval.has_fast_leaf() {
+        for b in [1usize, 8, 16, 32] {
+            let f_obs = vec![0.0f32; b * ACTOR_OBS_DIM];
+            let f_tok = vec![0i32; b * NUM_ENTITY_TOKENS];
+            let f_eq = vec![0i32; b * CHAR_EQUIP_SLOTS];
+            let f_msk = vec![1.0f32; b * ACTION_SPACE_SIZE];
+            let _ = eval.eval_fast_leaves_deck(&f_obs, &f_tok, &f_eq, None, &f_msk, b);
+        }
+    }
     println!(
-        "[RetaimAI] Native Metal ({}, arch={}) warmup complete (oracle={warm_oracle}) in {}ms.",
+        "[RetaimAI] Native Metal ({}, arch={}, fast_leaf={}) warmup complete (oracle={warm_oracle}) in {}ms.",
         eval.device_name(),
         eval.metadata().arch,
+        eval.has_fast_leaf(),
         t0.elapsed().as_millis()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -1332,6 +1567,7 @@ pub(crate) fn warmup_native_metal(eval: &MetalBatchEvaluator, warm_oracle: bool)
 fn process_leaves_batch_native_metal(
     eval: &MetalBatchEvaluator,
     first: LeavesReq,
+    is_fast: bool,
     rx: &Receiver<EvalMsg>,
     pending: &mut VecDeque<EvalMsg>,
     staging: &mut WorkerStagingBuf,
@@ -1343,7 +1579,18 @@ fn process_leaves_batch_native_metal(
     if pending.is_empty() && combined_bsz < MAX_COALESCE_BATCH {
         while let Ok(next) = rx.try_recv() {
             match next {
-                EvalMsg::Leaves(req) if combined_bsz + req.bsz <= MAX_COALESCE_BATCH => {
+                EvalMsg::Leaves(req)
+                    if !is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                {
+                    combined_bsz += req.bsz;
+                    group.push(req);
+                    if combined_bsz >= MAX_COALESCE_BATCH {
+                        break;
+                    }
+                }
+                EvalMsg::FastLeaves(req)
+                    if is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                {
                     combined_bsz += req.bsz;
                     group.push(req);
                     if combined_bsz >= MAX_COALESCE_BATCH {
@@ -1370,7 +1617,15 @@ fn process_leaves_batch_native_metal(
                     break;
                 }
                 match rx.recv_timeout(rem) {
-                    Ok(EvalMsg::Leaves(req)) if combined_bsz + req.bsz <= MAX_COALESCE_BATCH => {
+                    Ok(EvalMsg::Leaves(req))
+                        if !is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                    {
+                        combined_bsz += req.bsz;
+                        group.push(req);
+                    }
+                    Ok(EvalMsg::FastLeaves(req))
+                        if is_fast && combined_bsz + req.bsz <= MAX_COALESCE_BATCH =>
+                    {
                         combined_bsz += req.bsz;
                         group.push(req);
                     }
@@ -1388,14 +1643,25 @@ fn process_leaves_batch_native_metal(
         let Some(req) = group.pop() else {
             return;
         };
-        let out = eval.eval_leaves_deck(
-            &req.obs,
-            &req.tok,
-            &req.eq,
-            req.my_deck.as_deref(),
-            &req.mask,
-            req.bsz,
-        );
+        let out = if is_fast {
+            eval.eval_fast_leaves_deck(
+                &req.obs,
+                &req.tok,
+                &req.eq,
+                req.my_deck.as_deref(),
+                &req.mask,
+                req.bsz,
+            )
+        } else {
+            eval.eval_leaves_deck(
+                &req.obs,
+                &req.tok,
+                &req.eq,
+                req.my_deck.as_deref(),
+                &req.mask,
+                req.bsz,
+            )
+        };
         let _ = req.reply.send(out);
         return;
     }
@@ -1417,14 +1683,25 @@ fn process_leaves_batch_native_metal(
         }
         staging.mask.extend_from_slice(&req.mask);
     }
-    let packed = eval.eval_leaves_deck(
-        &staging.obs,
-        &staging.tok,
-        &staging.eq,
-        any_md.then_some(staging.my_deck.as_slice()),
-        &staging.mask,
-        combined_bsz,
-    );
+    let packed = if is_fast {
+        eval.eval_fast_leaves_deck(
+            &staging.obs,
+            &staging.tok,
+            &staging.eq,
+            any_md.then_some(staging.my_deck.as_slice()),
+            &staging.mask,
+            combined_bsz,
+        )
+    } else {
+        eval.eval_leaves_deck(
+            &staging.obs,
+            &staging.tok,
+            &staging.eq,
+            any_md.then_some(staging.my_deck.as_slice()),
+            &staging.mask,
+            combined_bsz,
+        )
+    };
     let mut offset = 0usize;
     for req in group {
         let len = req.bsz * LEAVES_STRIDE;
@@ -1483,6 +1760,7 @@ fn worker_loop_native_metal(
                     process_leaves_batch_native_metal(
                         &eval,
                         req,
+                        false,
                         &rx,
                         &mut pending,
                         &mut staging,
@@ -1492,6 +1770,27 @@ fn worker_loop_native_metal(
                 if let Err(payload) = res {
                     eprintln!(
                         "[RetaimAI] FATAL: native Metal eval_leaves failed: {}",
+                        format_panic_payload(payload)
+                    );
+                    let _ = std::io::Write::flush(&mut std::io::stderr());
+                    return false;
+                }
+            }
+            EvalMsg::FastLeaves(req) => {
+                let res = catch_unwind(AssertUnwindSafe(|| {
+                    process_leaves_batch_native_metal(
+                        &eval,
+                        req,
+                        true,
+                        &rx,
+                        &mut pending,
+                        &mut staging,
+                        &searching_rooms,
+                    );
+                }));
+                if let Err(payload) = res {
+                    eprintln!(
+                        "[RetaimAI] FATAL: native Metal eval_fast_leaves failed: {}",
                         format_panic_payload(payload)
                     );
                     let _ = std::io::Write::flush(&mut std::io::stderr());
@@ -1781,7 +2080,7 @@ mod tests {
         tx.send(EvalMsg::Leaves(req8)).unwrap();
 
         let mut staging = WorkerStagingBuf::with_capacity();
-        process_leaves_batch(&net, &device, req40, &rx, &mut pending, &mut staging);
+        process_leaves_batch(&net, &device, req40, false, &rx, &mut pending, &mut staging);
         assert_eq!(rx40.recv().unwrap().len(), 40 * LEAVES_STRIDE);
         assert!(
             rx8.try_recv().is_err(),
@@ -1792,7 +2091,15 @@ mod tests {
         let Some(EvalMsg::Leaves(popped30)) = pending.pop_front() else {
             panic!("expected Leaves(30) at front of pending");
         };
-        process_leaves_batch(&net, &device, popped30, &rx, &mut pending, &mut staging);
+        process_leaves_batch(
+            &net,
+            &device,
+            popped30,
+            false,
+            &rx,
+            &mut pending,
+            &mut staging,
+        );
         assert_eq!(rx30.recv().unwrap().len(), 30 * LEAVES_STRIDE);
         assert!(
             rx8.try_recv().is_err(),
@@ -1821,7 +2128,15 @@ mod tests {
         .unwrap();
         tx2.send(EvalMsg::Leaves(req8_b)).unwrap();
 
-        process_leaves_batch(&net, &device, req40_b, &rx2, &mut pending2, &mut staging);
+        process_leaves_batch(
+            &net,
+            &device,
+            req40_b,
+            false,
+            &rx2,
+            &mut pending2,
+            &mut staging,
+        );
         assert_eq!(rx40_b.recv().unwrap().len(), 40 * LEAVES_STRIDE);
         assert_eq!(pending2.len(), 1);
         assert!(matches!(pending2.front(), Some(EvalMsg::Leaves(_))));
@@ -1868,6 +2183,7 @@ mod tests {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch: String::new(),
+            has_fast_leaf: false,
         };
         assert!(!client.is_alive());
         let err = client.reload_checkpoint("x", 32, 2, 1, false, Some("f32"));
@@ -1891,6 +2207,7 @@ mod tests {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(4)),
             model_arch: String::new(),
+            has_fast_leaf: false,
         };
         // Offline arena (`in_match_rooms == 0`): VOI room count stays 1 regardless of searching threads.
         assert_eq!(client.active_rooms(), 1);
@@ -1901,5 +2218,50 @@ mod tests {
         // Bounded above by `in_match_rooms` if extra transient guards exist.
         client.searching_rooms.store(9, Ordering::Relaxed);
         assert_eq!(client.active_rooms(), 5);
+    }
+
+    #[test]
+    fn fast_leaf_server_routes_distinct_model_and_coalesces() {
+        let (srv, cli) = InferenceServer::spawn_with_init_fast_leaf(false, None, || {
+            let device = Device::default();
+            let flagship_cfg = RetaimNetConfig::new()
+                .with_d_model(32)
+                .with_n_heads(2)
+                .with_n_layers(1);
+            let fast_cfg = RetaimNetConfig::new()
+                .with_d_model(16)
+                .with_n_heads(2)
+                .with_n_layers(1);
+            let flagship = LoadedModel::v6(flagship_cfg.init(&device));
+            let fast = LoadedModel::v6(fast_cfg.init(&device));
+            Ok((device, flagship, Some(fast)))
+        })
+        .expect("spawn fast-leaf server");
+        assert!(cli.has_fast_leaf());
+
+        let (obs, tok, eq, _, mask) = make_synthetic_inputs(2, 123);
+        let c1 = cli.clone();
+        let c2 = cli.clone();
+        let (o1, t1, e1, m1) = (obs.clone(), tok.clone(), eq.clone(), mask.clone());
+        let (o2, t2, e2, m2) = (obs.clone(), tok.clone(), eq.clone(), mask.clone());
+        let h1 = thread::spawn(move || c1.eval_fast_leaves_deck(&o1, &t1, &e1, None, &m1, 2));
+        let h2 = thread::spawn(move || c2.eval_fast_leaves_deck(&o2, &t2, &e2, None, &m2, 2));
+        let fast_1 = h1.join().unwrap();
+        let fast_2 = h2.join().unwrap();
+        let flagship_out = cli.eval_leaves_deck(&obs, &tok, &eq, None, &mask, 2);
+
+        assert_eq!(fast_1.len(), 2 * LEAVES_STRIDE);
+        assert_eq!(fast_2.len(), 2 * LEAVES_STRIDE);
+        for (a, b) in fast_1.iter().zip(fast_2.iter()) {
+            assert!((a - b).abs() < 1e-5);
+        }
+        assert!(
+            fast_1
+                .iter()
+                .zip(flagship_out.iter())
+                .any(|(a, b)| (a - b).abs() > 1e-5),
+            "fast_leaf must route to distinct model weights"
+        );
+        srv.shutdown();
     }
 }

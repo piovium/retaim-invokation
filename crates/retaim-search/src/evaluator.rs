@@ -211,4 +211,25 @@ pub trait SearchEvaluator {
         log_probs.truncate(ACTION_SPACE_SIZE);
         (log_probs, value)
     }
+
+    /// Whether a distilled low-latency `FastLeaf` evaluator is attached for `d >= 2` leaf routing.
+    #[inline]
+    fn has_fast_leaf(&self) -> bool {
+        false
+    }
+
+    /// Evaluate `bsz` unpadded `d >= 2` leaf states on the optional `FastLeaf` model.
+    /// Defaults to [`SearchEvaluator::eval_leaves_deck`] when no fast leaf is attached.
+    #[inline]
+    fn eval_fast_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        self.eval_leaves_deck(obs, tok, eq, my_deck, mask, bsz)
+    }
 }

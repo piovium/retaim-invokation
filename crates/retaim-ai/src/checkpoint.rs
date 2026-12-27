@@ -489,6 +489,36 @@ pub struct SavedArchCfg {
     pub v9: Option<SavedV9Meta>,
 }
 
+/// Fail-closed validation verifying that a `FastLeaf` checkpoint shares the exact
+/// architecture family, tensor dimensions, vocabulary hash, and schema/bus hashes
+/// with its flagship checkpoint.
+pub fn assert_fast_leaf_ckpt_compatible(
+    flagship_path: &str,
+    fast_leaf_path: &str,
+) -> Result<(), String> {
+    let load_meta = |p: &str| -> Result<CheckpointMetadata, String> {
+        let raw_stem = ckpt_stem(p);
+        let st_path = if p.ends_with(".safetensors") {
+            std::path::PathBuf::from(p)
+        } else {
+            let cand = std::path::PathBuf::from(format!("{raw_stem}.safetensors"));
+            if !cand.exists() {
+                return Err(format!(
+                    "checkpoint {p} lacks a `.safetensors` header required for fast-leaf compatibility validation"
+                ));
+            }
+            cand
+        };
+        let hdr = read_safetensors_header(&st_path)?;
+        let meta = safetensors_metadata(&hdr);
+        CheckpointMetadata::validate_from_map(&meta)
+            .map_err(|e| format!("safetensors {}: {e}", st_path.display()))
+    };
+    let flag_meta = load_meta(flagship_path)?;
+    let fl_meta = load_meta(fast_leaf_path)?;
+    flag_meta.assert_fast_leaf_compatible(&fl_meta)
+}
+
 /// Fallible loader returning the full [`SavedArchCfg`] with fail-closed `vocab_hash` and
 /// v6.0-final / v7.0 metadata validation for `.safetensors` checkpoints.
 pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, String> {

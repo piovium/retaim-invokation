@@ -7755,3 +7755,177 @@ fn phase_budget_conservation_rolls_unspent_sims_into_final_phase() {
         total_budget
     );
 }
+
+#[test]
+fn two_tier_fast_leaf_routes_depth2_and_prevents_cache_poisoning() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TwoTierMock {
+        flagship_calls: AtomicUsize,
+        fast_calls: AtomicUsize,
+    }
+
+    impl SearchEvaluator for TwoTierMock {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for i in 0..ACTION_SPACE_SIZE {
+                out[i] = if mask[i] > 0.5 {
+                    -0.5
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            out
+        }
+
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            self.flagship_calls.fetch_add(bsz, Ordering::Relaxed);
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        -0.5
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                row[ACTION_SPACE_SIZE] = 0.25;
+            }
+            out
+        }
+
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_ORACLE_STRIDE..(b + 1) * LEAVES_ORACLE_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        -0.5
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+            }
+            out
+        }
+
+        fn has_fast_leaf(&self) -> bool {
+            true
+        }
+
+        fn eval_fast_leaves_deck(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _my_deck: Option<&[i32]>,
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            self.fast_calls.fetch_add(bsz, Ordering::Relaxed);
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if mask[b * ACTION_SPACE_SIZE + i] > 0.5 {
+                        -0.5
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                row[ACTION_SPACE_SIZE] = -0.25;
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        42,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    game.state.players[0].invalidate_listen();
+
+    let eval = TwoTierMock {
+        flagship_calls: AtomicUsize::new(0),
+        fast_calls: AtomicUsize::new(0),
+    };
+    let mut cache = MatchEvalCache::with_capacity(256);
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 32,
+        max_considered_actions: 4,
+        adaptive_budget: false,
+        ..BeliefSearchConfig::default()
+    };
+    let d = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg,
+        &game,
+        &eval,
+        cfg,
+        77,
+        None,
+        None,
+        None,
+        Some(&mut cache),
+        None,
+    );
+    assert!(d.stats.max_depth >= 2);
+    let fc = eval.flagship_calls.load(Ordering::Relaxed);
+    let fastc = eval.fast_calls.load(Ordering::Relaxed);
+    assert!(fc > 0, "d == 1 leaves must route to Flagship");
+    assert!(fastc > 0, "d >= 2 leaves must route to FastLeaf");
+
+    // Verify anti-poisoning salt: a FastLeaf entry at `h ^ SALT` never satisfies a Flagship `d == 1` lookup.
+    const SALT: u64 = 0x517C_C1B7_2722_0A95;
+    let sentinel_h = 0x1234_5678_9ABC_DEF0_u64;
+    let mut test_cache = MatchEvalCache::with_capacity(8);
+    test_cache.insert(sentinel_h ^ SALT, ([0.0; ACTION_SPACE_SIZE], -0.9));
+    assert!(test_cache.get(&sentinel_h).is_none());
+    assert!(test_cache.get(&(sentinel_h ^ SALT)).is_some());
+    test_cache.insert(sentinel_h, ([0.0; ACTION_SPACE_SIZE], 0.9));
+    let hit_flagship_first = test_cache
+        .get(&sentinel_h)
+        .or_else(|| test_cache.get(&(sentinel_h ^ SALT)))
+        .unwrap();
+    assert!((hit_flagship_first.1 - 0.9).abs() < 1e-6);
+}

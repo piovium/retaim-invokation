@@ -58,7 +58,9 @@ use crate::checkpoint::{
 };
 #[cfg(test)]
 use crate::inference::warmup_net;
-use crate::inference::{DirectEvaluator, InferenceServer, SearchEvaluator, warmup_native_metal};
+use crate::inference::{
+    DirectEvaluator, InferenceServer, SearchEvaluator, TwoTierDirectEvaluator, warmup_native_metal,
+};
 use crate::model::{
     RetaimNetConfig, read_safetensors_header, read_safetensors_tensor_f32,
     read_safetensors_tensor_i32, safetensors_metadata,
@@ -2671,6 +2673,35 @@ fn run_verify_parity(
     );
 }
 
+fn retaim_ai_assert_fast_leaf(flagship_ckpt: &str, fast_leaf_ckpt: &str) {
+    if let Err(e) = retaim_ai_checkpoint_assert_fast_leaf_compatible(flagship_ckpt, fast_leaf_ckpt)
+    {
+        eprintln!("[RetaimAI] {e}");
+        std::process::exit(1);
+    }
+}
+
+fn retaim_ai_checkpoint_assert_fast_leaf_compatible(
+    flagship_ckpt: &str,
+    fast_leaf_ckpt: &str,
+) -> Result<(), String> {
+    checkpoint::assert_fast_leaf_ckpt_compatible(flagship_ckpt, fast_leaf_ckpt)
+}
+
+fn resolve_fast_leaf_model_config(fl_path: &str, preset_cfg: &PresetConfig) -> ResolvedModelConfig {
+    let meta = checkpoint::try_load_meta_net_cfg(fl_path).unwrap_or_else(|e| {
+        eprintln!("[RetaimAI] failed to validate fast-leaf checkpoint {fl_path}: {e}");
+        std::process::exit(1);
+    });
+    if meta.is_none() {
+        eprintln!("[RetaimAI] fast-leaf checkpoint {fl_path} missing safetensors metadata");
+        std::process::exit(1);
+    }
+    resolve_model_config(
+        fl_path, None, None, None, false, None, None, None, preset_cfg,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_model_config(
     ckpt: &str,
@@ -2873,6 +2904,7 @@ fn main() {
                 "--critic-h3-blocks",
                 "--decks",
                 "--checkpoint",
+                "--fast-leaf-ckpt",
                 "--games",
                 "--precision",
             ];
@@ -2893,6 +2925,7 @@ fn main() {
             let deck_pool = resolve_deck_pool(arg_val(&args, "--decks").as_deref());
             let ckpt =
                 arg_val(&args, "--checkpoint").unwrap_or_else(|| preset_cfg.save_path.clone());
+            let fast_leaf_ckpt = arg_val(&args, "--fast-leaf-ckpt");
             let games: usize = parse_arg(&args, "--games").unwrap_or(32);
             let search_cfg_eval = parse_search_cfg_with_defaults(
                 args.get(2..).unwrap_or(&[]),
@@ -2910,9 +2943,14 @@ fn main() {
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
             let (gen_rep, wr_d2, wr_so_opt) = if native_metal {
-                let eval = MetalBatchEvaluator::from_file(&ckpt).unwrap_or_else(|e| {
+                let mut eval = MetalBatchEvaluator::from_file(&ckpt).unwrap_or_else(|e| {
                     panic!("failed to load native Metal checkpoint {ckpt}: {e}")
                 });
+                if let Some(ref fl) = fast_leaf_ckpt {
+                    eval = eval.with_fast_leaf_file(fl).unwrap_or_else(|e| {
+                        panic!("failed to load native Metal fast-leaf checkpoint {fl}: {e}")
+                    });
+                }
                 warmup_native_metal(&eval, search_cfg_eval.use_opp_oracle_leaf);
                 let gen_rep =
                     evaluate_generalization_suite_eval(&eval, &deck_pool, games, false, 0);
@@ -2943,21 +2981,47 @@ fn main() {
                 let precision_arg = arg_val(&args, "--precision");
                 let net =
                     load_model_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
-                let gen_rep =
-                    evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
-                let wr_d2 =
-                    evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
-                let wr_so_opt = (search_sims > 0).then(|| {
-                    evaluate_belief_puct_vs_search(
-                        &net,
+                if let Some(ref fl_path) = fast_leaf_ckpt {
+                    retaim_ai_assert_fast_leaf(&ckpt, fl_path);
+                    let fl_cfg = resolve_fast_leaf_model_config(fl_path, &preset_cfg);
+                    let fl_net = load_model_for_inference(
+                        &fl_cfg,
+                        fl_path,
                         &device,
-                        search_cfg_eval,
-                        games.min(16),
-                        2,
-                        &deck_pool,
-                    )
-                });
-                (gen_rep, wr_d2, wr_so_opt)
+                        precision_arg.as_deref(),
+                    );
+                    let eval = TwoTierDirectEvaluator(&net, &fl_net, &device);
+                    let gen_rep =
+                        evaluate_generalization_suite_eval(&eval, &deck_pool, games, false, 0);
+                    let wr_d2 =
+                        evaluate_net_with_pool_eval(&eval, true, games.min(24), 2, &deck_pool);
+                    let wr_so_opt = (search_sims > 0).then(|| {
+                        evaluate_belief_puct_vs_search_eval(
+                            &eval,
+                            search_cfg_eval,
+                            games.min(16),
+                            2,
+                            &deck_pool,
+                        )
+                    });
+                    (gen_rep, wr_d2, wr_so_opt)
+                } else {
+                    let gen_rep =
+                        evaluate_generalization_suite(&net, &device, &deck_pool, games, false, 0);
+                    let wr_d2 =
+                        evaluate_net_with_pool(&net, &device, true, games.min(24), 2, &deck_pool);
+                    let wr_so_opt = (search_sims > 0).then(|| {
+                        evaluate_belief_puct_vs_search(
+                            &net,
+                            &device,
+                            search_cfg_eval,
+                            games.min(16),
+                            2,
+                            &deck_pool,
+                        )
+                    });
+                    (gen_rep, wr_d2, wr_so_opt)
+                }
             };
             if let Some(wr_so) = wr_so_opt {
                 println!(
@@ -2992,6 +3056,7 @@ fn main() {
                 "--actor-h3-blocks",
                 "--critic-h3-blocks",
                 "--checkpoint",
+                "--fast-leaf-ckpt",
                 "--server",
                 "--room",
                 "--name",
@@ -3132,6 +3197,7 @@ fn main() {
                 }
             } else {
                 let native_metal = args.iter().any(|a| a == "--native-metal");
+                let fast_leaf_ckpt = arg_val(&args, "--fast-leaf-ckpt");
                 let parsed_bot_search = parse_search_cfg_with_defaults(
                     args.get(2..).unwrap_or(&[]),
                     BeliefSearchConfig {
@@ -3155,9 +3221,14 @@ fn main() {
                     let ckpt = ckpt_arg
                         .as_deref()
                         .expect("bot --native-metal requires --checkpoint <model.safetensors>");
-                    let eval = MetalBatchEvaluator::from_file(ckpt).unwrap_or_else(|e| {
+                    let mut eval = MetalBatchEvaluator::from_file(ckpt).unwrap_or_else(|e| {
                         panic!("failed to load native Metal checkpoint {ckpt}: {e}")
                     });
+                    if let Some(ref fl) = fast_leaf_ckpt {
+                        eval = eval.with_fast_leaf_file(fl).unwrap_or_else(|e| {
+                            panic!("failed to load native Metal fast-leaf checkpoint {fl}: {e}")
+                        });
+                    }
                     warmup_native_metal(
                         &eval,
                         search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
@@ -3192,20 +3263,50 @@ fn main() {
                             ResolvedModelConfig::V9(c) => LoadedModel::v9(c.init(&device)),
                         },
                     };
-                    run_neural_server_bot(
-                        &net,
-                        &device,
-                        &server,
-                        room_id,
-                        &name,
-                        &deck,
-                        search_cfg,
-                        ckpt_arg.as_deref(),
-                        is_private,
-                        loop_rooms,
-                        duration_mins,
-                        log_dir.as_deref(),
-                    );
+                    if let Some(ref fl_path) = fast_leaf_ckpt {
+                        let flag_ckpt = ckpt_arg.as_deref().unwrap_or_else(|| {
+                            eprintln!("[RetaimAI bot] --fast-leaf-ckpt requires --checkpoint");
+                            std::process::exit(1);
+                        });
+                        retaim_ai_assert_fast_leaf(flag_ckpt, fl_path);
+                        let fl_cfg =
+                            resolve_fast_leaf_model_config(fl_path, &PresetConfig::default());
+                        let fl_net = load_model_for_inference(
+                            &fl_cfg,
+                            fl_path,
+                            &device,
+                            precision_arg.as_deref(),
+                        );
+                        let eval = TwoTierDirectEvaluator(&net, &fl_net, &device);
+                        run_neural_server_bot_with_eval(
+                            &eval,
+                            &server,
+                            room_id,
+                            &name,
+                            &deck,
+                            search_cfg,
+                            ckpt_arg.as_deref(),
+                            is_private,
+                            loop_rooms,
+                            duration_mins,
+                            log_dir.as_deref(),
+                        );
+                    } else {
+                        run_neural_server_bot(
+                            &net,
+                            &device,
+                            &server,
+                            room_id,
+                            &name,
+                            &deck,
+                            search_cfg,
+                            ckpt_arg.as_deref(),
+                            is_private,
+                            loop_rooms,
+                            duration_mins,
+                            log_dir.as_deref(),
+                        );
+                    }
                 }
             }
         }
@@ -3214,6 +3315,8 @@ fn main() {
                 "--preset",
                 "--ckpt-a",
                 "--ckpt-b",
+                "--fast-leaf-ckpt-a",
+                "--fast-leaf-ckpt-b",
                 "--decks",
                 "--decks-a",
                 "--decks-b",
@@ -3263,6 +3366,8 @@ fn main() {
             };
             let ckpt_a = arg_val(&args, "--ckpt-a").expect("arena requires --ckpt-a <path>");
             let ckpt_b = arg_val(&args, "--ckpt-b").expect("arena requires --ckpt-b <path>");
+            let fast_leaf_a = arg_val(&args, "--fast-leaf-ckpt-a");
+            let fast_leaf_b = arg_val(&args, "--fast-leaf-ckpt-b");
             let decks_spec = arg_val(&args, "--decks").unwrap_or_else(|| "v7.3".to_string());
             let deck_pool = resolve_deck_pool(Some(decks_spec.as_str()));
             let deck_pool_a = arg_val(&args, "--decks-a")
@@ -3307,9 +3412,11 @@ fn main() {
                 workers,
             };
             if native_metal {
+                let share_sides = ckpt_a == ckpt_b && fast_leaf_a == fast_leaf_b;
                 if workers > 1 {
-                    let (srv_a, cli_a) = InferenceServer::spawn_native_metal(
+                    let (srv_a, cli_a) = InferenceServer::spawn_native_metal_with_fast_leaf(
                         ckpt_a.clone(),
+                        fast_leaf_a.clone(),
                         arena_cfg.side_a.use_opp_oracle_leaf,
                         None,
                     )
@@ -3317,7 +3424,7 @@ fn main() {
                         panic!("failed to spawn native Metal --ckpt-a {ckpt_a}: {e}")
                     });
                     cli_a.set_active_rooms(workers);
-                    if ckpt_a == ckpt_b {
+                    if share_sides {
                         run_arena_with_eval_mt(
                             &arena_cfg,
                             &cli_a,
@@ -3328,8 +3435,9 @@ fn main() {
                         );
                         srv_a.shutdown();
                     } else {
-                        let (srv_b, cli_b) = InferenceServer::spawn_native_metal(
+                        let (srv_b, cli_b) = InferenceServer::spawn_native_metal_with_fast_leaf(
                             ckpt_b.clone(),
+                            fast_leaf_b.clone(),
                             arena_cfg.side_b.use_opp_oracle_leaf,
                             None,
                         )
@@ -3349,11 +3457,16 @@ fn main() {
                         srv_b.shutdown();
                     }
                 } else {
-                    let eval_a = MetalBatchEvaluator::from_file(&ckpt_a).unwrap_or_else(|e| {
+                    let mut eval_a = MetalBatchEvaluator::from_file(&ckpt_a).unwrap_or_else(|e| {
                         panic!("failed to load native Metal --ckpt-a {ckpt_a}: {e}")
                     });
+                    if let Some(ref fl) = fast_leaf_a {
+                        eval_a = eval_a.with_fast_leaf_file(fl).unwrap_or_else(|e| {
+                            panic!("failed to load native Metal --fast-leaf-ckpt-a {fl}: {e}")
+                        });
+                    }
                     warmup_native_metal(&eval_a, arena_cfg.side_a.use_opp_oracle_leaf);
-                    if ckpt_a == ckpt_b {
+                    if share_sides {
                         run_arena_with_eval(
                             &arena_cfg,
                             &eval_a,
@@ -3363,9 +3476,15 @@ fn main() {
                             deck_pool_b.as_ref(),
                         );
                     } else {
-                        let eval_b = MetalBatchEvaluator::from_file(&ckpt_b).unwrap_or_else(|e| {
-                            panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
-                        });
+                        let mut eval_b =
+                            MetalBatchEvaluator::from_file(&ckpt_b).unwrap_or_else(|e| {
+                                panic!("failed to load native Metal --ckpt-b {ckpt_b}: {e}")
+                            });
+                        if let Some(ref fl) = fast_leaf_b {
+                            eval_b = eval_b.with_fast_leaf_file(fl).unwrap_or_else(|e| {
+                                panic!("failed to load native Metal --fast-leaf-ckpt-b {fl}: {e}")
+                            });
+                        }
                         warmup_native_metal(&eval_b, arena_cfg.side_b.use_opp_oracle_leaf);
                         run_arena_with_eval(
                             &arena_cfg,
@@ -3413,6 +3532,16 @@ fn main() {
                     &device,
                     precision_arg.as_deref(),
                 );
+                let fl_net_a = fast_leaf_a.as_deref().map(|fl_path| {
+                    retaim_ai_assert_fast_leaf(&ckpt_a, fl_path);
+                    let cfg = resolve_fast_leaf_model_config(fl_path, &preset_cfg);
+                    load_model_for_inference(&cfg, fl_path, &device, precision_arg.as_deref())
+                });
+                let fl_net_b = fast_leaf_b.as_deref().map(|fl_path| {
+                    retaim_ai_assert_fast_leaf(&ckpt_b, fl_path);
+                    let cfg = resolve_fast_leaf_model_config(fl_path, &preset_cfg);
+                    load_model_for_inference(&cfg, fl_path, &device, precision_arg.as_deref())
+                });
                 let mut burn_cfg = arena_cfg.clone();
                 if burn_cfg.workers > 1 {
                     eprintln!(
@@ -3421,15 +3550,41 @@ fn main() {
                     );
                     burn_cfg.workers = 1;
                 }
-                run_arena(
-                    &burn_cfg,
-                    &net_a,
-                    &net_b,
-                    &device,
-                    &deck_pool,
-                    deck_pool_a.as_ref(),
-                    deck_pool_b.as_ref(),
-                );
+                match (fl_net_a.as_ref(), fl_net_b.as_ref()) {
+                    (Some(fa), Some(fb)) => run_arena_with_eval(
+                        &burn_cfg,
+                        &TwoTierDirectEvaluator(&net_a, fa, &device),
+                        &TwoTierDirectEvaluator(&net_b, fb, &device),
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    ),
+                    (Some(fa), None) => run_arena_with_eval(
+                        &burn_cfg,
+                        &TwoTierDirectEvaluator(&net_a, fa, &device),
+                        &DirectEvaluator(&net_b, &device),
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    ),
+                    (None, Some(fb)) => run_arena_with_eval(
+                        &burn_cfg,
+                        &DirectEvaluator(&net_a, &device),
+                        &TwoTierDirectEvaluator(&net_b, fb, &device),
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    ),
+                    (None, None) => run_arena(
+                        &burn_cfg,
+                        &net_a,
+                        &net_b,
+                        &device,
+                        &deck_pool,
+                        deck_pool_a.as_ref(),
+                        deck_pool_b.as_ref(),
+                    ),
+                };
             }
         }
         "verify-parity" => {

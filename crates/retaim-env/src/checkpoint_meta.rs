@@ -397,6 +397,77 @@ impl CheckpointMetadata {
             v9,
         })
     }
+
+    /// Fail-closed compatibility check ensuring a distilled `FastLeaf` checkpoint shares
+    /// the exact architecture family, tensor dimensions, vocabulary, and schema hashes
+    /// with the flagship checkpoint before two-tier search serving.
+    pub fn assert_fast_leaf_compatible(&self, fast: &Self) -> Result<(), String> {
+        if self.arch != fast.arch {
+            return Err(format!(
+                "fast-leaf `arch` mismatch: flagship=`{}` fast_leaf=`{}`",
+                self.arch, fast.arch
+            ));
+        }
+        if self.dims != fast.dims {
+            return Err(format!(
+                "fast-leaf `dims` mismatch: flagship=`{:?}` fast_leaf=`{:?}`",
+                self.dims, fast.dims
+            ));
+        }
+        if self.vocab_hash != fast.vocab_hash {
+            return Err(format!(
+                "fast-leaf `vocab_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                self.vocab_hash, fast.vocab_hash
+            ));
+        }
+        if let (Some(fv9), Some(lv9)) = (&self.v9, &fast.v9) {
+            if fv9.schema_hash != lv9.schema_hash {
+                return Err(format!(
+                    "fast-leaf `schema_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.schema_hash, lv9.schema_hash
+                ));
+            }
+            if fv9.vocab_prefix_hash != lv9.vocab_prefix_hash {
+                return Err(format!(
+                    "fast-leaf `vocab_prefix_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.vocab_prefix_hash, lv9.vocab_prefix_hash
+                ));
+            }
+            if fv9.gts_ir_schema_hash != lv9.gts_ir_schema_hash {
+                return Err(format!(
+                    "fast-leaf `gts_ir_schema_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.gts_ir_schema_hash, lv9.gts_ir_schema_hash
+                ));
+            }
+            if fv9.threat_bucket_prefix_hash != lv9.threat_bucket_prefix_hash {
+                return Err(format!(
+                    "fast-leaf `threat_bucket_prefix_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.threat_bucket_prefix_hash, lv9.threat_bucket_prefix_hash
+                ));
+            }
+            if fv9.gts_bus_prefix_hash != lv9.gts_bus_prefix_hash {
+                return Err(format!(
+                    "fast-leaf `gts_bus_prefix_hash` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.gts_bus_prefix_hash, lv9.gts_bus_prefix_hash
+                ));
+            }
+            if fv9.bus_channels != lv9.bus_channels {
+                return Err(format!(
+                    "fast-leaf `bus_channels` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.bus_channels, lv9.bus_channels
+                ));
+            }
+        }
+        if let (Some(fv7), Some(lv7)) = (&self.v7, &fast.v7)
+            && fv7.bus_channels != lv7.bus_channels
+        {
+            return Err(format!(
+                "fast-leaf `bus_channels` mismatch: flagship=`{}` fast_leaf=`{}`",
+                fv7.bus_channels, lv7.bus_channels
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -542,5 +613,28 @@ mod tests {
                 "v9 must reject {k}={v}"
             );
         }
+
+        let v9 = CheckpointMetadata::validate_from_map(&valid_v9_map()).unwrap();
+        let v7 = CheckpointMetadata::validate_from_map(&valid_v7_map()).unwrap();
+        assert!(v9.assert_fast_leaf_compatible(&v9).is_ok());
+        assert!(v9.assert_fast_leaf_compatible(&v7).is_err());
+
+        let mut v9_narrow = v9.clone();
+        v9_narrow.d_model = 128;
+        v9_narrow.heads = 2;
+        v9_narrow.layers = 2;
+        assert!(v9.assert_fast_leaf_compatible(&v9_narrow).is_ok());
+
+        let mut v9_bad_dims = v9.clone();
+        v9_bad_dims.dims = Some("2448,96,24,122,96,64".into());
+        assert!(v9.assert_fast_leaf_compatible(&v9_bad_dims).is_err());
+
+        let mut v9_bad_bus = v9.clone();
+        v9_bad_bus.v9.as_mut().unwrap().gts_bus_prefix_hash = "0xdeadbeefdeadbeef".into();
+        assert!(v9.assert_fast_leaf_compatible(&v9_bad_bus).is_err());
+
+        let mut v9_bad_vocab = v9.clone();
+        v9_bad_vocab.vocab_hash = "0xdeadbeefdeadbeef".into();
+        assert!(v9.assert_fast_leaf_compatible(&v9_bad_vocab).is_err());
     }
 }

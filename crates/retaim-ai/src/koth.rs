@@ -1527,6 +1527,7 @@ struct KothConfig {
     preset: Option<String>,
     precision: Option<String>,
     native_metal: bool,
+    fast_leaf_ckpt: Option<String>,
     reveal_deck: bool,
     keep_forfeit: bool,
     streak_blind_threshold: u32,
@@ -1575,6 +1576,7 @@ Options:
   --preset <name>              Optional preset fallback for model dims
   --precision <f16|bf16|f32>   Optional inference precision override
   --native-metal               Use native Apple Silicon Metal engine (zero Burn dispatch overhead)
+  --fast-leaf-ckpt <path>      Optional distilled FastLeaf checkpoint routed for d >= 2 leaves
   --hide-deck                  Omit deck character names from public room title
   --hide-deck-slots <spec>     Slot spec permanently run as blind-box (hidden deck + keep_forfeit)
   --reveal-deck                Include deck character names in public room title (default)
@@ -1622,6 +1624,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         preset: None,
         precision: None,
         native_metal: false,
+        fast_leaf_ckpt: None,
         reveal_deck: true,
         keep_forfeit: false,
         streak_blind_threshold: 6,
@@ -1742,6 +1745,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                 cfg.precision = Some(parsed.as_str().to_string());
             }
             "--native-metal" => cfg.native_metal = true,
+            "--fast-leaf-ckpt" => {
+                cfg.fast_leaf_ckpt = Some(require_flag_val(args, &mut i, arg)?);
+            }
             "--hide-deck" => cfg.reveal_deck = false,
             "--hide-deck-slots" => {
                 let raw = require_flag_val(args, &mut i, arg)?;
@@ -3137,9 +3143,15 @@ pub fn run_koth_server(args: &[String]) {
     });
     let (infer_server, infer_client) = if cfg.native_metal {
         println!(
-            "[RetaimAI koth] Using native Apple Silicon Metal backend (zero Burn dispatch overhead)."
+            "[RetaimAI koth] Using native Apple Silicon Metal backend (zero Burn dispatch overhead, fast_leaf={}).",
+            cfg.fast_leaf_ckpt.is_some()
         );
-        match InferenceServer::spawn_native_metal(init_ckpt, cfg.opp_oracle_leaf, Some(on_fatal)) {
+        match InferenceServer::spawn_native_metal_with_fast_leaf(
+            init_ckpt,
+            cfg.fast_leaf_ckpt.clone(),
+            cfg.opp_oracle_leaf,
+            Some(on_fatal),
+        ) {
             Ok(pair) => pair,
             Err(e) => {
                 eprintln!("[RetaimAI koth] failed to start native Metal inference server: {e}");
@@ -3147,7 +3159,8 @@ pub fn run_koth_server(args: &[String]) {
             }
         }
     } else {
-        match InferenceServer::spawn_with_init_opts_and_fatal(
+        let init_fast_leaf = cfg.fast_leaf_ckpt.clone();
+        match InferenceServer::spawn_with_init_fast_leaf(
             cfg.opp_oracle_leaf,
             Some(on_fatal),
             move || {
@@ -3161,7 +3174,25 @@ pub fn run_koth_server(args: &[String]) {
                     init_prec.as_deref(),
                     &device,
                 )?;
-                Ok((device, net))
+                let fast_net = if let Some(ref fl_path) = init_fast_leaf {
+                    crate::checkpoint::assert_fast_leaf_ckpt_compatible(&init_ckpt, fl_path)?;
+                    let meta =
+                        crate::checkpoint::try_load_meta_net_cfg(fl_path)?.ok_or_else(|| {
+                            format!("fast-leaf checkpoint {fl_path} missing safetensors metadata")
+                        })?;
+                    Some(try_load_checkpoint_on_device(
+                        fl_path,
+                        meta.d_model,
+                        meta.n_heads,
+                        meta.n_layers,
+                        meta.use_relu_sq,
+                        init_prec.as_deref(),
+                        &device,
+                    )?)
+                } else {
+                    None
+                };
+                Ok((device, net, fast_net))
             },
         ) {
             Ok(pair) => pair,

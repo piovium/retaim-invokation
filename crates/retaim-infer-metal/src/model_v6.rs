@@ -1842,6 +1842,24 @@ impl MetalModel {
 /// (`ARCH_V9_NAME`) checkpoints via [`MetalBatchEvaluator::from_file`] / [`MetalBatchEvaluator::load`].
 pub struct MetalBatchEvaluator {
     model: RefCell<MetalModel>,
+    fast_leaf: Option<RefCell<MetalModel>>,
+}
+
+fn load_metal_model(path: impl AsRef<Path>) -> Result<MetalModel, MetalError> {
+    let mapped = MappedCheckpoint::open(path)?;
+    if mapped.metadata().is_v9() {
+        Ok(MetalModel::V9(Box::new(MetalRetaimV9::from_mapped(
+            &mapped,
+        )?)))
+    } else if mapped.metadata().is_v7() {
+        Ok(MetalModel::V7(Box::new(MetalRetaimV7::from_mapped(
+            &mapped,
+        )?)))
+    } else {
+        Ok(MetalModel::V6(Box::new(MetalRetaimV6::from_mapped(
+            &mapped,
+        )?)))
+    }
 }
 
 impl MetalBatchEvaluator {
@@ -1854,34 +1872,49 @@ impl MetalBatchEvaluator {
     /// Inspect a `.safetensors` checkpoint's `"arch"` header and seamlessly wrap
     /// [`MetalRetaimV6`] (`v6`), [`MetalRetaimV7`] (`v7`), or [`MetalRetaimV9`] (`v9`).
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, MetalError> {
+        let model = load_metal_model(path)?;
+        Ok(Self {
+            model: RefCell::new(model),
+            fast_leaf: None,
+        })
+    }
+
+    /// Attach a distilled `FastLeaf` checkpoint on native Metal for `d >= 2` leaf routing.
+    /// Fails closed before GPU allocation if `arch`, `dims`, `vocab_hash`, or schema hashes differ.
+    pub fn with_fast_leaf_file(mut self, path: impl AsRef<Path>) -> Result<Self, MetalError> {
         let mapped = MappedCheckpoint::open(path)?;
-        let model = if mapped.metadata().is_v9() {
+        self.metadata()
+            .assert_fast_leaf_compatible(mapped.metadata())
+            .map_err(MetalError::MetadataValidation)?;
+        let fl = if mapped.metadata().is_v9() {
             MetalModel::V9(Box::new(MetalRetaimV9::from_mapped(&mapped)?))
         } else if mapped.metadata().is_v7() {
             MetalModel::V7(Box::new(MetalRetaimV7::from_mapped(&mapped)?))
         } else {
             MetalModel::V6(Box::new(MetalRetaimV6::from_mapped(&mapped)?))
         };
-        Ok(Self {
-            model: RefCell::new(model),
-        })
+        self.fast_leaf = Some(RefCell::new(fl));
+        Ok(self)
     }
 
     pub fn from_model(model: MetalRetaimV6) -> Self {
         Self {
             model: RefCell::new(MetalModel::V6(Box::new(model))),
+            fast_leaf: None,
         }
     }
 
     pub fn from_model_v7(model: MetalRetaimV7) -> Self {
         Self {
             model: RefCell::new(MetalModel::V7(Box::new(model))),
+            fast_leaf: None,
         }
     }
 
     pub fn from_model_v9(model: MetalRetaimV9) -> Self {
         Self {
             model: RefCell::new(MetalModel::V9(Box::new(model))),
+            fast_leaf: None,
         }
     }
 
@@ -2054,6 +2087,40 @@ impl SearchEvaluator for MetalBatchEvaluator {
             );
             out.push(res.p_win[i]);
             out.push(owin[i]);
+        }
+        out
+    }
+
+    #[inline]
+    fn has_fast_leaf(&self) -> bool {
+        self.fast_leaf.is_some()
+    }
+
+    fn eval_fast_leaves_deck(
+        &self,
+        obs: &[f32],
+        tok: &[i32],
+        eq: &[i32],
+        my_deck: Option<&[i32]>,
+        mask: &[f32],
+        bsz: usize,
+    ) -> Vec<f32> {
+        if bsz == 0 {
+            return Vec::new();
+        }
+        let Some(ref fl) = self.fast_leaf else {
+            return self.eval_leaves_deck(obs, tok, eq, my_deck, mask, bsz);
+        };
+        let res = fl
+            .borrow_mut()
+            .forward_search(obs, tok, eq, my_deck, mask, bsz)
+            .unwrap_or_else(|e| panic!("MetalBatchEvaluator::eval_fast_leaves failed: {e}"));
+        let mut out = Vec::with_capacity(bsz * LEAVES_STRIDE);
+        for i in 0..bsz {
+            out.extend_from_slice(
+                &res.log_probs[i * ACTION_SPACE_SIZE..(i + 1) * ACTION_SPACE_SIZE],
+            );
+            out.push(res.p_win[i]);
         }
         out
     }

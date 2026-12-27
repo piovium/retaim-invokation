@@ -7141,6 +7141,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         path: Vec<(usize, usize)>,
         bits: u128,
         batch_slot: usize,
+        is_fast: bool,
     }
 
     struct ToEncode {
@@ -7159,6 +7160,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         DEFAULT_OOD_TAIL_THRESHOLD
     };
     let use_opp_oracle = cfg.use_opp_oracle_leaf;
+    let use_fast_leaf = !use_opp_oracle && eval.has_fast_leaf();
+    const FAST_LEAF_HASH_SALT: u64 = 0x517C_C1B7_2722_0A95;
 
     struct EncodedLeaf {
         obs: [f32; ACTOR_OBS_DIM],
@@ -7188,6 +7191,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     });
     let mut batch_is_opp = Vec::with_capacity(if use_opp_oracle { MAX_WAVE_LEAVES } else { 0 });
     let mut batch_vals = Vec::with_capacity(MAX_WAVE_LEAVES);
+    let fast_cap = if use_fast_leaf { MAX_WAVE_LEAVES } else { 0 };
+    let mut fast_hashes: Vec<u64> = Vec::with_capacity(fast_cap);
+    let mut fast_obs = Vec::with_capacity(fast_cap * ACTOR_OBS_DIM);
+    let mut fast_tok = Vec::with_capacity(fast_cap * NUM_ENTITY_TOKENS);
+    let mut fast_eq = Vec::with_capacity(fast_cap * CHAR_EQUIP_SLOTS);
+    let mut fast_md = Vec::with_capacity(fast_cap * MY_DECK_SLOTS);
+    let mut fast_mask = Vec::with_capacity(fast_cap * ACTION_SPACE_SIZE);
+    let mut fast_vals = Vec::with_capacity(fast_cap);
     let mut path_scratch: Vec<(usize, usize)> = Vec::with_capacity(24);
     let mut sims_used = 0usize;
 
@@ -7501,6 +7512,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             batch_mask.clear();
             batch_priv.clear();
             batch_is_opp.clear();
+            fast_hashes.clear();
+            fast_obs.clear();
+            fast_tok.clear();
+            fast_eq.clear();
+            fast_md.clear();
+            fast_mask.clear();
 
             loop {
                 // Stage 1: Common Random Numbers (CRN) across surviving root candidates within each wave
@@ -7657,14 +7674,23 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         to_encode.iter().map(encode_one).collect()
                     };
 
-                    // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses
+                    // Stage 4: resolve cache hits immediately (reverting VL) & deduplicate misses.
+                    // Two-Tier FastLeaf: `d == 1` (`path.len() == 1`) strictly uses Flagship;
+                    // `d >= 2` checks Flagship cache first, then salted FastLeaf cache.
                     for (item, enc) in to_encode.drain(..).zip(encoded) {
+                        let is_fast = use_fast_leaf && item.path.len() >= 2;
+                        let fast_key = enc.hash ^ FAST_LEAF_HASH_SALT;
                         stats.intra_pid_tt_probes = stats.intra_pid_tt_probes.saturating_add(1);
-                        if !intra_pid_seen.insert((item.pid, enc.hash)) {
+                        if !intra_pid_seen
+                            .insert((item.pid, if is_fast { fast_key } else { enc.hash }))
+                        {
                             stats.intra_pid_tt_hits = stats.intra_pid_tt_hits.saturating_add(1);
                         }
                         let leaf_game = &det_slice[item.det_idx];
-                        if let Some((cached_lp, cached_val)) = eval_cache.get(&enc.hash) {
+                        let cache_hit = eval_cache
+                            .get(&enc.hash)
+                            .or_else(|| is_fast.then(|| eval_cache.get(&fast_key)).flatten());
+                        if let Some((cached_lp, cached_val)) = cache_hit {
                             stats.cache_hits = stats.cache_hits.saturating_add(1);
                             let rv = if item.leaf_actor == observer {
                                 cached_val
@@ -7692,7 +7718,23 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             tree.backup(&item.path, item.leaf_actor, cached_val);
                             continue;
                         }
-                        let batch_slot = if let Some(existing) =
+                        let batch_slot = if is_fast {
+                            if let Some(existing) =
+                                fast_hashes.iter().position(|&eh| eh == fast_key)
+                            {
+                                stats.batch_dedup_hits = stats.batch_dedup_hits.saturating_add(1);
+                                existing
+                            } else {
+                                let slot = fast_hashes.len();
+                                fast_hashes.push(fast_key);
+                                fast_obs.extend_from_slice(&enc.obs);
+                                fast_tok.extend_from_slice(&enc.tok);
+                                fast_eq.extend_from_slice(&enc.eq);
+                                fast_md.extend_from_slice(&enc.md);
+                                fast_mask.extend_from_slice(&enc.mask);
+                                slot
+                            }
+                        } else if let Some(existing) =
                             batch_hashes.iter().position(|&eh| eh == enc.hash)
                         {
                             stats.batch_dedup_hits = stats.batch_dedup_hits.saturating_add(1);
@@ -7720,13 +7762,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             path: item.path,
                             bits: enc.bits,
                             batch_slot,
+                            is_fast,
                         });
                     }
                 }
 
                 // When cache hits thin a GPU wave below `target_bucket`, boundedly collect extra
                 // CRN reps to pack the batch without jumping into the next bucket.
-                let bsz = batch_hashes.len();
+                let bsz = batch_hashes.len() + fast_hashes.len();
                 let rem_budget_now = total_budget.saturating_sub(sims_used);
                 let rem_pids_in_wave = k_particles.saturating_sub(wave_pids_dispatched);
                 let rem_cand_now =
@@ -7756,11 +7799,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 break;
             }
 
-            if !batch_hashes.is_empty() {
-                let bsz = batch_hashes.len();
-                // Stage 5: align GPU batch bucketing with `SearchEvaluator::batch_bucket`.
-                let padded_bsz = eval.batch_bucket(bsz);
-
+            if !batch_hashes.is_empty() || !fast_hashes.is_empty() {
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     stats.stop_reason = "deadline";
                     for p in &pending {
@@ -7771,43 +7810,77 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     }
                     break 'phase_loop;
                 }
-                stats.gpu_evals = stats.gpu_evals.saturating_add(bsz as u32);
-                stats.padded_evals = stats
-                    .padded_evals
-                    .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
-                let t_gpu0 = Instant::now();
-                let (packed_vec, stride) = if use_opp_oracle {
-                    (
-                        eval.eval_leaves_with_oracle_deck(
-                            &batch_obs,
-                            &batch_tok,
-                            &batch_eq,
-                            Some(&batch_md),
-                            &batch_priv,
-                            &batch_mask,
-                            bsz,
-                        ),
-                        LEAVES_ORACLE_STRIDE,
-                    )
-                } else {
-                    // Zero-covariate-shift `V_pub` evaluation!
-                    (
-                        eval.eval_leaves_deck(
-                            &batch_obs,
-                            &batch_tok,
-                            &batch_eq,
-                            Some(&batch_md),
-                            &batch_mask,
-                            bsz,
-                        ),
-                        LEAVES_STRIDE,
-                    )
-                };
-                stats.gpu_ms = stats
-                    .gpu_ms
-                    .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
 
-                // Stage 6: cache & backpropagate only real entries `0..bsz`
+                // Stage 5a: Flagship batch (`d == 1` or standalone).
+                let (packed_vec, stride) = if !batch_hashes.is_empty() {
+                    let bsz = batch_hashes.len();
+                    let padded_bsz = eval.batch_bucket(bsz);
+                    stats.gpu_evals = stats.gpu_evals.saturating_add(bsz as u32);
+                    stats.padded_evals = stats
+                        .padded_evals
+                        .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
+                    let t_gpu0 = Instant::now();
+                    let res = if use_opp_oracle {
+                        (
+                            eval.eval_leaves_with_oracle_deck(
+                                &batch_obs,
+                                &batch_tok,
+                                &batch_eq,
+                                Some(&batch_md),
+                                &batch_priv,
+                                &batch_mask,
+                                bsz,
+                            ),
+                            LEAVES_ORACLE_STRIDE,
+                        )
+                    } else {
+                        // Zero-covariate-shift `V_pub` evaluation!
+                        (
+                            eval.eval_leaves_deck(
+                                &batch_obs,
+                                &batch_tok,
+                                &batch_eq,
+                                Some(&batch_md),
+                                &batch_mask,
+                                bsz,
+                            ),
+                            LEAVES_STRIDE,
+                        )
+                    };
+                    stats.gpu_ms = stats
+                        .gpu_ms
+                        .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
+                    res
+                } else {
+                    (Vec::new(), LEAVES_STRIDE)
+                };
+
+                // Stage 5b: FastLeaf batch (`d >= 2`, strictly salted in `MatchEvalCache`).
+                let fast_packed_vec = if !fast_hashes.is_empty() {
+                    let fbsz = fast_hashes.len();
+                    let padded_fbsz = eval.batch_bucket(fbsz);
+                    stats.gpu_evals = stats.gpu_evals.saturating_add(fbsz as u32);
+                    stats.padded_evals = stats
+                        .padded_evals
+                        .saturating_add(padded_fbsz.saturating_sub(fbsz) as u32);
+                    let t_gpu0 = Instant::now();
+                    let res = eval.eval_fast_leaves_deck(
+                        &fast_obs,
+                        &fast_tok,
+                        &fast_eq,
+                        Some(&fast_md),
+                        &fast_mask,
+                        fbsz,
+                    );
+                    stats.gpu_ms = stats
+                        .gpu_ms
+                        .saturating_add(t_gpu0.elapsed().as_millis().min(u32::MAX as u128) as u32);
+                    res
+                } else {
+                    Vec::new()
+                };
+
+                // Stage 6: cache & backpropagate only real entries
                 batch_vals.clear();
                 for (bi, &h) in batch_hashes.iter().enumerate() {
                     let row = &packed_vec[bi * stride..(bi + 1) * stride];
@@ -7828,10 +7901,31 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     rpc_unique_evals += 1;
                 }
 
+                fast_vals.clear();
+                for (bi, &h) in fast_hashes.iter().enumerate() {
+                    let row = &fast_packed_vec[bi * LEAVES_STRIDE..(bi + 1) * LEAVES_STRIDE];
+                    let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
+                    lp_arr.copy_from_slice(&row[..ACTION_SPACE_SIZE]);
+                    let raw_v = row[ACTION_SPACE_SIZE];
+                    let v_clamped = if raw_v.is_finite() {
+                        raw_v.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    fast_vals.push(v_clamped);
+                    eval_cache.insert(h, (lp_arr, v_clamped));
+                    rpc_unique_evals += 1;
+                }
+
                 for p in &pending {
-                    let row = &packed_vec[p.batch_slot * stride..(p.batch_slot + 1) * stride];
-                    let lrow = &row[..ACTION_SPACE_SIZE];
-                    let val = batch_vals[p.batch_slot];
+                    let (lrow, val) = if p.is_fast {
+                        let row = &fast_packed_vec
+                            [p.batch_slot * LEAVES_STRIDE..(p.batch_slot + 1) * LEAVES_STRIDE];
+                        (&row[..ACTION_SPACE_SIZE], fast_vals[p.batch_slot])
+                    } else {
+                        let row = &packed_vec[p.batch_slot * stride..(p.batch_slot + 1) * stride];
+                        (&row[..ACTION_SPACE_SIZE], batch_vals[p.batch_slot])
+                    };
                     let rv = if p.leaf_actor == observer { val } else { -val } as f64;
                     if p.root_ei < n_root_edges && (p.pid as usize) < k_particles {
                         let idx = p.root_ei * k_particles + (p.pid as usize);
@@ -7939,7 +8033,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         .filter(|&&(_, ei)| tree.edges[ei].key.run_occ_group_key() != sib_gk)
                         .filter_map(|&(_, ei)| {
                             let e = &tree.edges[ei];
-                            (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
+                            (e.visits > 0).then_some((ei, e.value_sum / (e.visits as f32)))
                         })
                         .max_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(ei, _)| ei);
@@ -8092,7 +8186,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         .filter(|&&(_, ei)| tree.edges[ei].key.run_occ_group_key() != sib_gk)
                         .filter_map(|&(_, ei)| {
                             let e = &tree.edges[ei];
-                            (e.visits > 0).then(|| (ei, e.value_sum / (e.visits as f32)))
+                            (e.visits > 0).then_some((ei, e.value_sum / (e.visits as f32)))
                         })
                         .max_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(ei, _)| ei);
