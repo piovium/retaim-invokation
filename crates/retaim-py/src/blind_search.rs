@@ -2078,52 +2078,55 @@ impl PyBatchBlindSearch {
                                 continue;
                             }
                         };
-                        let record_tel = |gv: &GameV2, act: Action, tel: &mut Option<PairCardTelemetry>| {
-                            let Some(t) = tel.as_mut() else {
-                                return;
+                        let record_tel =
+                            |gv: &GameV2, act: Action, tel: &mut Option<PairCardTelemetry>| {
+                                let Some(t) = tel.as_mut() else {
+                                    return;
+                                };
+                                if gv.state.current_actor() != Some(a_seat) {
+                                    return;
+                                }
+                                let p = &gv.state.players[a_seat as usize];
+                                match act {
+                                    Action::PlayCard { hand_idx, .. } => {
+                                        if let Some(hc) =
+                                            p.hands.as_slice().get(usize::from(hand_idx))
+                                            && !hc.not_initial
+                                        {
+                                            let oid =
+                                                reg.entities[usize::from(hc.def_idx)].official_id;
+                                            if let Some(s) = t.slot_of(oid) {
+                                                t.played[s] = t.played[s].saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                    Action::ElementalTuning { hand_idx, .. } => {
+                                        if let Some(hc) =
+                                            p.hands.as_slice().get(usize::from(hand_idx))
+                                            && !hc.not_initial
+                                        {
+                                            let oid =
+                                                reg.entities[usize::from(hc.def_idx)].official_id;
+                                            if let Some(s) = t.slot_of(oid) {
+                                                t.tuned[s] = t.tuned[s].saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                    Action::DeclareEnd => {
+                                        for hc in p.hands.as_slice() {
+                                            if hc.not_initial {
+                                                continue;
+                                            }
+                                            let oid =
+                                                reg.entities[usize::from(hc.def_idx)].official_id;
+                                            if let Some(s) = t.slot_of(oid) {
+                                                t.stuck[s] = t.stuck[s].saturating_add(1);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             };
-                            if gv.state.current_actor() != Some(a_seat) {
-                                return;
-                            }
-                            let p = &gv.state.players[a_seat as usize];
-                            match act {
-                                Action::PlayCard { hand_idx, .. } => {
-                                    if let Some(hc) = p.hands.as_slice().get(usize::from(hand_idx))
-                                        && !hc.not_initial
-                                    {
-                                        let oid =
-                                            reg.entities[usize::from(hc.def_idx)].official_id;
-                                        if let Some(s) = t.slot_of(oid) {
-                                            t.played[s] = t.played[s].saturating_add(1);
-                                        }
-                                    }
-                                }
-                                Action::ElementalTuning { hand_idx, .. } => {
-                                    if let Some(hc) = p.hands.as_slice().get(usize::from(hand_idx))
-                                        && !hc.not_initial
-                                    {
-                                        let oid =
-                                            reg.entities[usize::from(hc.def_idx)].official_id;
-                                        if let Some(s) = t.slot_of(oid) {
-                                            t.tuned[s] = t.tuned[s].saturating_add(1);
-                                        }
-                                    }
-                                }
-                                Action::DeclareEnd => {
-                                    for hc in p.hands.as_slice() {
-                                        if hc.not_initial {
-                                            continue;
-                                        }
-                                        let oid =
-                                            reg.entities[usize::from(hc.def_idx)].official_id;
-                                        if let Some(s) = t.slot_of(oid) {
-                                            t.stuck[s] = t.stuck[s].saturating_add(1);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        };
                         let mut legal_bits = advance_forced_states_with_hook(&mut game, |gv, a| {
                             record_tel(gv, a, &mut local_tel);
                         });
@@ -2189,8 +2192,9 @@ impl PyBatchBlindSearch {
 
                         if !broker_ref.is_aborted() {
                             if let Some(lt) = local_tel {
-                                let mut dst =
-                                    pair_tel_ref[pair_k].lock().unwrap_or_else(|e| e.into_inner());
+                                let mut dst = pair_tel_ref[pair_k]
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 for s in 0..lt.n_unique {
                                     dst.played[s] = dst.played[s].saturating_add(lt.played[s]);
                                     dst.tuned[s] = dst.tuned[s].saturating_add(lt.tuned[s]);

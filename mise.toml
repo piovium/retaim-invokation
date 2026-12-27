@@ -7,12 +7,16 @@ node = "26.15.1"
 pnpm = "12.30.1"
 
 [tasks.verify]
-description = "Run full pure-Rust workspace verification (fmt, clippy, tests, upstream, decks)"
+description = "Run full pure-Rust workspace verification (fmt, clippy, tests, spdx, agents, codegen, upstream, decks)"
 run = "cargo xtask verify"
 
 [tasks.typecheck]
 description = "Typecheck TypeScript compiler, oracle, capture, and E2E harness"
 run = "npm --prefix ts run typecheck"
+
+[tasks.test-ts]
+description = "Run TypeScript compiler, set-cover, and dual-arena unit tests (CI also exports target/gts_ir.json with RETAIM_REQUIRE_GTS_IR=1)"
+run = "npm --prefix ts test"
 
 [tasks.bench]
 description = "Run release core rollout & Search(d=2) benchmark"

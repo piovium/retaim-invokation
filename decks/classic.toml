@@ -3,7 +3,7 @@
 # and `verify_deck`.
 #
 # Usage:
-#   cargo run --release -p retaim-ai -- train --decks decks/classic.toml
+#   cd train && uv run python -m retaim_train.train --preset blackwell-v9-deep --decks ../decks/classic.toml
 #   cargo run --release -p retaim-diff -- v2-fuzz --decks decks/classic.toml --games 50 --real-dice
 
 [[deck]]

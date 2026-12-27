@@ -1,0 +1,591 @@
+# Copyright (C) 2026 Piovium Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Frozen outcome-blind OOD rare-team evaluation benchmark (96 unique cold trios, Issue #13).
+# Selection rule (deterministic, zero outcome leakage):
+#   1. Start from decks/universal_v6.toml; compute raw team_mass = sum(weight) per unordered trio.
+#   2. Keep decks with weight <= 0.15, team_mass <= 0.65, zero unordered-trio / canonical-deck
+#      overlap with decks/{meta,live_meta,v6_curriculum}.toml, and passing verify_deck_strict
+#      (total_legends <= 1, total_blessings <= 1).
+#   3. Pick 1 deck per eligible trio by min sha256('retaim-cold96-v1:deck:<sorted_chars>|<sorted_cards>').
+#   4. Sort eligible trios by sha256('retaim-cold96-v1:trio:<sorted_chars>') and freeze first 96
+#      with uniform weight = 1.0.
+#
+# Note: Refreshing meta/live_meta on a future GI patch may trigger xtask's zero-overlap guard
+# if a cold trio enters the live meta; re-freeze cold_96 on patch bumps.
+
+[[deck]]
+name = "cold96_01_1209_1412_2102"
+share_code = "EaCB2b0NEZBR2y8PCSBw9JcPCkBB9TEQE4EROzMTFbFxDFcQGcExEJMRDAFg1MYdDEAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_02_2103_2208_2401"
+share_code = "FZIRizoMJ4MjXlMQEBNBVMMQEBNBKvQiI/Kii+kfJoIxacoNDiMCIK8iHEGDthMQDTEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_03_1307_1407_1502"
+share_code = "ArAAUxcLAvBQnZwFDTARxy4MCyDQkbkLDPBwwtELCzDAjp0NDFBQxbkJC8DBkQwLEDAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_04_1408_2201_2704"
+share_code = "AnAQvTUbHqHh1FofFICAl8QQHKHA1MkNHQDB9EgNDxBgxMYPCWCwxtEcD8FRgrodFcAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_05_1103_1301_1501"
+share_code = "ATAQ9gMPAoBBtwoPByCQtPQMCTBgtckIDPCAiZcIDECgfrYLCYBQ+fcMCSBA8/EPC1AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_06_1317_1417_1418"
+share_code = "IlDC9GAPJECC9mMPEpHhAy4QCTFxOzMYGaExipMdITIQB74gDnJQXuYlDuFi3EUeJHAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_07_1309_1605_1606"
+share_code = "ETGwri4hAeGSxR0FIVHg2+oaDuKSHBwFDlGSuRIZDhKiGxshEzFxxTcdG7GSkUQhISAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_08_1217_1418_2602"
+share_code = "J1HC9RcQJUGD9m8QE2KiBisRCFLRB34RE2LiCS8ZFKICizEmDOPxX8ASFAKj3UYeJcEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_09_1401_2501_2504"
+share_code = "A0Cg8RomJaJgON4dI0CAl+cPDxAyl2gmJoCh6NQQD6KCBgYlDvCC818PJYAS9FkOD3AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_10_1217_1711_2208"
+share_code = "JECS9mwPJmEiBmUQB2HQin0ZCVFw25cdFbJyHlIhJOIwOOEkDnISR0UdJMFQ3PQjD4AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_11_1302_1407_1701"
+share_code = "AtEhziEOA5Hx2l0OB7Gx85YQCiFx9ZgQDEFB9rUQDFHR974QDWKBDMkRDbKRD8oRDeEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_12_1209_2103_2402"
+share_code = "EZGBOB4TFIAR20UPCWBw9pcQCoFBCDATE7EBOzEQE7EwC8YQDMFgDNURDQFQENkRDRAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_13_1116_1416_1511"
+share_code = "I8ICi+AZI6ISljAaIlKzzBwdGbJC3IUeIrPDBx0hI2OTFB4iH+ORH/UjEKNCK0weFTEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_14_1204_1401_1503"
+share_code = "AmGhyicNAZHB32MQB0Eh9YQQCVEx95gRCiJyBzERFGICCTURFIJCDDcRFLJhDccRDcEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_15_1303_2401_2403"
+share_code = "FJAgyTkNARAw0U8VBKDx5UYOCVBx9EgPFUBx9lcPGGEhO4IVC7FgirYYDKFA1MQdDEAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_16_1211_1213_1611"
+share_code = "FiDB4rEPHUBi9BsQITGwA9ETDbESOxwYIaHCiikhIjKSE3shJ+KyHh0RDgEQEOEaDvAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_17_1205_1314_1511"
+share_code = "HdJiiOANARLTyR4ZGqIiyZMZCqLRTL4fFYKx6fUQEUKxn8IRDLHSnp8eHkJCiD4UFFEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_18_1115_1116_1405"
+share_code = "AQHi6CAPIUFQk9sYD6FBykcQDTJgGN8LGaAy3zkJC3CgwMAFCaFwR+AeIoAxWoojDpAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_19_1203_1317_2208"
+share_code = "JhECDGImAGKwEd4ZBDJwN8QmJlCh7ZMQCYBxlwwODhLQavQmEDCAzdQMDdAQ0eEPIUAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_20_1216_1711_2704"
+share_code = "JEGSijsYHqHh0/EdHzER+LcfG4FxTYQWGJFA1MYdDEFi3FIdJMIyU0YlJDJgOPQjD4AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_21_1403_1411_1707"
+share_code = "AXDB9FwOFfEA1N0MD2Bg9OYWHaHBuQsdDEAQWOUQDKAQl+UOHWGw28YdDsDxkLkFCYAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_22_1407_1601_1603"
+share_code = "ApAAySoOApDA6YwOCKDA6p0PCRDQ8bMPC1Aw9bQQC6GAC7gQC7GwDrsQC+HAD7wQDPAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_23_1109_1201_1202"
+share_code = "ANChxBcMAEGQOkUOBBBg4ZEOCSAQ4pwPCUDQ9p0PE2Ax+TQQEyFAC7kQC7GQD70QC/AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_24_1202_1314_1511"
+share_code = "HIBhvN8ZAOGihx0dGEGgS70eCYHRPYoMDBARvIcdEECw9J0QFLCxvcgZD+FBkj0ZHCAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_25_1210_1303_1512"
+share_code = "HlHADhMLFDHxLFMPCUAQx08LBDDwvLkLCdDQwccJDDCQuZwJC8HwLL8QDLAQvPQJDNAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_26_1217_1711_2203"
+share_code = "FvHjpUoKJ9HD41MnC6NBa+MQCELCaoscJXPyb4scF3ITYkYlJcJRan4lCDHT9UclJWEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_27_1401_1508_2103"
+share_code = "EZCg2RoTFIEROCMTCaBx9TAPE2AB9jQQE4FACL0TDLFgC8YQDLGQDckQDdFQEdURDTAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_28_1516_2208_2504"
+share_code = "JlISBmIlJbBi9FIhIeIyBhwOJoBR9GglJtJCG10bDpKCR2UhIcIxR9sjIYHiuRsdGbAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_29_1302_1403_1407"
+share_code = "ApEAOBITAYDA3ZcOCVBw5b0OE2BQ5skPDECQ9dEPDWAR9jcUE8FxTEkQFKGQCtkQDbAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_30_1109_2203_2304"
+share_code = "EZBxyV4MFbDxy2ENFhAR0WITFqAg9JwPCUDA9p0WCYHRCzQQFbFwD70RDBFATcQUDNAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_31_1201_1202_1602"
+share_code = "AHCgxysNAOCQ4UUOBBBg4ogOCCCA9J0PCUDQ9bMPC9Aw/rkQC7GQDrwQC+HAD8EQDPAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_32_1101_1202_1203"
+share_code = "AHCgyQsMAJAQ2j0OCBAQ4YEOCSDQ4p0PCxAw8bMPC0Bw9rsQC7HAC7wQC+HQD8cQDPAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_33_1211_1711_1712"
+share_code = "JsKU7VYiGGPEzlQmI8TiB+0eIcRiKPYRJERkBh4iI2QEIBIjIsRUR0UiJjRUFRUhJmIC"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_34_1205_1216_1711"
+share_code = "JBGSBjsbAGHS21IPEEJgD/QkITHgiuEkG2FyERMhJOFSSBMfHYKyRkUhIbKxDxEYDqAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_35_1114_1315_1511"
+share_code = "HWHhxN8eHSHR5OceHlER4+oeHiGB4OkeHhAx9OoPGBGhiukeHoFR6+AcHkFA6/QeHmAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_36_1109_1412_2602"
+share_code = "EZBhyb0NERBx0SoVEqCh9C8PEkHwBZcQE4EBOzATFbFxilcYGKEgEL8RDAFA3MQdDMAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_37_1314_2301_2404"
+share_code = "HCFhyFEdA0By9h0OGTLgWpwQDwBAvHMmGaAi/FoTCdDB41UYE6DR9NQYJqKiR3QkGXAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_38_1413_2501_2504"
+share_code = "BMKjaVcZHqJRi5gaC1JDuzUcJKNCBEshFDOCBTkhDkPjB1IhD2OBH/UiEOJCzU0PFYEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_39_2203_2302_2406"
+share_code = "FcLgMjgjGiFR52EPFhAQ8XQPGiCA9KUPCkCQ9qoPCmCw+KwPCoDA/LMPC8Aw/7wPC/AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_40_1114_2105_2304"
+share_code = "FQHxNt0PJUBS31IPCWHRC9MMGJFANuAJJdCB9GIYHUExlWIPDGGRigslGIGg1N8dDkAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_41_1316_1709_1710"
+share_code = "IbBh68cOHMDg7JcPHxAh8fIPGSDR8p0PGWDh9p4bC6FA+bQfDJEwPtQTDeFA1NsdDkAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_42_2105_2203_2208"
+share_code = "JkEiS1UWFYHiaFgYJaGBimEZFlISBhsgIWKyExwhITLBHjghFeGR3FkdIcHQlfQTD4AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_43_1202_1305_1307"
+share_code = "AZBw2QoOATBQydsODjFAAtYQETAA5MoMDiDhUwwFCTBwl8kPDlDh1gMRDAAhygIPDVAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_44_1111_1201_1211"
+share_code = "AWKSN2wWF4HCxS0NFUKCW0kPGSES44IQHEFy9bgQGmHi958XDIJhi7cZDKLRar4XFJEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_45_1512_2105_2504"
+share_code = "JbBRvewbJZJiE1IhJbCQ9OgMIRKyWBMdG7GRV1cUIcLAJucODoJyJgMPJUKCHB4hHeAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_46_1203_1206_1315"
+share_code = "HaLgNwsTADHgDNsVDnEQlZcEJqBh2ZMTDDCh9DsPE0Gxk1cQDMGgENkTERIAauEmJmAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_47_1203_1501_1502"
+share_code = "AUKxNyUKA4JT3B4KCFHRysoKHnHB9/cLDUFBYegPHoLBN/UeD7GBYZkPEHFDflwLDUEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_48_1105_1107_1407"
+share_code = "AABQ7yAOAPBw9JcPCUBw9b0PC1DQ9sgQDCHwAs8QDTGQA9kQDaGwCt8QDbHwC+AQDuAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_49_1203_1315_1503"
+share_code = "AhBg8gsPHSDi9GYPJkFiAmkQCSFwO5cTE7ERlTEZGVExxJMcE0Fh2zYdDbKwavEmD6AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_50_1204_1415_1503"
+share_code = "AjFiCgkdAKHC2h0YEKCA1L8QBmEgivYJBnAg9NQPEUACv14HCNAxfQYlE+FhkzYIGTAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_51_1115_1408_2206"
+share_code = "IcFQ3CEMIJCy0R0dFkAy9gYMD5BR9JUZD1FCtwMdFkCQ0MYUG4By0QYPEBGgacYUHYAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_52_1216_1417_1418"
+share_code = "JBKCPiwiI/KyRVIOI2KCOTEkI7JCMy8IDrJgOI0kDrJSMkckI2IiNUUlJKBg5YglI6AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_53_1403_1705_1707"
+share_code = "F/MClx4dBZI0yx8fDrIz85cRB0KC9vMOJ5LCmZILHwKywfgQDrMzOLsLFXJi+O0HDYIC"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_54_1303_1306_1404"
+share_code = "AbAw4x0OATBg5E8OBEDw9JcPCUBw9bMPC1Aw9r0PC2HQAsIQDLEgC8kQDMGQDNYRDRAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_55_1217_1418_2404"
+share_code = "JlDC5UgOFWAS5m4PJCCx8lUPCUBw9JcPCmFBCDMTE7ExO1cZFVFwutkbDaKQat4mDqAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_56_1312_2204_2702"
+share_code = "F4Ax8XAUFoHROFoQF7DBswQYGGFwh/ETFkGRMwQYD2FAfPQLEzGBM4UVFpGRhVkQFLAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_57_1109_1201_1601"
+share_code = "EUBwxioMAGCQ0UUNBhBg3noPCWDA9pwPCYDQ+Z0QE6FBCzQQC7GQDrkQC+HQD8QQDPAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_58_1303_2301_2401"
+share_code = "AZAw3jcOAzCQ408OBEDw5JcPCRBw8rMPCyDA9LwPC0DQ9cEPDGAQ9sIQDLEgC8kQDMAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_59_1203_1206_1305"
+share_code = "AXFQVwsTALHgEN4TERIBagwJDnASl2sTEzIwZlEFDxFBk5MmE7Cy4TcmEGLBajEPFUAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_60_1401_1608_1610"
+share_code = "AZCh6owOHKDR9I8PGEDx9c8QHHHwB4YTCbFwO5ccFUFxxFcWC5Fg1LYdDUGw3OkdDsAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_61_1217_2206_2404"
+share_code = "FeASl2wmIKGyilIVE1Cy9gYPD0BipAYPFUBx8TsTIDFAV6QmG6GhlboPGBKhBDMVJlAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_62_1602_2501_2601"
+share_code = "BPKhEDwNA5Gxh5YQETKhC/cQEPGBh/IQEDHx2PIRELKCDwwKDFEx/tgQDEExyv4QEUEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_63_1313_1314_1412"
+share_code = "GFCxuMYMGyLRUo4nGEDh48gOHDCB9b8PG3Dw94sPCICw+JIbIKEiDgIQCuGg1LUdC0AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_64_1403_1404_1701"
+share_code = "ApHBzh4mA8Hx5lkPBlGR54wPCmFx9ZgQClGR97QQDIFB+rkQJJEj/jMQDdIxBsQRDYEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_65_1106_1107_1407"
+share_code = "AGBglyALANBw4NkMDtABlwoPD1EwCvQRDDDQ+N8PDRDwyfMMDZBg/fQPDxDQvdkPDVAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_66_1406_1701_1711"
+share_code = "JaGR2iAOA5PxU1wmBsGx7GwPB7Gx7YQPCcEx85gQCiFy9lgQFmJyBjcRFFJhB8sRDWEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_67_1105_1116_1405"
+share_code = "AaDi2SANAJBQ21ojBWCg35cNCfFxAzEQEzERCFcQFYFxO5MTGbEy6BEeIYEQB8oQDHAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_68_1116_1414_1511"
+share_code = "IkAB9N8PH2Ci9iMQIoExCOITHrEgipcYCqFA+aQfHJIRHsEhHOKhalkdFUGS1B0WD4AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_69_1204_1416_1503"
+share_code = "IsAQriYLAEDAtUgLImBCtyQLBoAgu34fB1DwwpoMCTCwxJ4MCXDwzKcNChCA0qsNCjAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_70_2204_2503_2702"
+share_code = "F6EBSnMNF5Ah2XwVE5ExWTMVFKCB9EgPC0Ax9jUPGPBB/4QQGIFRCIUQDKGQC8kQFLAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_71_1416_1701_1702"
+share_code = "I8ERhDEnA6HxmNwMJvHC9wcQGiIyWAcKGnIxDfMHD7Gy1Q0PD8GxhNUmD+PCa1gHB7EB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_72_1309_1314_1417"
+share_code = "AYGRuMYeImHB5sgkHBKAUo4nCEDg450OCTDR9J0PGUDR9p4dGbHh258QGrHB1KwdG0AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_73_1116_1401_1511"
+share_code = "AYGiOCAhHdDy9CMPIkAy9mgPHmEhiuIYCaFw26QdGrGx+asfHJER1MEdDEAQpMEQE4AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_74_1104_1202_1311"
+share_code = "AVKhSgUVFJHx2pgOFJICOTEUFIISOzQQFEEx9coQDVGR98sRDYKhCdIUDrIRTdYVDsEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_75_1314_1511_2203"
+share_code = "HEJhWt8ZFSHiqx0YHaBBnD0dD8JBMoocCYLBMmEYJHJxWocmE6FSPWoWHBGCkkcdD0AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_76_1213_1407_1413"
+share_code = "HcFR17EMAsAC9B0OD1GQM34PD5BAfs0LDtFgEOYJHaBB9gsZC1HQCs0JDqFRitcTDNAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_77_1407_1415_1704"
+share_code = "BGEh8iEQIRGR85gQCiFx984QDWHR+dAQDYHx+toQDpKTA1MRJiPBB+YhD2JRDecRD8EB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_78_1310_1609_1612"
+share_code = "G6FC9RoPJ6LRNN8QHGKSujQoJSNCc9wWHnKxlJgbEHFB9+snFqJylrsaEDEh8+oPJ5EB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_79_1110_1111_1707"
+share_code = "FTIBHGsPFGDi9FIYGaJQR/YhIeHgLOAgJ2KyGzgPDkICBlASDcDy3xwhITKyR3sYIaAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_80_1101_1314_1511"
+share_code = "HXJi3OAZAaITPh4eHkJDyQMeHbKBiMINEJJCDIUhDSES+pMZFELSi58QGkLhk8oRGbEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_81_1203_1306_1308"
+share_code = "ATBg4xgOAECw5FIOBdAg8X0PB0DQ9JcPCVBw9b0PC2DQ9sgQDCGAC8kQDLGQDNsQDuAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_82_1205_1603_1604"
+share_code = "AADQ0S0NAhHAWmgOBqCA6owYCKHA050dCTHQ+L0UGNFBaYQWDJFg1MYdDEGQ3MkdDcAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_83_1105_1203_1209"
+share_code = "EaGALwUSAPCw4dsQDcGQDJcJDXARyhAOBBAR9AMQDXFhAgMMDWBg2dERDABh9A0EDBAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_84_1202_1213_1412"
+share_code = "HALRoQsNHHESyDAUE4LxOZ4WCqHT4gMPIREh47QQDEEx97sZDKKhi74RDLLiDIUeG8EB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_85_1310_1705_2206"
+share_code = "A6Ax9BkPIECw9pcYE6ExijMbG6JwA8YgDDJgBskgDGGgacoWDZEQzNEcFMGh1EodE0AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_86_1115_1304_2206"
+share_code = "ITBQ9BQPIECx9TMPE2Ax9lcUFcFwusYbDKJgA8kgDDKgBtEgDWERzEocFMGh1FodD0AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_87_1217_1703_2404"
+share_code = "FUAS2WwPA2ASpFITJrCi9DgND5FAO/EmJKFwV8EJE3JgR/EmGeFQV8ETEzFhM9QVHVAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_88_1310_1411_1703"
+share_code = "ERCR0VwPA0AQ9JcPE1AB9jAPE2ExCDMQFIGBO0gTDLFACsQQDLFgC8YQDNGQDckRDRAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_89_1401_2201_2704"
+share_code = "AwBQ0RoNHhHgOpUPE0BB9DQPFVBx9oIfGIEg+MQQDKFAzMYcDMFg3MkdDMGQPs0bDaAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_90_1209_1409_2102"
+share_code = "EYGAOCINEeBQ9ZcPCWBx9jAQE4EBCDETE7ExOzMQDLFgC8YQDcFQDNURDQFwENkRExAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_91_1202_1602_2601"
+share_code = "AGCghisIA2CwneoJDtGgaekWDpGQTfQdD0FB1OcYDKGQiskZDVEQldEfDYAA9sYLDPAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_92_1404_1418_1711"
+share_code = "JGGQOx0RJAKCRR0hIOFxAwYPEEIyXkUYEqLiBh4YB6DSlzggGUIwB/QZJDJyRwQgEGAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_93_1411_1506_1513"
+share_code = "FkHBmCoiH+PTH1MRJWHh0ukQCEPRUsoRDWJR1dIgFwKigy0IFcGBfsoVD4KB1cYQEFEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_94_1216_1217_1417"
+share_code = "JCOzM20UI3PDUD8lJPHj128lJ2PjRzAQI0Hz9SgQGlMiOZMkFINCSDUlGXJCDIURJLEB"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_95_2204_2207_2503"
+share_code = "IkAh9HAUF7EiSyUYF6GxikgZFFGC6BseGIJRE4UhIeLCHhwjE5KBOVkQFaGSClsTD6AA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]
+
+[[deck]]
+name = "cold96_96_1114_1210_1411"
+share_code = "FZDB0N0NFBDx0eAeEnDA9JwPCUDB9kgPFGGBEYEUG9Fwab0WDJFA1MQdDEFg3MYdDMAA"
+weight = 1.0
+tags = ["universal", "tier-D", "cold-96"]

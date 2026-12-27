@@ -15,18 +15,18 @@ Authoritative operational guide for AI agents and engineers working on **Retaim 
 | --- | --- | --- |
 | `ts/src/compiler/` | Real-AST `.gts` → Rust AOT compiler (157 chars, 1,220 entities, 3,520 skills, 12 ext, 391 `$` queries, 807 filters, 2,266 hooks, `static_sem{_v9}.bin`, `gts_bus{_v9}.bin`, `gts_ir_tokens.bin`) | `export_gts_ir.ts`, `op_semantics.ts`, `emit_registry.ts`, `emit_hooks.ts`, `analyze_semantics.ts`, `emit_gts_ir_tokens.ts` |
 | `crates/retaim-build-info` | Pure-Rust build provenance (`git_sha`, `build_utc`) | `src/lib.rs`, `build.rs` |
-| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `ContStack`, zero per-card `official_id ==` hacks, zero-alloc `legal_actions_into` & `clone_into`), 122-action 5-bank bijection (`MAX_LEGAL_ACTIONS = 80`), L1d LUT (`<= 21 KiB`) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2448`, `GLOBAL_FEAT_DIM = 144`, `DENSE_VOCAB_SIZE = 5400`, `VOCAB_SIZE = 8192`), 32 frozen threat buckets, share-code codec, 8 TOML pools (`23,692` decks) + `mutate_deck` | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs` |
+| `crates/retaim-core` | Pure-Rust `v2` EventBatch micro-kernel (`GameV2`, `ContStack`, zero per-card `official_id ==` hacks, zero-alloc `legal_actions_into` & `clone_into`), 122-action 5-bank bijection (`MAX_LEGAL_ACTIONS = 80`), L1d LUT (`<= 21 KiB`) 96-token Core-32+Context-64 encoder (`ACTOR_OBS_DIM = 2448`, `GLOBAL_FEAT_DIM = 144`, `DENSE_VOCAB_SIZE = 5400`, `VOCAB_SIZE = 8192`), 32 frozen threat buckets, share-code codec, 9 TOML pools (`23,788` decks incl. `cold_96.toml`) + `mutate_deck` | `src/v2/`, `src/action.rs`, `src/encoder.rs`, `src/deck_pool.rs`, `src/share_code.rs`, `src/search.rs` |
 | `crates/retaim-proto` | Compiled `proto/*.proto` (`prost` + vendored `protoc`), HTTP+SSE `ServerBotClient`, `RoomCleanupHandle`, `fetch_game_log`, `dice_opt.rs`, two-pass `ShadowSession` delta reconstructor (`0.0 ULP` parity), `proto_stdio_bot` | `src/bridge.rs`, `src/client.rs`, `src/session.rs`, `src/dice_opt.rs`, `examples/proto_stdio_bot.rs` |
 | `crates/retaim-search` | Zero-Burn/Proto search: `SearchEvaluator`, `generated_cli` (SSOT `schema/model_spec.toml`), `opp_card_prior.rs` (`OT Tech-Swap` + EB + `RETAIM_LIVE_META_OVERLAY` 60s hot-reload), `mps_prior.rs`, `MatchEvalCache`, `SearchExitTarget`, `find_forced_lethal_line`, Gumbel SO-ISMCTS + blind Bayesian det + `depth=3` opp-lethal guard + `9-ply` POR+CDCL lethal DFS | `src/evaluator.rs`, `src/generated_cli.rs`, `src/opp_card_prior.rs`, `src/mps_prior.rs`, `src/search_nn.rs` |
 | `crates/retaim-infer-metal` | Native Apple Silicon Metal inference (FP16 weights/arena, zero Burn dispatch, auto-dispatches `v6`/`v7`/`v9` `MetalRetaimV9`) | `src/engine.rs`, `src/weights.rs`, `src/model_v6.rs`, `src/model_v7.rs`, `src/model_v9.rs` |
 | `crates/retaim-env` | Zero-`burn` shared RL env (`RustBatchEnv`, L1d BF16 packing), deck resolver, exact alternating-turn `mg_gae` / `z_targets` / KataGo EOR / HL-Gauss 31-bin targets | `src/vec_env.rs`, `src/rl_targets.rs`, `src/decks.rs` |
-| `crates/retaim-py` | Excluded PyO3 (`abi3-py311`) extension exposing GIL-free `PyBatchEnv`, `PyBatchBlindSearch`, `compute_gae_eor_hl_targets_ptrs`, share-code/legality helpers (`singleton_card_ids`, `encode_share_code_strict`), static LUTs | `src/lib.rs`, `src/blind_search.rs`, `Cargo.toml` |
-| `train/` | `uv`+`maturin` PyTorch >=2.7 (2.9+ Blackwell) trainer (`model.py` v6, `model_v7.py`, `model_v9.py` v9-Base/Deep, `pfsp.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `sliced_muon.py`, `sliced_soap.py`, `verify_parity.py`), `scripts/{forge_v9,fast_val_v9,rebake_gts_ir,blind_exit_v8,conquest,deck_forge}.py`, `tests/` | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/`, `train/scripts/` |
-| `crates/retaim-ai` | Pure-inference Burn 0.22 + native Metal `v6`/`v7`/`v9` (`--native-metal`), fail-closed `SafetensorsStore` + `verify-parity`, `SerializedLog -> GameV2` hydrator (`analyze`, `puzzle-mine`, `eval-replays`), `arena`, immutable single-weight dynamic-slot `koth` (Option B-Lite, cap-4 blind-box `flock`) | `src/main.rs`, `src/model.rs`, `src/model_v7.rs`, `src/model_v9.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/koth.rs`, `src/replay.rs` |
+| `crates/retaim-py` | Excluded PyO3 (`abi3-py311`) extension exposing GIL-free `PyBatchEnv`, `PyBatchBlindSearch`, `PyMpsPrior`, `compute_gae_eor_hl_targets_ptrs`, share-code/legality helpers (`singleton_card_ids`, `encode_share_code_strict`), static LUTs | `src/lib.rs`, `src/blind_search.rs`, `src/mps_py.rs`, `Cargo.toml` |
+| `train/` | `uv`+`maturin` PyTorch >=2.7 (2.9+ Blackwell) trainer (`model.py` v6, `model_v7.py`, `model_v9.py` v9-Base/Deep, `pfsp.py`, `deferred_mc.py`, `health_gate.py`, `cuda_arena.py`, `sliced_muon.py`, `sliced_soap.py`, `verify_parity.py`), `scripts/{forge_v9,forge_ultimate,card_grounding,fast_val_v9,rebake_gts_ir,blind_exit_v8,conquest,deck_forge}.py`, `tests/` | `train/pyproject.toml`, `train/mise.toml`, `train/retaim_train/`, `train/scripts/` |
+| `crates/retaim-ai` | Pure-inference Burn 0.22 + native Metal `v6`/`v7`/`v9` (`--native-metal`), fail-closed `SafetensorsStore` + `verify-parity`, `SerializedLog -> GameV2` hydrator (`analyze`, `puzzle-mine`, `eval-replays`), `arena`, `stdio-bot`, immutable single-weight dynamic-slot `koth` (Option B-Lite, cap-4 blind-box `flock`) | `src/main.rs`, `src/model.rs`, `src/model_v7.rs`, `src/model_v9.rs`, `src/checkpoint.rs`, `src/inference.rs`, `src/arena.rs`, `src/stdio_bot.rs`, `src/koth.rs`, `src/replay.rs` |
 | `crates/retaim-bench` | Raw + encoded rollout benchmark & `Search(d=2)` sanity check | `src/main.rs` |
 | `crates/retaim-diff` | Zero-ignored-fields parity harness: `v2-upstream` (`190/190` Vitest traces) & `v2-fuzz` (`--real-dice`, `--always-omni`) | `src/main.rs`, `src/v2_diff.rs`, `tests/diff_parity.rs` |
-| `crates/xtask` | Automation (`verify` incl. `check-spdx` & `codegen --check`, `codegen`, `ladder`, `ingest-live`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync [--apply]`) | `src/main.rs`, `src/ladder.rs`, `src/ingest_live.rs`, `schema/model_spec.toml` |
-| `ts/` | Canonical JSON serializer, Vitest capture, strict TS oracle worker, Layer 4/4.5 E2E | `ts/src/canonical.ts`, `ts/src/capture/`, `ts/src/oracle/worker.ts`, `ts/src/e2e_proto/run_e2e.ts` |
+| `crates/xtask` | Automation (`verify` incl. `check-spdx`, `check-agents`, `codegen --check`, `codegen`, `ladder`, `ingest-live`, `check-upstream`, `check-decks`, `import-manifest`, `regen-share-ids`, `sync [--apply]`) | `src/main.rs`, `src/ladder.rs`, `src/ingest_live.rs`, `schema/model_spec.toml` |
+| `ts/` | Canonical JSON serializer, Vitest capture, strict TS oracle worker, Layer 4/4.5 E2E & cross-version `dual_arena.ts` | `ts/src/canonical.ts`, `ts/src/capture/`, `ts/src/oracle/worker.ts`, `ts/src/e2e_proto/{run_e2e,dual_arena}.ts` |
 
 ---
 
@@ -51,27 +51,29 @@ Always build/run inference & benchmarks with `--release` (or `--profile release-
 Training is 100% PyTorch CUDA in `train/`; invoking `retaim-ai train` exits non-zero.
 
 ```bash
-cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine|eval-replays> [OPTIONS]
+cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays> [OPTIONS]
 ```
 
 - **Presets**: `m4` (`128/4/3`), `m4-pro` (`192/6/4`), `l4` (`256/8/4`), `cpu` (`64/4/2`). Arch flags (`--d-model`, `--heads`, `--layers`, `--ffn-mult`, `--actor-h3-blocks`, `--critic-h3-blocks`, `--relu-sq`) auto-load from `.safetensors` and fail fast on mismatch.
 - **Shared search flags**: SSOT in [schema/model_spec.toml](./schema/model_spec.toml) → `crates/retaim-search/src/generated_cli.rs` (see `schema/model_spec.toml` or `retaim-ai koth --help`; only `koth` supports `--help`). Optional env `RETAIM_LIVE_META_OVERLAY=<path.toml>` hot-reloads sanitized deck priors (60s mtime) without mutating tracked `decks/live_meta.toml`.
 - `eval`: `--preset`, `--decks`, `--checkpoint`, `--precision <f16|bf16|f32>`, `--native-metal`, `--games 32`, search/arch flags.
 - `bot`: `--preset`, `--server`, `--room`, `--name`, `--deck-code`, `--decks`, `--checkpoint`, `--precision`, `--native-metal`, `--heuristic`, `--private` (also sets `watchable: false`), `--loop`, `--duration-mins`, `--log-dir`, `--no-match-logs`, search/arch flags (`--search-sims 0`).
-- `arena`: `--preset`, `--ckpt-{a,b}`, `--decks{,-a,-b}`, `--games 64`, `--workers`, `--seed 42`, `--precision`, `--native-metal`, `--no-ledger`, `--raw-tactical-{a,b}`, `--c-puct`, `--deadline-ms`, `--out`, per-side search/arch flags (`-{a,b}`). Reports `paired_score_ci_95` / `paired_elo_ci_95`.
+- `arena`: `--preset`, `--ckpt-{a,b}`, `--decks{,-a,-b}`, `--games 64`, `--workers`, `--seed 42`, `--precision`, `--native-metal`, `--no-ledger`, `--raw-tactical-{a,b}`, `--legacy-search-{a,b}`, `--c-puct`, `--deadline-ms`, `--out`, per-side search/arch flags (`-{a,b}`). Reports `paired_score_ci_95` / `paired_elo_ci_95`.
+- `stdio-bot`: JSON-RPC stdio player for cross-version `ts/src/e2e_proto/dual_arena.ts` (`--checkpoint`, `--preset`, `--precision`, `--native-metal`, `--heuristic`, `--raw-tactical`, `--legacy-search`, `--threads`, `--seed`, search/arch flags).
 - `koth` (immutable single-weight dynamic-slot server; hot-reload removed; macOS blue-green `launchd` ops in `scripts/koth_launch.sh` & [docs/KOTH_LAUNCHD.md](./docs/KOTH_LAUNCHD.md)): `--preset`, `--slots`, `--slot`, `--max-rooms`, `--caps-file`, `--instance`, `--keep-alive-at-zero`, `--checkpoint`, `--checkpoint-template`, `--tag`, `--deck-code`, `--deck-label`, `--server`, `--runs-dir`, `--search-worlds 32`, `--search-sims 128`, `--search-max-actions 16`, `--precision`, `--native-metal`, `--hide-deck`, `--hide-deck-slots`, `--reveal-deck`, `--streak-blind-threshold 6`, `--max-blind-box-rooms 4`, `--keep-forfeit`, `--forge-decks`, `--max-dup-trios 1`, `--names-json`, `--share-id-json`, search flags.
-- `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--precision <f16|bf16|f32>] [--tol 1e-4]`.
+- `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--precision <f16|bf16|f32>] [--native-metal] [--tol 1e-4]` (`--native-metal` requires `--precision f16`, default `--tol 2e-2`).
 - `analyze`: `<replay.json> [--checkpoint <path>] [--native-metal] [--precision] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]`.
 - `puzzle-mine`: `<file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>] [--md-out <md>] [--names-json <CHS/names.json>]` (pure-CPU multi-ply forced-lethal miner, PII-stripped).
-- `eval-replays`: `<file_or_dir> --checkpoint <path> [--native-metal] [--precision] [--max-files 200] [--min-round 1] [--out <json>]` (reports Brier/BSS/log-loss/10-bin ECE, unique-match top-1/top-3, plus `r1_2_behind` & `r5p` calibration slices).
+- `eval-replays`: `<file_or_dir> --checkpoint <path> [--native-metal] [--precision] [--max-files 200] [--min-round 1] [--date-from <YYYYMMDD>] [--oldest-first] [--out <json>]` (reports Brier/BSS/log-loss/10-bin ECE, unique-match top-1/top-3, plus `r1_2_behind` & `r5p` calibration slices).
 
 ### PyTorch Trainer & Strategy Scripts (`train/`)
 ```bash
 cd train && mise install && uv sync
-uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai
+uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai --arch v9 --layers 8
 uv run python -m retaim_train.train --preset blackwell-v9-deep --save ../checkpoints/pt_bw_v9_deep_l8
 ```
 - **Key Presets**: `cpu`, `l4`, `blackwell`, `blackwell-384`, `blackwell-384-l6`, `blackwell-512`, `blackwell-v6`, `blackwell-v7` (`sliced-soap`, `ppg_every=4`), `blackwell-v9-{fast,base,deep}` (**Arm B locked**: `arch=v9`, `sliced-soap`, `ffn_mult=2`, `use_gts_ir_net=False`, `use_block_attnres=False`, `wsd`). Use `--help` for full flag list.
+- **`train/scripts/{forge_v9,forge_ultimate,card_grounding}.py`**: CRN-batched `SQRE` + `PyMpsPrior` deck evolution & restart-safe Blackwell orchestrator (Stages 1A→2B) with v7.3 card grounding.
 - **`train/scripts/conquest.py`**: Bo3/Bo5 Ban-1 Conquest DP & Double-Oracle Nash (`--games-per-pair 64`, `--eb-shrink-k`, `--field-regret`, Pareto counter-preserving truncation).
 - **`train/scripts/deck_forge.py`**: Mode 1 `refine` (Day-0 `+3.0 pp` gate) & Mode 2 `build` (from-scratch builder using `native.singleton_card_ids()`, reporting `seat_0_wr`/`seat_1_wr`/`mean_round`).
 - **`train/scripts/blind_exit_v8.py`**: Phase B3 blind `SoTree` ExIt via `PyBatchBlindSearch`.
@@ -81,14 +83,15 @@ uv run python -m retaim_train.train --preset blackwell-v9-deep --save ../checkpo
 ## 4. Verification & Upstream Sync Workflows
 
 ```bash
-# Pure-Rust workspace verify (fmt, clippy -D warnings, tests, check-spdx, codegen --check, UPSTREAM.toml, decks/*.toml)
+# Pure-Rust workspace verify (fmt, clippy -D warnings, tests, check-spdx, check-agents, codegen --check, UPSTREAM.toml, decks/*.toml)
 mise run verify          # wraps: cargo xtask verify
 
-# TypeScript typecheck & Python ruff + unittest (note: cargo test skips Metal GPU tests by default via #[ignore])
+# TypeScript typecheck/tests & Python checks (note: cargo test skips Metal GPU tests by default via #[ignore])
 mise run typecheck       # wraps: npm --prefix ts run typecheck
-mise run verify-py       # wraps: train/mise.toml ruff check (retaim_train scripts tests) + unittest
+mise run test-ts         # wraps: npm --prefix ts test (CI exports target/gts_ir.json + RETAIM_REQUIRE_GTS_IR=1)
+mise run verify-py       # wraps: train/mise.toml (retaim-py fmt/clippy + ruff + unittest)
 
-# Multi-layer TS oracle parity + Layer 4/4.5 Live Protobuf Wire E2E (requires built vendor/genius-invokation)
+# Multi-layer TS oracle parity + Layer 4/4.5 Live Protobuf Wire E2E (also: bridge-hidden, bridge-set-cover)
 mise run parity && mise run e2e && mise run bridge-parity
 
 # Upstream sync (dry-run vs apply)
@@ -114,7 +117,7 @@ Run ignored Metal GPU parity/bench tests in `crates/retaim-infer-metal` **only w
 
 ## 6. Research Chronicle & Multi-Agent Handoff
 
-- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`), Master Ledger, Maintainer Baton, TOC; native sub-issues (`#1..#9, #13, #17, #18`) = audits/logs/RFCs. Never duplicate narrative prose across `ROADMAP.md` and `#4`.
+- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`), Master Ledger, Maintainer Baton, TOC; native sub-issues (`#1–#3, #5–#9, #13, #17, #18`) = audits/logs/RFCs. Never duplicate narrative prose across `ROADMAP.md` and `#4`.
 - **Cold-Start / Takeover**:
   1. `ROADMAP.md` + `git HEAD` own routine session state — read `ROADMAP.md` and `#4` body & tail 2 comments (`gh issue view 4 --json updatedAt,body`) + sub-issues (`gh api repos/piovium/retaim-invokation/issues/4/sub_issues`) when taking over or checking milestones.
   2. Reconcile `git log <baton_sha>..origin/main` — **git `HEAD` overrides a stale Baton**. Absorb unlogged commits or `runs/chronicle_drafts/`.

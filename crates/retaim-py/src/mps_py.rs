@@ -60,7 +60,11 @@ fn parse_chars_3(chars: &[u32]) -> PyResult<[u32; 3]> {
     Ok(team)
 }
 
-fn validate_kept_legal_for_team(team: [u32; 3], kept: &[u32], inner: &CachedMpsPrior) -> PyResult<()> {
+fn validate_kept_legal_for_team(
+    team: [u32; 3],
+    kept: &[u32],
+    inner: &CachedMpsPrior,
+) -> PyResult<()> {
     if kept.is_empty() {
         return Ok(());
     }

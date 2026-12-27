@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Workspace automation (`cargo xtask <cmd>`):
-//   - check-decks    : validate decks/{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}.toml
+//   - check-decks    : validate decks/{meta,classic,community,focus_linnea,live_meta,cold_96,universal,universal_v6,v6_curriculum}.toml
 //   - check-spdx     : verify AGPL-3.0-or-later SPDX headers across .rs/.ts/.py sources
+//   - check-agents   : verify AGENTS.md exists and stays strictly < 20,000 bytes
 //   - check-upstream : verify UPSTREAM.toml metadata, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs
 //   - regen-share-ids: regenerate crates/retaim-core/src/generated_share_ids.rs from vendor share_id.json
-//   - verify         : run fmt, clippy (-D warnings), workspace tests, check-spdx, codegen --check, check-upstream, check-decks
+//   - verify         : run fmt, clippy (-D warnings), workspace tests, check-spdx, check-agents, codegen --check, check-upstream, check-decks
 //   - sync           : print (or with --apply, run) the 1-command submodule + UPSTREAM.toml + proto sync
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +21,11 @@ mod ingest_live;
 mod ladder;
 
 use retaim_core::REGISTRY_V2;
-use retaim_core::deck_pool::{DeckPool, verify_deck, verify_deck_parts};
+use retaim_core::deck_pool::{DeckPool, verify_deck, verify_deck_parts, verify_deck_strict};
 use retaim_core::share_code::{contains_block_word, decode_share_code, encode_share_code};
+
+const AGENTS_MD_MAX_BYTES: u64 = 20_000;
+const COLD_96_EXPECTED_DECKS: usize = 96;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -36,15 +40,16 @@ fn print_usage() {
     eprintln!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n  \
-           check-decks              Validate decks/{{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}}.toml via verify_deck\n  \
+           check-decks              Validate decks/{{meta,classic,community,focus_linnea,live_meta,cold_96,universal,universal_v6,v6_curriculum}}.toml\n  \
            check-spdx               Verify AGPL-3.0-or-later SPDX headers across .rs/.ts/.py files\n  \
+           check-agents             Verify AGENTS.md exists and stays strictly < 20,000 bytes\n  \
            codegen [--check]        Generate Rust/Python/TS schema & CLI tables from schema/model_spec.toml\n  \
            ladder [--ledger P]      Compute multi-anchor MLE Bradley-Terry Elo ladder + 95% CIs from runs/ledger.jsonl\n  \
            ingest-live [opts]       PII-sanitized KOTH overlay/hotlist ingest + card-conditional Delta-V Markout radar\n  \
            import-manifest <in> <out> Merge decks.zip curated JSON + v7.3 pools into a verified TOML pool\n  \
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
-           verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-spdx, codegen --check, check-upstream, check-decks\n  \
+           verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-spdx, check-agents, codegen --check, check-upstream, check-decks\n  \
            sync [--apply] [--rev R] Print (or apply) submodule + UPSTREAM.toml + proto/ sync workflow"
     );
 }
@@ -60,6 +65,7 @@ fn main() -> ExitCode {
     let res = match cmd {
         "check-decks" => check_decks(&root),
         "check-spdx" => check_spdx(&root),
+        "check-agents" => check_agents_md_size(&root),
         "codegen" => codegen::run_codegen(&root, &args[1..]),
         "ladder" => ladder::run_ladder(&root, &args[1..]),
         "ingest-live" => ingest_live::run_ingest_live(&root, &args[1..]),
@@ -88,10 +94,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Validate every deck in `decks/{meta,classic,community,focus_linnea,live_meta,universal,universal_v6,v6_curriculum}.toml`.
+/// Validate every deck in `decks/{meta,classic,community,focus_linnea,live_meta,cold_96,universal,universal_v6,v6_curriculum}.toml`.
 fn check_decks(root: &Path) -> Result<(), String> {
     let mut total_checked = 0usize;
     let mut univ_v6_pool: Option<DeckPool> = None;
+    let mut cold_96_pool: Option<DeckPool> = None;
+    let mut reference_trios: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let mut reference_decks: BTreeSet<([u32; 3], [u32; 30])> = BTreeSet::new();
 
     for rel in [
         "decks/meta.toml",
@@ -99,15 +108,26 @@ fn check_decks(root: &Path) -> Result<(), String> {
         "decks/community.toml",
         "decks/focus_linnea.toml",
         "decks/live_meta.toml",
+        "decks/cold_96.toml",
         "decks/universal.toml",
         "decks/universal_v6.toml",
         "decks/v6_curriculum.toml",
     ] {
         let path = root.join(rel);
         let pool = DeckPool::from_file(&REGISTRY_V2, &path)?;
+        let is_ref_pool = matches!(
+            rel,
+            "decks/meta.toml" | "decks/live_meta.toml" | "decks/v6_curriculum.toml"
+        );
+        let is_cold_96 = rel == "decks/cold_96.toml";
         for deck in &pool.decks {
             verify_deck(&REGISTRY_V2, deck)
                 .map_err(|e| format!("{rel}: deck `{}` failed verify_deck: {e}", deck.name))?;
+            if is_cold_96 {
+                verify_deck_strict(&REGISTRY_V2, &deck.characters, &deck.cards).map_err(|e| {
+                    format!("{rel}: deck `{}` failed verify_deck_strict: {e}", deck.name)
+                })?;
+            }
             let code = encode_share_code(&deck.characters, &deck.cards)
                 .map_err(|e| format!("{rel}: deck `{}` share encode failed: {e}", deck.name))?;
             if contains_block_word(&code) {
@@ -124,12 +144,53 @@ fn check_decks(root: &Path) -> Result<(), String> {
                     deck.name
                 ));
             }
+            if is_ref_pool {
+                let mut trio = deck.characters;
+                trio.sort_unstable();
+                let mut sorted_cards = deck.cards;
+                sorted_cards.sort_unstable();
+                reference_trios.insert(trio);
+                reference_decks.insert((trio, sorted_cards));
+            }
         }
         println!("[check-decks] OK {rel} ({} decks verified)", pool.len());
         total_checked += pool.len();
         if rel == "decks/universal_v6.toml" {
             univ_v6_pool = Some(pool);
+        } else if is_cold_96 {
+            cold_96_pool = Some(pool);
         }
+    }
+
+    if let Some(ref cold) = cold_96_pool {
+        if cold.len() != COLD_96_EXPECTED_DECKS {
+            return Err(format!(
+                "decks/cold_96.toml must contain exactly {COLD_96_EXPECTED_DECKS} decks (found {})",
+                cold.len()
+            ));
+        }
+        let mut seen_trios: BTreeSet<[u32; 3]> = BTreeSet::new();
+        for deck in &cold.decks {
+            let mut trio = deck.characters;
+            trio.sort_unstable();
+            let mut sorted_cards = deck.cards;
+            sorted_cards.sort_unstable();
+            if !seen_trios.insert(trio) {
+                return Err(format!(
+                    "decks/cold_96.toml contains duplicate unordered trio {:?} (`{}`)",
+                    trio, deck.name
+                ));
+            }
+            if reference_trios.contains(&trio) || reference_decks.contains(&(trio, sorted_cards)) {
+                return Err(format!(
+                    "decks/cold_96.toml deck `{}` (trio {:?}) overlaps decks/{{meta,live_meta,v6_curriculum}}.toml; re-freeze cold_96 on patch bump",
+                    deck.name, trio
+                ));
+            }
+        }
+        println!(
+            "[check-decks] OK decks/cold_96.toml invariants (96 strict decks, 96 unique trios, 0 overlap with meta/live_meta/v6_curriculum)"
+        );
     }
 
     println!("[check-decks] OK total {total_checked} TOML decks verified against REGISTRY_V2");
@@ -812,7 +873,33 @@ fn check_spdx(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the full verification suite: fmt, clippy (-D warnings), workspace tests, check-spdx, check-upstream, check-decks.
+fn check_agents_md_size_at(path: &Path, max_bytes: u64) -> Result<u64, String> {
+    let meta = fs::metadata(path).map_err(|e| {
+        format!(
+            "failed to stat {} for AGENTS.md size check: {e}",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let len = meta.len();
+    if len >= max_bytes {
+        return Err(format!(
+            "AGENTS.md is {len} bytes (must be strictly < {max_bytes} B so Antigravity <user_rules> never truncates it)"
+        ));
+    }
+    Ok(len)
+}
+
+/// Fail-closed guard verifying `AGENTS.md` exists and stays strictly under 20,000 bytes.
+fn check_agents_md_size(root: &Path) -> Result<(), String> {
+    let len = check_agents_md_size_at(&root.join("AGENTS.md"), AGENTS_MD_MAX_BYTES)?;
+    println!("[check-agents] OK AGENTS.md is {len} bytes (< {AGENTS_MD_MAX_BYTES} B)");
+    Ok(())
+}
+
+/// Run the full verification suite: fmt, clippy (-D warnings), workspace tests, check-spdx, check-agents, codegen --check, check-upstream, check-decks.
 fn run_verify(root: &Path) -> Result<(), String> {
     run_step(root, "cargo", &["fmt", "--all", "--", "--check"])?;
     run_step(
@@ -829,18 +916,10 @@ fn run_verify(root: &Path) -> Result<(), String> {
     )?;
     run_step(root, "cargo", &["test", "--workspace"])?;
     check_spdx(root)?;
+    check_agents_md_size(root)?;
     codegen::run_codegen(root, &["--check".to_string()])?;
     check_upstream(root)?;
     check_decks(root)?;
-    let agents_path = root.join("AGENTS.md");
-    if let Ok(meta) = fs::metadata(&agents_path)
-        && meta.len() > 20_000
-    {
-        eprintln!(
-            "[verify] WARNING: AGENTS.md is {} bytes (> 20,000 B); Antigravity <user_rules> silently truncates above ~23-24 KB",
-            meta.len()
-        );
-    }
     println!("[verify] ALL CHECKS PASSED");
     Ok(())
 }
@@ -1205,12 +1284,36 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "executed explicitly by `cargo xtask verify` and CI to avoid duplicate 23,692-deck checks"]
+    #[ignore = "executed explicitly by `cargo xtask verify` and CI to avoid duplicate 23,788-deck checks"]
     fn workspace_decks_and_upstream_checks_pass() {
         let root = workspace_root();
         check_spdx(&root).expect("check-spdx must pass");
+        check_agents_md_size(&root).expect("check-agents must pass");
         check_decks(&root).expect("check-decks must pass");
         check_upstream(&root).expect("check-upstream must pass");
+    }
+
+    #[test]
+    fn check_agents_md_size_enforces_strict_20kb_limit() {
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("retaim_xtask_agents_test_{pid}"));
+        let ok_path = base.join("ok.md");
+        let eq_path = base.join("eq.md");
+        let missing_path = base.join("missing.md");
+        fs::create_dir_all(&base).expect("create temp test dir");
+        fs::write(&ok_path, vec![b'a'; (AGENTS_MD_MAX_BYTES - 1) as usize]).expect("write ok");
+        fs::write(&eq_path, vec![b'a'; AGENTS_MD_MAX_BYTES as usize]).expect("write eq");
+
+        assert_eq!(
+            check_agents_md_size_at(&ok_path, AGENTS_MD_MAX_BYTES),
+            Ok(AGENTS_MD_MAX_BYTES - 1)
+        );
+        assert!(check_agents_md_size_at(&eq_path, AGENTS_MD_MAX_BYTES).is_err());
+        assert!(check_agents_md_size_at(&missing_path, AGENTS_MD_MAX_BYTES).is_err());
+        assert!(check_agents_md_size_at(&base, AGENTS_MD_MAX_BYTES).is_err());
+        assert!(check_agents_md_size(&workspace_root()).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

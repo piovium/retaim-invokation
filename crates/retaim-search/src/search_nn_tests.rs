@@ -4352,6 +4352,10 @@ fn default_belief_search_config_disables_all_a3_knobs_and_is_deterministic() {
     assert_eq!(d1.best_q.to_bits(), d2.best_q.to_bits());
     assert_eq!(d1.sims_used, d2.sims_used);
     assert_eq!(d1.unique_evals, d2.unique_evals);
+    assert_eq!(
+        d1.stats.na_st_mpc_fired, 0,
+        "na_st_mpc_fired must stay 0 when na_st_mpc_rho == 0.0"
+    );
 
     // End-to-end smoke with all three A3 knobs enabled simultaneously.
     let a3_cfg = BeliefSearchConfig {
@@ -4366,6 +4370,30 @@ fn default_belief_search_config_disables_all_a3_knobs_and_is_deterministic() {
     let bits = game.legal_action_bits(reg);
     assert_ne!((bits >> d_a3.action_idx) & 1, 0);
     assert!(d_a3.sims_used > 0);
+
+    // Dedicated firing test: with >= 4 particle worlds and sufficient per-world sims,
+    // observer-partitioned nodes at depth >= 2 must trigger NA-ST-MPC and increment `na_st_mpc_fired`.
+    let na_fire_cfg = BeliefSearchConfig {
+        num_worlds: 8,
+        sims_per_world: 24,
+        max_considered_actions: 8,
+        na_st_mpc_rho: 0.25,
+        ..BeliefSearchConfig::default()
+    };
+    let d_na_fire = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &game,
+        &FlatEval,
+        na_fire_cfg,
+        123,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        d_na_fire.stats.na_st_mpc_fired > 0,
+        "na_st_mpc_fired must increment when na_st_mpc_rho > 0.0 activates across >= 4 particles"
+    );
 }
 
 #[test]

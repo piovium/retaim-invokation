@@ -561,6 +561,7 @@ struct MatchThoughtLogger {
     total_leaf_depth_sum: u64,
     opp_unseen_appended: u64,
     def_vetoed_total: u64,
+    na_st_mpc_fired_total: u64,
     min_timer_current: f64,
     select_prompt_count: usize,
     r1_first_end_who: Option<usize>,
@@ -605,6 +606,7 @@ impl MatchThoughtLogger {
             total_leaf_depth_sum: 0,
             opp_unseen_appended: 0,
             def_vetoed_total: 0,
+            na_st_mpc_fired_total: 0,
             min_timer_current: f64::INFINITY,
             select_prompt_count: 0,
             r1_first_end_who: None,
@@ -778,6 +780,9 @@ impl MatchThoughtLogger {
             self.def_vetoed_total = self
                 .def_vetoed_total
                 .saturating_add(dec.stats.def_vetoed_cnt as u64);
+            self.na_st_mpc_fired_total = self
+                .na_st_mpc_fired_total
+                .saturating_add(dec.stats.na_st_mpc_fired as u64);
             if dec.stats.stop_reason == "deadline" {
                 self.deadline_hits += 1;
             }
@@ -959,6 +964,7 @@ impl MatchThoughtLogger {
             "mean_leaf_depth": mean_leaf_depth,
             "opp_unseen_appended": self.opp_unseen_appended,
             "def_vetoed_total": self.def_vetoed_total,
+            "na_st_mpc_fired_total": self.na_st_mpc_fired_total,
             "min_timer_current": self.min_timer_current.is_finite().then_some(self.min_timer_current),
             "select_prompt_count": self.select_prompt_count,
         });
@@ -1598,6 +1604,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         "carryover_hit": s.carryover_hit,
                         "intra_pid_tt_probes": s.intra_pid_tt_probes,
                         "intra_pid_tt_hits": s.intra_pid_tt_hits,
+                        "na_st_mpc_fired": s.na_st_mpc_fired,
                     })
                 });
                 let timer_json = timer.map(|t| {
@@ -3418,7 +3425,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: retaim-ai <eval|bot|koth|arena|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
+                "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
             );
             std::process::exit(1);
         }

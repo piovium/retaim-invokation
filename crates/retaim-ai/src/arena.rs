@@ -501,6 +501,7 @@ struct SearchTelemetryAccum {
     carry_hits: u64,
     tt_probes: u64,
     tt_hits: u64,
+    na_st_mpc_fired: u64,
 }
 
 impl SearchTelemetryAccum {
@@ -509,6 +510,7 @@ impl SearchTelemetryAccum {
         self.carry_hits = self.carry_hits.saturating_add(other.carry_hits);
         self.tt_probes = self.tt_probes.saturating_add(other.tt_probes);
         self.tt_hits = self.tt_hits.saturating_add(other.tt_hits);
+        self.na_st_mpc_fired = self.na_st_mpc_fired.saturating_add(other.na_st_mpc_fired);
     }
 
     fn carry_rate(self) -> f64 {
@@ -650,6 +652,9 @@ fn choose_action<E: SearchEvaluator>(
         tel.tt_hits = tel
             .tt_hits
             .saturating_add(u64::from(dec.stats.intra_pid_tt_hits));
+        tel.na_st_mpc_fired = tel
+            .na_st_mpc_fired
+            .saturating_add(u64::from(dec.stats.na_st_mpc_fired));
         let bits = game.legal_action_bits(&REGISTRY_V2);
         expand_bits_to_bool(bits, &mut scratch.mask_bool);
         let (idx, sub_target) =
@@ -1396,8 +1401,16 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
         report.mean_ms_per_move_a, report.moves_a, report.mean_ms_per_move_b, report.moves_b,
     );
     if tel_a.searches > 0 || tel_b.searches > 0 {
+        let na_suffix = if tel_a.na_st_mpc_fired > 0 || tel_b.na_st_mpc_fired > 0 {
+            format!(
+                " | na_st_mpc: A={} B={}",
+                tel_a.na_st_mpc_fired, tel_b.na_st_mpc_fired
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "  Search probes  : A carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) | B carry={:.1}% ({}/{}) tt={:.1}% ({}/{})",
+            "  Search probes  : A carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) | B carry={:.1}% ({}/{}) tt={:.1}% ({}/{}){}",
             tel_a.carry_rate() * 100.0,
             tel_a.carry_hits,
             tel_a.searches,
@@ -1410,6 +1423,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
             tel_b.tt_hit_rate() * 100.0,
             tel_b.tt_hits,
             tel_b.tt_probes,
+            na_suffix,
         );
     }
     println!("  V_pub cal (p=0.5*(V+1)=sigmoid(p_win_logit)):");
@@ -1551,10 +1565,12 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "a_carryover_hit_rate": tel_a.carry_rate(),
                 "a_intra_pid_tt_probes": tel_a.tt_probes,
                 "a_intra_pid_tt_hit_rate": tel_a.tt_hit_rate(),
+                "a_na_st_mpc_fired": tel_a.na_st_mpc_fired,
                 "b_searches": tel_b.searches,
                 "b_carryover_hit_rate": tel_b.carry_rate(),
                 "b_intra_pid_tt_probes": tel_b.tt_probes,
                 "b_intra_pid_tt_hit_rate": tel_b.tt_hit_rate(),
+                "b_na_st_mpc_fired": tel_b.na_st_mpc_fired,
             },
             "calibration_a": {
                 "metric": "terminal_mc_v_pub",

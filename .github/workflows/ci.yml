@@ -31,9 +31,10 @@ jobs:
         run: cargo test --workspace
       - name: Cargo check GPU backend (wgpu)
         run: cargo check -p retaim-ai --no-default-features --features wgpu
-      - name: Verify upstream metadata, schema codegen & decks
+      - name: Verify SPDX, AGENTS.md budget, upstream metadata, schema codegen & decks
         run: |
           cargo xtask check-spdx
+          cargo xtask check-agents
           cargo metadata --format-version 1 --locked --manifest-path crates/retaim-py/Cargo.toml > /dev/null
           cargo xtask codegen --check
           cargo xtask check-upstream
@@ -58,6 +59,11 @@ jobs:
           pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
       - name: TypeScript typecheck
         run: npm --prefix ts run typecheck
+      - name: Export GTS IR & run TypeScript unit tests
+        run: |
+          mkdir -p target
+          node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json
+          RETAIM_REQUIRE_GTS_IR=1 npm --prefix ts test
 
   python-parity:
     runs-on: ubuntu-latest

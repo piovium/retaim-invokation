@@ -1912,6 +1912,9 @@ impl SoTree {
             } else {
                 false
             };
+            if na_used {
+                stats.na_st_mpc_fired = stats.na_st_mpc_fired.saturating_add(1);
+            }
             let fpu = (self.nodes[cur].eval_value - FPU_REDUCTION).clamp(-1.0, 1.0);
             let sqrt_n = ((legal_avail_total + 1) as f32).sqrt();
 
@@ -6003,6 +6006,7 @@ pub struct SearchStats {
     pub carryover_hit: bool,
     pub intra_pid_tt_probes: u32,
     pub intra_pid_tt_hits: u32,
+    pub na_st_mpc_fired: u32,
 }
 
 impl Default for SearchStats {
@@ -6044,6 +6048,7 @@ impl Default for SearchStats {
             carryover_hit: false,
             intra_pid_tt_probes: 0,
             intra_pid_tt_hits: 0,
+            na_st_mpc_fired: 0,
         }
     }
 }

@@ -67,6 +67,9 @@ EXTRA_ARGS=(
   # Optional: uncomment if using a compiled Semantic-MPS belief prior
   # --mps-prior-weight 0.5
   # --mps-prior-path "<REPO_ROOT>/runs/mps_prior_v2.bin"
+  # Optional: substitute AI-forged decks when live slots exceed the duplicate-trio limit (default: 1; 0 disables)
+  # --forge-decks "<REPO_ROOT>/runs/forge_koth_pool.toml"
+  # --max-dup-trios 1
 )
 ```
 
@@ -206,5 +209,7 @@ All runtime artifacts remain in the standard gitignored `runs/` directory:
 | `runs/koth_caps.json` | Atomic two-key room cap controller (`{"blue": N, "green": M}`) |
 | `runs/koth_{blue,green}.starts` | 300-second sliding-window launch timestamps for circuit breaker |
 | `runs/slot{1..10}_deck.json` & `runs/slot{1..10}.lock` | Persisted defending deck/streak state and cross-process slot locks |
+| `runs/koth_pid_<pid>.{lock,json}` | Live fleet slot/room status & kernel-verified PID liveness |
+| `runs/forge_dedup.lock` | Cross-process lock coordinating duplicate-trio Forge deck substitution |
 | `runs/blind_box_seats.{lock,json}` & `runs/stolen_decks.jsonl` | Cross-process cap-4 blind-box seat registry and stolen-deck log |
 | `runs/matches/` | Completed match replay JSONs |

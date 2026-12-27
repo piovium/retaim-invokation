@@ -300,6 +300,7 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
             "carryover_hit": false,
             "tt_probes": 0,
             "tt_hits": 0,
+            "na_st_mpc_fired": 0,
             "mask_drift": mask_drift,
             "shadow_missing": shadow_missing,
             "elapsed_ms": t0.elapsed().as_millis() as u64,
@@ -376,6 +377,7 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
     let mut carryover_hit = false;
     let mut tt_probes = 0u32;
     let mut tt_hits = 0u32;
+    let mut na_st_mpc_fired = 0u32;
 
     if let Some((idx, sub)) = search_choice {
         let dec = search_dec.as_ref().expect("search_dec populated");
@@ -386,6 +388,7 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
         carryover_hit = dec.stats.carryover_hit;
         tt_probes = dec.stats.intra_pid_tt_probes;
         tt_hits = dec.stats.intra_pid_tt_hits;
+        na_st_mpc_fired = dec.stats.na_st_mpc_fired;
         if dec.best_q.is_finite() {
             best_q_out = Some(dec.best_q);
         }
@@ -524,6 +527,7 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
         "carryover_hit": carryover_hit,
         "tt_probes": tt_probes,
         "tt_hits": tt_hits,
+        "na_st_mpc_fired": na_st_mpc_fired,
         "mask_drift": mask_drift,
         "shadow_missing": shadow_missing,
         "elapsed_ms": t0.elapsed().as_millis() as u64,
