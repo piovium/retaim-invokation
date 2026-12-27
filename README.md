@@ -75,6 +75,10 @@ Pinned to `vendor/genius-invokation` (`UPSTREAM.toml`, GI v7.3.0, commit `4f9cf0
 
 ## Verified Benchmarks
 
+- **v9.0-final (`v9.0-gts-core`, `v9-Deep L=8 d=384 h=6 ffn_mult=2`, Arm B locked, `13.02M` params, `GLOBAL_FEAT_DIM=144`, `STATIC_SEM_V3 [8192, 64]`, `2.16B` total steps = `2.00B` S1 + `157.3M` S2 Slice-0 `live_meta+Forge` WSD)**:
+  - **Official `@gi-tcg/core` paired-mirror `dual_arena` vs `v7_final` (`576g`, `seed=2026`, `0` mask drifts vs `19` on `v7_final`)**: **`meta.toml` mirror `+149.8 Elo [+99.0, +207.5]`** (`90W-38L, p=0.0000`, Brier `0.1548` vs `0.1683`), **`live_meta.toml` `4w×16s` + `mps_prior_v2` `+49.2 Elo [+6.3, +93.6]`** (`73W-55L, p=0.0490`, Brier `0.1259` vs `0.1483`), **`live_meta.toml` raw `+38.2 Elo [+1.6, +75.6]`** (`106W-85L-1D`, Brier `0.1076` vs `0.1202`), **`community.toml` raw `+16.3 Elo`** (`66W-60L-2D`).
+  - **Serving parity & latency**: Burn FP32 `verify-parity` PASS (`log_probs=1.91e-5, value=9.54e-7, belief=3.62e-5, argmax=100%`), Native Apple Silicon M4 Metal FP16 (`MetalRetaimV9`) PASS (**`10.48 ms @ B=16`** = `0.65 ms/state`, `7 ms` warmup, `argmax=16/16`), Patch-Day-0 `rebake_gts_ir.py --static-sem-only` **`0.016 ms`** CPU.
+  - **Weights release**: [`weights/v9.0-gi7.3-bw-d384-l8-final-2157m`](https://github.com/piovium/retaim-invokation/releases/tag/weights/v9.0-gi7.3-bw-d384-l8-final-2157m) (pairs with [`v9.0.0`](https://github.com/piovium/retaim-invokation/releases/tag/v9.0.0) 6-platform binaries).
 - **Core engine baseline (2-vCPU x86_64 Linux, v3.5 64-token baseline, 3-run median, `cargo run --release -p retaim-bench -- 400`)**:
   - Core rollout (1 thread, raw): **663 games/s · 103,309 steps/s** (peak **694 games/s · 108,145 steps/s**)
   - Core rollout (2 threads Rayon, raw): **1,037 games/s · 165,242 steps/s** (peak **1,233 games/s · 196,529 steps/s**)
@@ -118,7 +122,7 @@ cargo run --release -p retaim-bench -- 400
 
 ### 2. Apple Silicon (M4 Mac — Metal/AMX Inference, Eval, Bot & Multi-Room KOTH)
 > [!IMPORTANT]
-> **Schema Compatibility (`v9.0` vs `v7.0` / `v6.0`)**: Current `main` uses the **`v9.0` schema (`dims=2448`, `GLOBAL_FEAT_DIM=144`)** and fails closed on `2436`-dim checkpoints. To serve **`weights/v7.0-gi7.3-bw-d384-l6-final-1317m`** or `v6.0`, use the prebuilt [`v8.9-koth-live`](https://github.com/piovium/retaim-invokation/releases/tag/v8.9-koth-live) (`832ccd1`) binaries or `git checkout v8.9-koth-live`.
+> **Schema Compatibility (`v9.0` vs `v7.0` / `v6.0`)**: **`v9.0.0`** / current `main` uses the **`v9.0` schema (`dims=2448`, `GLOBAL_FEAT_DIM=144`)** (matching [`weights/v9.0-gi7.3-bw-d384-l8-final-2157m`](https://github.com/piovium/retaim-invokation/releases/tag/weights/v9.0-gi7.3-bw-d384-l8-final-2157m)) and fails closed on `2436`-dim checkpoints. To serve **`weights/v7.0-gi7.3-bw-d384-l6-final-1317m`** or `v6.0`, use the prebuilt [`v8.9-koth-live`](https://github.com/piovium/retaim-invokation/releases/tag/v8.9-koth-live) (`832ccd1`) binaries or `git checkout v8.9-koth-live`.
 
 Training runs exclusively in `train/` (PyTorch CUDA). `retaim-ai` handles inference, search, evaluation, arena benchmarking, and live KOTH serving:
 ```bash
