@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -207,12 +208,51 @@ class TestForgePhase0(unittest.TestCase):
         self.assertGreater(tot_events, 0)
 
     def test_card_grounding_prompt_and_strict_proposal_validation(self) -> None:
-        store = cg.CardFactStore.load(lang="CHS")
         decks = df.load_decks(META_TOML)
         chars_raw, cards_raw = native.decode_share_code_full(decks[0]["share_code"])
         chars = (int(chars_raw[0]), int(chars_raw[1]), int(chars_raw[2]))
         cards = [int(c) for c in cards_raw]
         legal = [int(c) for c in native.legal_cards_for_team(list(chars), True)]
+
+        if (cg.DEFAULT_ASSETS_DATA_DIR / "CHS" / "characters.json").is_file():
+            store = cg.CardFactStore.load(lang="CHS")
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                chs_dir = Path(td) / "CHS"
+                chs_dir.mkdir(parents=True, exist_ok=True)
+                chars_payload = [
+                    {
+                        "id": cid,
+                        "name": f"Char_{cid}",
+                        "tags": ["GCG_TAG_ELEMENT_PYRO"],
+                        "skills": [
+                            {
+                                "name": "SkillA",
+                                "type": "GCG_SKILL_TAG_E",
+                                "playCost": [{"type": "GCG_COST_DICE_PYRO", "count": 3}],
+                                "description": "Deal 3 DMG.",
+                            }
+                        ],
+                    }
+                    for cid in chars
+                ]
+                ents_payload = [
+                    {
+                        "id": eid,
+                        "name": f"Card_{eid}",
+                        "tags": ["GCG_TAG_EVENT"],
+                        "playCost": [{"type": "GCG_COST_DICE_SAME", "count": 1}],
+                        "description": "Draw 1 card.",
+                    }
+                    for eid in sorted(set(cards) | set(legal[:40]))
+                ]
+                (chs_dir / "characters.json").write_text(
+                    json.dumps(chars_payload), encoding="utf-8"
+                )
+                (chs_dir / "entities.json").write_text(
+                    json.dumps(ents_payload), encoding="utf-8"
+                )
+                store = cg.CardFactStore.load(data_dir=Path(td), lang="CHS")
 
         prompt = store.build_reevo_prompt(
             chars,
