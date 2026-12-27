@@ -143,6 +143,8 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -p retaim-ai \
   --search-worlds 32 --search-sims 128 --search-max-actions 16
 ```
 
+For unattended macOS production hosting with `PPID=1` isolation, `caffeinate -ims` sleep prevention, and zero-downtime blue-green cutovers (`org.piovium.retaim.koth-{blue,green}` + [`scripts/koth_launch.sh`](./scripts/koth_launch.sh)), see [docs/KOTH_LAUNCHD.md](./docs/KOTH_LAUNCHD.md).
+
 ### 3. GCP Spot Blackwell (`g4-standard-48` — PyTorch 2.9+ `cu128` + Zero-Copy PyO3 Rust Env)
 ```bash
 # Provision isolated Python 3.12 + uv (via train/mise.toml) + compile `crates/retaim-py` + verify <1e-4 parity with Rust (v6, v7 & v9)
