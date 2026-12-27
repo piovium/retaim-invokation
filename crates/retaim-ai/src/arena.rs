@@ -502,6 +502,8 @@ struct SearchTelemetryAccum {
     tt_probes: u64,
     tt_hits: u64,
     na_st_mpc_fired: u64,
+    budget_util_sum: f64,
+    deadline_hits: u64,
 }
 
 impl SearchTelemetryAccum {
@@ -511,6 +513,8 @@ impl SearchTelemetryAccum {
         self.tt_probes = self.tt_probes.saturating_add(other.tt_probes);
         self.tt_hits = self.tt_hits.saturating_add(other.tt_hits);
         self.na_st_mpc_fired = self.na_st_mpc_fired.saturating_add(other.na_st_mpc_fired);
+        self.budget_util_sum += other.budget_util_sum;
+        self.deadline_hits = self.deadline_hits.saturating_add(other.deadline_hits);
     }
 
     fn carry_rate(self) -> f64 {
@@ -524,6 +528,22 @@ impl SearchTelemetryAccum {
     fn tt_hit_rate(self) -> f64 {
         if self.tt_probes > 0 {
             (self.tt_hits as f64) / (self.tt_probes as f64)
+        } else {
+            0.0
+        }
+    }
+
+    fn budget_util(self) -> f64 {
+        if self.searches > 0 {
+            self.budget_util_sum / (self.searches as f64)
+        } else {
+            0.0
+        }
+    }
+
+    fn deadline_rate(self) -> f64 {
+        if self.searches > 0 {
+            (self.deadline_hits as f64) / (self.searches as f64)
         } else {
             0.0
         }
@@ -655,6 +675,11 @@ fn choose_action<E: SearchEvaluator>(
         tel.na_st_mpc_fired = tel
             .na_st_mpc_fired
             .saturating_add(u64::from(dec.stats.na_st_mpc_fired));
+        let budget = (scfg.num_worlds.max(1) * scfg.sims_per_world.max(1)) as f64;
+        tel.budget_util_sum += ((dec.sims_used as f64) / budget).clamp(0.0, 1.0);
+        if dec.stats.stop_reason == "deadline" {
+            tel.deadline_hits = tel.deadline_hits.saturating_add(1);
+        }
         let bits = game.legal_action_bits(&REGISTRY_V2);
         expand_bits_to_bool(bits, &mut scratch.mask_bool);
         let (idx, sub_target) =
@@ -1410,19 +1435,23 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
             String::new()
         };
         println!(
-            "  Search probes  : A carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) | B carry={:.1}% ({}/{}) tt={:.1}% ({}/{}){}",
+            "  Search probes  : A carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) util={:.1}% dl={:.1}% | B carry={:.1}% ({}/{}) tt={:.1}% ({}/{}) util={:.1}% dl={:.1}%{}",
             tel_a.carry_rate() * 100.0,
             tel_a.carry_hits,
             tel_a.searches,
             tel_a.tt_hit_rate() * 100.0,
             tel_a.tt_hits,
             tel_a.tt_probes,
+            tel_a.budget_util() * 100.0,
+            tel_a.deadline_rate() * 100.0,
             tel_b.carry_rate() * 100.0,
             tel_b.carry_hits,
             tel_b.searches,
             tel_b.tt_hit_rate() * 100.0,
             tel_b.tt_hits,
             tel_b.tt_probes,
+            tel_b.budget_util() * 100.0,
+            tel_b.deadline_rate() * 100.0,
             na_suffix,
         );
     }
@@ -1566,11 +1595,15 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "a_intra_pid_tt_probes": tel_a.tt_probes,
                 "a_intra_pid_tt_hit_rate": tel_a.tt_hit_rate(),
                 "a_na_st_mpc_fired": tel_a.na_st_mpc_fired,
+                "a_budget_util": tel_a.budget_util(),
+                "a_deadline_rate": tel_a.deadline_rate(),
                 "b_searches": tel_b.searches,
                 "b_carryover_hit_rate": tel_b.carry_rate(),
                 "b_intra_pid_tt_probes": tel_b.tt_probes,
                 "b_intra_pid_tt_hit_rate": tel_b.tt_hit_rate(),
                 "b_na_st_mpc_fired": tel_b.na_st_mpc_fired,
+                "b_budget_util": tel_b.budget_util(),
+                "b_deadline_rate": tel_b.deadline_rate(),
             },
             "calibration_a": {
                 "metric": "terminal_mc_v_pub",

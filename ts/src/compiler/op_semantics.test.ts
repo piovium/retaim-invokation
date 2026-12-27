@@ -244,4 +244,74 @@ test("BUILTIN_SPECS has unique codes/tokens and covers all builtins in target/gt
   for (const top of ir.skills) {
     if (top.skill?.origin?.builtin) requireBuiltinSpec(top.skill.origin.builtin);
   }
+
+  // G5: static semantics non-zero coverage (>= 90% populated AND >= 90% non-structural prod[30])
+  // and exact card-specific v9-valid mechanic canaries (deferred Batch B C1/C2/C3 excluded until v10).
+  const allEnts = [
+    ...ir.cards,
+    ...ir.summons,
+    ...ir.statuses,
+    ...ir.combatStatuses,
+    ...ir.attachments,
+  ];
+  assert.ok(allEnts.length > 0, "expected compiled entities in gts_ir.json");
+  const vocabEntries: Record<string, number> = {};
+  let nextVid = 1;
+  for (const e of allEnts) {
+    vocabEntries[`e:${e.id}`] = nextVid++;
+  }
+  const bus = computeCleanGtsBusV9Tables(ir, vocabEntries);
+  const populatedCoverage = bus.populated / allEnts.length;
+  assert.ok(
+    populatedCoverage >= 0.90,
+    `populated bus coverage too low: ${bus.populated}/${allEnts.length} (${(populatedCoverage * 100).toFixed(1)}%)`,
+  );
+  let nonStructuralEnts = 0;
+  for (const e of allEnts) {
+    const p = bus.entProd2.get(e.id);
+    const c = bus.entCons2.get(e.id);
+    let ok = false;
+    if (p) {
+      for (let i = 0; i < p.length; i++) {
+        if (i !== 30 && Math.abs(p[i] ?? 0) > 1e-6) {
+          ok = true;
+          break;
+        }
+      }
+    }
+    if (!ok && c) {
+      for (let i = 0; i < c.length; i++) {
+        if (Math.abs(c[i] ?? 0) > 1e-6) {
+          ok = true;
+          break;
+        }
+      }
+    }
+    if (ok) nonStructuralEnts++;
+  }
+  const nonStructCoverage = nonStructuralEnts / allEnts.length;
+  assert.ok(
+    nonStructCoverage >= 0.90,
+    `non-structural static semantics coverage too low: ${nonStructuralEnts}/${allEnts.length} (${(nonStructCoverage * 100).toFixed(1)}%)`,
+  );
+
+  // 5 v9-valid mechanic canaries asserting exact card-specific prod/cons channels.
+  const chAt = (map: Map<number, Float32Array>, id: number, ch: number): number =>
+    map.get(id)?.[ch] ?? 0;
+  assert.ok(chAt(bus.entProd2, 322001, 12) >= 0.9 && chAt(bus.entCons2, 322001, 12) > 0, "Paimon (322001)");
+  assert.ok(chAt(bus.entProd2, 332004, 14) >= 0.9, "Strategize (332004)");
+  assert.ok(
+    chAt(bus.entProd2, 332006, 16) >= 0.6 && chAt(bus.entCons2, 332006, 16) >= 0.6,
+    "Leave It to Me (332006)",
+  );
+  assert.ok(
+    chAt(bus.entProd2, 332001, 12) >= 0.9 && chAt(bus.entCons2, 332001, 13) > 0,
+    "The Bestest Travel Companion (332001)",
+  );
+  assert.ok(
+    chAt(bus.entProd2, 332005, 12) >= 0.9 &&
+      chAt(bus.entProd2, 332005, 15) >= 0.9 &&
+      chAt(bus.entCons2, 332005, 27) >= 0.9,
+    "I Haven't Lost Yet (332005)",
+  );
 });

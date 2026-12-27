@@ -723,6 +723,8 @@ pub struct ShadowSession {
     last_phase: i32,
     event_stack: Vec<EventFrame>,
     pending_dice_spent: [u8; 2],
+    /// Post-`Consume` dice count captured before post-effect dice generation/absorption in the same notification.
+    post_consume_dice_len: [Option<usize>; 2],
     tracked_dice_len: [usize; 2],
     last_skill_caller_def: [u32; 2],
     active_gen_skill: [(u32, u32); 2],
@@ -797,6 +799,7 @@ impl ShadowSession {
             event_stack: vec![EventFrame::default()],
             counters: Default::default(),
             pending_dice_spent: [0; 2],
+            post_consume_dice_len: [None; 2],
             tracked_dice_len: [0; 2],
             last_skill_caller_def: [0; 2],
             active_gen_skill: [(0, 0); 2],
@@ -1679,6 +1682,8 @@ impl ShadowSession {
                         } else if matches!(he.event_name.as_str(), "onActionPhase" | "onAction") {
                             self.pending_action_is_fast = false;
                             self.own_pending_action_is_fast = None;
+                            self.pending_dice_spent = [0; 2];
+                            self.post_consume_dice_len = [None; 2];
                         } else if he.event_name == "onDispose"
                             && let Some(ref mut frame) = popped
                             && let Some(mut act) = frame.active_dispose.take()
@@ -1890,11 +1895,15 @@ impl ShadowSession {
                     }
                     self.in_action_window = false;
                     self.in_before_or_action_phase = false;
+                    self.pending_dice_spent = [0; 2];
+                    self.post_consume_dice_len = [None; 2];
                     self.last_phase = cp.new_phase;
                 }
                 pb::exposed_mutation::Mutation::SwitchTurn(_) => {
                     self.in_action_window = false;
                     self.in_before_or_action_phase = false;
+                    self.pending_dice_spent = [0; 2];
+                    self.post_consume_dice_len = [None; 2];
                     let prev_turn = (self.tracked_turn as usize) & 1;
                     self.reset_event_stack();
                     self.pending_action_is_fast = false;
@@ -1919,6 +1928,7 @@ impl ShadowSession {
                     self.in_action_window = false;
                     self.in_before_or_action_phase = false;
                     self.pending_dice_spent = [0; 2];
+                    self.post_consume_dice_len = [None; 2];
                     self.opp_min_known_dice = [0; 8];
                     self.prev_own_action_shadow = None;
                     self.prev_opp_turn_shadow = None;
@@ -2027,9 +2037,11 @@ impl ShadowSession {
                             _ => {}
                         }
                     }
-                    if rd.reason == pb::ResetDiceReason::Consume as i32 {
+                    if rd.reason == pb::ResetDiceReason::Consume as i32 && self.event_depth() == 0 {
+                        let spent = prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
                         self.pending_dice_spent[w] =
-                            prev_len.saturating_sub(rd.dice.len()).min(16) as u8;
+                            self.pending_dice_spent[w].saturating_add(spent).min(16);
+                        self.post_consume_dice_len[w] = Some(rd.dice.len());
                     } else if rd.reason == pb::ResetDiceReason::ElementalTuning as i32
                         && let Some(hint) = rd.conversion_target_hint
                         && let Some(top) = self.entries.first_mut()
@@ -2457,7 +2469,10 @@ impl ShadowSession {
                                     })
                                     .unwrap_or(0)
                             };
-                            let meta = (self.tracked_dice_len[w].min(16) as u8)
+                            let post_pay_dice = self.post_consume_dice_len[w]
+                                .take()
+                                .unwrap_or(self.tracked_dice_len[w]);
+                            let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
                                 } else {
@@ -2559,7 +2574,10 @@ impl ShadowSession {
                                     })
                             })
                             .unwrap_or(0) as u8;
-                        let meta = (self.tracked_dice_len[w].min(16) as u8)
+                        let post_pay_dice = self.post_consume_dice_len[w]
+                            .take()
+                            .unwrap_or(self.tracked_dice_len[w]);
+                        let meta = (post_pay_dice.min(16) as u8)
                             | if self.declared_end[w ^ 1] {
                                 HistoryEntry::META_OPP_DECLARED_END
                             } else {
@@ -2650,8 +2668,70 @@ impl ShadowSession {
                         && !inserted_to_hand_in_notif.contains(&ent_id)
                         && (ent_kind_opt.is_none() || ent_kind_opt == Some(EntityKind::Support));
                     if is_support_play_overflow {
+                        if w == me && did != 0 && !is_non_initial {
+                            self.legacy_my_spent_cards.push(did);
+                            self.own_deck.record_initial_seen(ent_id, did, prev_origin);
+                        } else if w != me && !is_non_initial {
+                            if did != 0 {
+                                self.record_opp_initial_seen(ent_id, did);
+                            } else {
+                                self.record_opp_hidden_removed(ent_id, prev_origin);
+                            }
+                        }
                         let def_idx = reg.find_entity(eff_def_id).unwrap_or(INVALID_DEF);
                         self.record_public_played_bucket(w, def_idx);
+                        let pc_info = PlayCardInfo {
+                            who: w,
+                            ent_id,
+                            def_id: eff_def_id,
+                        };
+                        self.top_frame_mut().queued_play_cards.push_back(pc_info);
+                        if self.event_depth() == 0 {
+                            let own_fast = if w == me {
+                                self.own_pending_action_is_fast.take()
+                            } else {
+                                None
+                            };
+                            self.pending_action_is_fast = own_fast.unwrap_or_else(|| {
+                                reg.find_entity(eff_def_id)
+                                    .map(|di| reg.entities[di as usize].play_skill)
+                                    .filter(|&si| si != INVALID_SKILL)
+                                    .and_then(|si| reg.skills[si as usize].init_cfg)
+                                    .is_some_and(|ic| ic.should_fast)
+                            });
+                            self.pending_play_for_on_action = Some(pc_info);
+                            let param = if w == me {
+                                self.take_pending_own_play_target(ent_id).unwrap_or(0)
+                            } else {
+                                0
+                            };
+                            let post_pay_dice = self.post_consume_dice_len[w]
+                                .take()
+                                .unwrap_or(self.tracked_dice_len[w]);
+                            let meta = (post_pay_dice.min(16) as u8)
+                                | if self.declared_end[w ^ 1] {
+                                    HistoryEntry::META_OPP_DECLARED_END
+                                } else {
+                                    0
+                                }
+                                | if notif_action_ko {
+                                    HistoryEntry::META_CAUSED_KO
+                                } else {
+                                    0
+                                };
+                            self.in_action_window = true;
+                            self.in_before_or_action_phase = false;
+                            self.push_entry(HistoryEntry {
+                                kind: history_kind::PLAY_CARD,
+                                actor: w as u8,
+                                def_idx,
+                                param,
+                                dice_spent: self.pending_dice_spent[w],
+                                round: self.last_round.clamp(0, 255) as u8,
+                                meta,
+                            });
+                            self.pending_dice_spent[w] = 0;
+                        }
                     }
                     let enqueues_on_dispose = matches!(
                         rem.reason,
@@ -2729,6 +2809,7 @@ impl ShadowSession {
                             meta,
                         });
                         self.pending_dice_spent[w] = 0;
+                        self.post_consume_dice_len[w] = None;
                     } else if matches!(
                         rem.reason,
                         x if x == pb::RemoveEntityReason::EventCardPlayed as i32
@@ -2785,7 +2866,10 @@ impl ShadowSession {
                             } else {
                                 0
                             };
-                            let meta = (self.tracked_dice_len[w].min(16) as u8)
+                            let post_pay_dice = self.post_consume_dice_len[w]
+                                .take()
+                                .unwrap_or(self.tracked_dice_len[w]);
+                            let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
                                 } else {
@@ -2873,7 +2957,10 @@ impl ShadowSession {
                             } else {
                                 0
                             };
-                            let meta = (self.tracked_dice_len[w].min(16) as u8)
+                            let post_pay_dice = self.post_consume_dice_len[w]
+                                .take()
+                                .unwrap_or(self.tracked_dice_len[w]);
+                            let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
                                 } else {
@@ -2897,7 +2984,8 @@ impl ShadowSession {
                             });
                             self.pending_dice_spent[w] = 0;
                         }
-                    } else if w == me
+                    } else if !is_support_play_overflow
+                        && w == me
                         && did != 0
                         && !is_non_initial
                         && matches!(
@@ -2917,7 +3005,7 @@ impl ShadowSession {
                     {
                         self.legacy_my_spent_cards.push(did);
                         self.own_deck.record_initial_seen(ent_id, did, prev_origin);
-                    } else if w != me && !is_non_initial {
+                    } else if !is_support_play_overflow && w != me && !is_non_initial {
                         if matches!(
                             rem.r#where,
                             x if x == pb::EntityArea::Hand as i32
@@ -3149,7 +3237,10 @@ impl ShadowSession {
                                     Self::find_char_slot(st_ref, from_w, cid)
                                 })
                             });
-                            let meta = (self.tracked_dice_len[from_w].min(16) as u8)
+                            let post_pay_dice = self.post_consume_dice_len[from_w]
+                                .take()
+                                .unwrap_or(self.tracked_dice_len[from_w]);
+                            let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[from_w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
                                 } else {
@@ -3186,6 +3277,7 @@ impl ShadowSession {
                                 self.first_end_player = w as u8;
                             }
                             self.pending_dice_spent[w] = 0;
+                            self.post_consume_dice_len[w] = None;
                             let meta = (self.tracked_dice_len[w].min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -4308,7 +4400,11 @@ impl ShadowSession {
                         });
                     }
                 }
+                // Only synthesize hidden `CONDUCTIVE` from `hc.tags` when upstream stripped
+                // `hc.attachment` (`hide == true`, i.e. `hc.definition_id == 0` per `io.ts:524-579`).
+                // Visible cards with native `"conductive"` definition tag already send full `attachment`.
                 if !has_conductive
+                    && hc.definition_id == 0
                     && (hc.tags & 2) != 0
                     && ps.attachments.len() < MAX_ATTACHMENTS_PER_PLAYER
                     && let Some(cidx) = reg.find_entity(common_id::CONDUCTIVE)

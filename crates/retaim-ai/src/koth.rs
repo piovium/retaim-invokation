@@ -3049,6 +3049,12 @@ pub fn run_koth_server(args: &[String]) {
             std::process::exit(1);
         }
     };
+    if let Some(ref p) = cfg.mps_prior_path
+        && let Err(e) = retaim_search::mps_prior::validate_mps_prior_path(p)
+    {
+        eprintln!("[RetaimAI koth] {e}");
+        std::process::exit(1);
+    }
 
     let matches_dir = cfg.runs_dir.join("matches");
     if let Err(e) = fs::create_dir_all(&matches_dir) {

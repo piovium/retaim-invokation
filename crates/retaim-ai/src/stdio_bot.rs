@@ -678,6 +678,12 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
         ..BeliefSearchConfig::default()
     };
     let mut parsed_search = parse_search_cfg_with_defaults(sub_args, search_defaults);
+    if let Some(ref p) = parsed_search.mps_prior_path {
+        retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+            eprintln!("[RetaimAI stdio-bot] {e}");
+            std::process::exit(1);
+        });
+    }
     parsed_search.blind_opp_deck = true;
     if legacy_search {
         parsed_search.disable_m1_features();

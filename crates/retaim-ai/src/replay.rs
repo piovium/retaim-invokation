@@ -2796,7 +2796,9 @@ pub fn run_eval_replays_cli(args: &[String]) {
         "r5p": r5p_acc.to_json(),
     });
     let ov = &report["overall"];
+    let r12 = &report["r1_2"];
     let r12b = &report["r1_2_behind"];
+    let r3p = &report["r3p"];
     let r5p = &report["r5p"];
     println!(
         "[EvalReplays] ckpt={} order={} games={} (ko={} concede={} unk={} r0_no_turns={}, undecided={}, non_log={}) turns={} | brier={:.4} BSS={:+.4} logloss={:.4} ECE={:.4} | unique_inferred={}/{} top1={:.2}% top3={:.2}%",
@@ -2819,15 +2821,25 @@ pub fn run_eval_replays_cli(args: &[String]) {
         ov["top1_agreement"].as_f64().unwrap_or(0.0) * 100.0,
         ov["top3_agreement"].as_f64().unwrap_or(0.0) * 100.0,
     );
-    if r12b["n_turns"].as_u64().unwrap_or(0) > 0 || r5p["n_turns"].as_u64().unwrap_or(0) > 0 {
+    if r12["n_turns"].as_u64().unwrap_or(0) > 0
+        || r12b["n_turns"].as_u64().unwrap_or(0) > 0
+        || r3p["n_turns"].as_u64().unwrap_or(0) > 0
+        || r5p["n_turns"].as_u64().unwrap_or(0) > 0
+    {
         let r5p_tag = if r5p_low_sample { " [LOW_SAMPLE]" } else { "" };
         println!(
-            "[EvalReplays] slices: r1_2_behind(p<0.4) games={} n={} mean_y={:.3} brier={:.4} ECE={:.4} | r5p games={}{} n={} mean_y={:.3} brier={:.4} ECE={:.4}",
+            "[EvalReplays] slices: r1_2 n={} brier={:.4} ECE={:.4} | r1_2_behind(p<0.4) games={} n={} mean_y={:.3} brier={:.4} ECE={:.4} | r3p n={} brier={:.4} ECE={:.4} | r5p games={}{} n={} mean_y={:.3} brier={:.4} ECE={:.4}",
+            r12["n_turns"].as_u64().unwrap_or(0),
+            r12["brier_score"].as_f64().unwrap_or(0.0),
+            r12["ece_10bin"].as_f64().unwrap_or(0.0),
             r12_behind_games,
             r12b["n_turns"].as_u64().unwrap_or(0),
             r12b["mean_y"].as_f64().unwrap_or(0.0),
             r12b["brier_score"].as_f64().unwrap_or(0.0),
             r12b["ece_10bin"].as_f64().unwrap_or(0.0),
+            r3p["n_turns"].as_u64().unwrap_or(0),
+            r3p["brier_score"].as_f64().unwrap_or(0.0),
+            r3p["ece_10bin"].as_f64().unwrap_or(0.0),
             r5p_games,
             r5p_tag,
             r5p["n_turns"].as_u64().unwrap_or(0),

@@ -1773,11 +1773,24 @@ fn resolve_default_mps_prior_path() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+/// Validate that an explicitly configured `--mps-prior-path` exists and parses cleanly.
+pub fn validate_mps_prior_path(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("MPS prior path is empty".to_string());
+    }
+    let p = PathBuf::from(trimmed);
+    LoadedMpsModel::from_file(&p)
+        .map(|_| ())
+        .map_err(|e| format!("failed to load --mps-prior-path {}: {e}", p.display()))
+}
+
 /// Load and process-cache a `CachedMpsPrior` by path (or auto-resolve `runs/mps_prior_chi8.bin`
-/// when `path` is `None`). Returns `None` gracefully if the file is unavailable.
+/// when `path` is `None`). Logs loudly and avoids caching `None` for explicit paths.
 pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<CachedMpsPrior>>>>> = OnceLock::new();
-    let resolved = match path.map(str::trim).filter(|s| !s.is_empty()) {
+    let explicit = path.map(str::trim).filter(|s| !s.is_empty());
+    let resolved = match explicit {
         Some(p) => PathBuf::from(p),
         None => resolve_default_mps_prior_path()?,
     };
@@ -1787,9 +1800,19 @@ pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> 
     {
         return entry.clone();
     }
-    let loaded = LoadedMpsModel::from_file(&resolved)
-        .ok()
-        .map(|m| Arc::new(CachedMpsPrior::new_loaded(m)));
+    let loaded = match LoadedMpsModel::from_file(&resolved) {
+        Ok(m) => Some(Arc::new(CachedMpsPrior::new_loaded(m))),
+        Err(e) => {
+            if explicit.is_some() {
+                eprintln!(
+                    "[retaim-search] ERROR: failed to load --mps-prior-path {}: {e}",
+                    resolved.display()
+                );
+                return None;
+            }
+            None
+        }
+    };
     if let Ok(mut guard) = map.lock() {
         let entry = guard.entry(resolved).or_insert_with(|| loaded.clone());
         return entry.clone();
@@ -2562,5 +2585,41 @@ mod tests {
             let mut r = MinStdRng::new(seed);
             let _ = chain.sample_exact_remaining_from_scratch(&scratch, &mut r);
         }
+    }
+
+    #[test]
+    fn validate_explicit_mps_prior_path_rejects_missing_and_does_not_cache_none() {
+        let missing = std::env::temp_dir().join(format!(
+            "retaim_missing_mps_prior_{}_{}.bin",
+            std::process::id(),
+            987654
+        ));
+        let _ = std::fs::remove_file(&missing);
+        let missing_str = missing.to_string_lossy();
+        let err = validate_mps_prior_path(&missing_str).expect_err("missing path must fail");
+        assert!(
+            err.contains("failed to load --mps-prior-path"),
+            "unexpected error: {err}"
+        );
+        assert!(load_cached_mps_prior(Some(&missing_str)).is_none());
+        // Write a corrupt file first and confirm still rejected loudly and not cached as `None`.
+        std::fs::write(&missing, b"bad").expect("write corrupt mps fixture");
+        let err2 = validate_mps_prior_path(&missing_str).expect_err("corrupt file must fail");
+        assert!(
+            err2.contains("failed to load --mps-prior-path"),
+            "unexpected corrupt error: {err2}"
+        );
+        assert!(load_cached_mps_prior(Some(&missing_str)).is_none());
+        // Now write a valid RMPS binary at the exact same path: proves `load_cached_mps_prior`
+        // did NOT cache `None` from the earlier failed loads.
+        let valid_bytes = build_synthetic_model_with_encoder()
+            .to_bytes()
+            .expect("serialize synthetic RMPS");
+        std::fs::write(&missing, &valid_bytes).expect("write valid mps fixture");
+        assert!(
+            load_cached_mps_prior(Some(&missing_str)).is_some(),
+            "load_cached_mps_prior must load valid file written after earlier failure (no cached None)"
+        );
+        let _ = std::fs::remove_file(&missing);
     }
 }

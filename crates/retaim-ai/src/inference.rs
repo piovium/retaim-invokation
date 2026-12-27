@@ -610,8 +610,10 @@ pub struct InferenceClient {
     prefer_large_gpu_waves: bool,
     /// Optional cap-based active-room count used to gate micro-coalescing on native Metal.
     active_rooms: Arc<std::sync::atomic::AtomicUsize>,
-    /// Live count of concurrently active `in_match` rooms (for VOI `1/sqrt(rooms)` scaling).
+    /// Live count of concurrently active `in_match` rooms (retained for callers/diagnostics).
     in_match_rooms: Arc<std::sync::atomic::AtomicUsize>,
+    /// Live count of rooms currently executing a search call (drives VOI scaling & micro-coalescing).
+    searching_rooms: Arc<std::sync::atomic::AtomicUsize>,
     model_arch: String,
 }
 
@@ -681,13 +683,28 @@ impl SearchEvaluator for InferenceClient {
 
     #[inline]
     fn active_rooms(&self) -> usize {
-        self.in_match_rooms.load(Ordering::Relaxed).max(1)
+        let in_match = self.in_match_rooms.load(Ordering::Relaxed);
+        if in_match > 0 {
+            self.searching_rooms
+                .load(Ordering::Relaxed)
+                .min(in_match)
+                .max(1)
+        } else {
+            1
+        }
     }
 
     #[inline]
     fn enter_match_room(&self) -> Option<retaim_search::evaluator::InMatchRoomGuard> {
         Some(retaim_search::evaluator::InMatchRoomGuard::acquire(
             Arc::clone(&self.in_match_rooms),
+        ))
+    }
+
+    #[inline]
+    fn enter_search_scope(&self) -> Option<retaim_search::evaluator::InMatchRoomGuard> {
+        Some(retaim_search::evaluator::InMatchRoomGuard::acquire(
+            Arc::clone(&self.searching_rooms),
         ))
     }
 
@@ -886,6 +903,7 @@ impl InferenceServer {
             prefer_large_gpu_waves: use_gpu,
             active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch,
         };
         Ok((
@@ -910,7 +928,8 @@ impl InferenceServer {
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let active_rooms = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-        let active_rooms_thread = Arc::clone(&active_rooms);
+        let searching_rooms = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let searching_rooms_thread = Arc::clone(&searching_rooms);
         let worker = thread::Builder::new()
             .name("retaim-native-metal".to_string())
             .spawn(move || {
@@ -930,7 +949,7 @@ impl InferenceServer {
                 };
                 warmup_native_metal(&eval, warm_oracle);
                 let _ = ready_tx.send(Ok(eval.metadata().arch.clone()));
-                let clean = worker_loop_native_metal(eval, rx, warm_oracle, active_rooms_thread);
+                let clean = worker_loop_native_metal(eval, rx, warm_oracle, searching_rooms_thread);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
@@ -947,6 +966,7 @@ impl InferenceServer {
             prefer_large_gpu_waves: true,
             active_rooms,
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            searching_rooms,
             model_arch,
         };
         Ok((
@@ -1315,7 +1335,7 @@ fn process_leaves_batch_native_metal(
     rx: &Receiver<EvalMsg>,
     pending: &mut VecDeque<EvalMsg>,
     staging: &mut WorkerStagingBuf,
-    active_rooms: &std::sync::atomic::AtomicUsize,
+    searching_rooms: &std::sync::atomic::AtomicUsize,
 ) {
     let mut group = vec![first];
     let mut combined_bsz = group[0].bsz;
@@ -1336,11 +1356,11 @@ fn process_leaves_batch_native_metal(
                 }
             }
         }
-        // Bounded 150 µs micro-coalesce window ONLY when >1 room/worker is active and batch < 32.
-        // Zero extra latency in single-room / 1-worker arena or eval mode.
+        // Bounded 150 µs micro-coalesce window ONLY when >1 room is actively searching and batch < 32.
+        // Zero extra latency in single-room / idle-opponent-turn KOTH / 1-worker arena or eval mode.
         let coalesce_target = 32usize;
         if pending.is_empty()
-            && active_rooms.load(Ordering::Relaxed) > 1
+            && searching_rooms.load(Ordering::Relaxed) > 1
             && combined_bsz < coalesce_target
         {
             let deadline = Instant::now() + std::time::Duration::from_micros(150);
@@ -1418,7 +1438,7 @@ fn worker_loop_native_metal(
     mut eval: MetalBatchEvaluator,
     rx: Receiver<EvalMsg>,
     warm_oracle: bool,
-    active_rooms: Arc<std::sync::atomic::AtomicUsize>,
+    searching_rooms: Arc<std::sync::atomic::AtomicUsize>,
 ) -> bool {
     let mut pending: VecDeque<EvalMsg> = VecDeque::new();
     let mut staging = WorkerStagingBuf::with_capacity();
@@ -1466,7 +1486,7 @@ fn worker_loop_native_metal(
                         &rx,
                         &mut pending,
                         &mut staging,
-                        &active_rooms,
+                        &searching_rooms,
                     );
                 }));
                 if let Err(payload) = res {
@@ -1846,6 +1866,7 @@ mod tests {
             prefer_large_gpu_waves: false,
             active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch: String::new(),
         };
         assert!(!client.is_alive());
@@ -1856,5 +1877,29 @@ mod tests {
             client.eval_leaves(&obs, &tok, &eq, &mask, 1);
         }));
         assert!(panicked.is_err());
+    }
+
+    #[test]
+    fn active_rooms_gates_voi_on_in_match_rooms_for_arena_determinism() {
+        let (tx, _rx) = mpsc::channel::<EvalMsg>();
+        let client = InferenceClient {
+            tx: Arc::new(Mutex::new(tx)),
+            worker_dead: Arc::new(AtomicBool::new(false)),
+            use_gpu_buckets: false,
+            prefer_large_gpu_waves: false,
+            active_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(8)),
+            in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(4)),
+            model_arch: String::new(),
+        };
+        // Offline arena (`in_match_rooms == 0`): VOI room count stays 1 regardless of searching threads.
+        assert_eq!(client.active_rooms(), 1);
+        // Live KOTH/bot (`in_match_rooms == 5`, `searching_rooms == 2`): scales by actively searching rooms.
+        client.in_match_rooms.store(5, Ordering::Relaxed);
+        client.searching_rooms.store(2, Ordering::Relaxed);
+        assert_eq!(client.active_rooms(), 2);
+        // Bounded above by `in_match_rooms` if extra transient guards exist.
+        client.searching_rooms.store(9, Ordering::Relaxed);
+        assert_eq!(client.active_rooms(), 5);
     }
 }

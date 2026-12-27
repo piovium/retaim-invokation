@@ -257,6 +257,25 @@ fn compare_observable_canonical(
         }
     }
 
+    // Waiting prompt kind/actor parity.
+    if let (Some(sw), Some(tw)) = (shadow.get("waiting"), truth.get("waiting")) {
+        if sw.get("kind") != tw.get("kind") || sw.get("actor") != tw.get("actor") {
+            errs.push(format!(
+                "waiting: shadow={{kind:{},actor:{}}} truth={{kind:{},actor:{}}}",
+                sw.get("kind").unwrap_or(&Value::Null),
+                sw.get("actor").unwrap_or(&Value::Null),
+                tw.get("kind").unwrap_or(&Value::Null),
+                tw.get("actor").unwrap_or(&Value::Null),
+            ));
+        }
+    } else if shadow.get("waiting").is_some() != truth.get("waiting").is_some() {
+        errs.push(format!(
+            "waiting: shadow={} truth={}",
+            shadow.get("waiting").unwrap_or(&Value::Null),
+            truth.get("waiting").unwrap_or(&Value::Null),
+        ));
+    }
+
     // Legal action mask parity (excluding SelectCard / SelectOption which carry server prompt details)
     let is_select = matches!(
         req.request.as_ref(),
@@ -294,6 +313,7 @@ fn compare_observable_canonical(
                 "can_charged",
                 "plunging_status",
                 "skip_next_turn",
+                "defeated_switching",
             ] {
                 if sp.get(key) != tp.get(key) {
                     errs.push(format!(
@@ -323,6 +343,23 @@ fn compare_observable_canonical(
                 let t_hand = def_ids_in_order(tp.get("hands"));
                 if s_hand != t_hand {
                     errs.push(format!("{tag}.hands: shadow={s_hand:?} truth={t_hand:?}"));
+                } else if !is_select
+                    && let (Some(sh_arr), Some(th_arr)) = (
+                        sp.get("hands").and_then(Value::as_array),
+                        tp.get("hands").and_then(Value::as_array),
+                    )
+                {
+                    // Skip during `SelectCard`/`SelectOption` prompts: upstream `io.ts:375` drops
+                    // `removeEntity` for `type === "attachment"` mid-effect before flushing state.
+                    for (hi, (sh, th)) in sh_arr.iter().zip(th_arr.iter()).enumerate() {
+                        let s_att = sorted_def_ids(sh.get("attachments"));
+                        let t_att = sorted_def_ids(th.get("attachments"));
+                        if s_att != t_att {
+                            errs.push(format!(
+                                "{tag}.hands[{hi}].attachments: shadow={s_att:?} truth={t_att:?}"
+                            ));
+                        }
+                    }
                 }
                 let s_pile = sorted_def_ids(sp.get("pile"));
                 let t_pile = sorted_def_ids(tp.get("pile"));

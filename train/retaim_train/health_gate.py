@@ -31,6 +31,9 @@ class HealthGateConfig:
     markout_max_abs_gap: float = 0.045
     markout_hard_abs_gap: float = 0.090
     markout_consec_required: int = 2
+    r3p_brier_min_update: int = 200
+    r3p_brier_max_excess: float = 0.03
+    r3p_brier_consec_required: int = 3
     ignored_dead_param_substrings: tuple[str, ...] = (
         "pmp_lambda_head",
         "gts_encoder.aux_",
@@ -51,6 +54,7 @@ class HealthGateState:
     zero_grad_checked: bool = False
     lp_consistency_checked: bool = False
     markout_consec_fails: int = 0
+    r3p_brier_consec_fails: int = 0
 
     def check_zero_grad(self, named_parameters: Iterable[tuple[str, object]]) -> list[str]:
         """Update-1 gate: verify 100% of active `requires_grad` parameters received non-zero grad."""
@@ -221,6 +225,25 @@ class HealthGateState:
             else:
                 self.markout_consec_fails = 0
 
+        # Gate 7 (G3): bin-free late-round calibration drift (upd >= 200, 3 consecutive triggers).
+        if (
+            update >= cfg.r3p_brier_min_update
+            and "pwin_brier_mc_r3p" in metrics
+            and "pwin_brier_mc_r0_2" in metrics
+        ):
+            b_r3p = float(metrics["pwin_brier_mc_r3p"])
+            b_r02 = float(metrics["pwin_brier_mc_r0_2"])
+            if b_r3p > b_r02 + cfg.r3p_brier_max_excess:
+                self.r3p_brier_consec_fails += 1
+                if self.r3p_brier_consec_fails >= cfg.r3p_brier_consec_required:
+                    violations.append(
+                        f"u{update} pwin_brier_mc_r3p={b_r3p:.4f} > pwin_brier_mc_r0_2={b_r02:.4f} "
+                        f"+ {cfg.r3p_brier_max_excess:.2f} ({self.r3p_brier_consec_fails} consecutive evals; "
+                        "late-round calibration drift)"
+                    )
+            else:
+                self.r3p_brier_consec_fails = 0
+
         return violations
 
 
@@ -284,3 +307,110 @@ def preflight_ratio_probe(
         "clip_frac": clip_frac,
         "jensen_pg_loss": jensen_pg,
     }
+
+
+def expected_active_params_for_phase(
+    model: object,
+    phase: str,
+    cfg: object | None = None,
+    *,
+    ignored_dead_param_substrings: tuple[str, ...] | None = None,
+) -> set[str]:
+    """Return parameter names expected to receive non-zero `.grad` in `phase`.
+
+    Supported phases: `"ppo"`, `"ppg"`, `"r0_aux"`.
+    Honors `cfg.use_gts_ir_net`, `cfg.use_block_attnres`, and `cfg.r0_aux`.
+    """
+    if phase not in {"ppo", "ppg", "r0_aux"}:
+        raise ValueError(f"unsupported phase {phase!r}; expected one of ppo, ppg, r0_aux")
+    ignored = (
+        ignored_dead_param_substrings
+        if ignored_dead_param_substrings is not None
+        else HealthGateConfig().ignored_dead_param_substrings
+    )
+    use_gts_ir = bool(getattr(cfg, "use_gts_ir_net", getattr(model, "gts_encoder", None) is not None))
+    use_attnres = bool(getattr(cfg, "use_block_attnres", False))
+    has_r0 = getattr(model, "r0_compiler", None) is not None and bool(getattr(cfg, "r0_aux", True))
+
+    r0_prefixes = ("r0_compiler.", "r0_speed_head.", "r0_first_ko_head.", "r0_duel_oracle_head.")
+    ppg_prefixes = ("critic_win.", "critic_win_iaac.", "pwin_head.", "pwin_", "actor_h3.", "critic_h3.")
+    active: set[str] = set()
+    for name, param in model.named_parameters():  # type: ignore[attr-defined]
+        if not getattr(param, "requires_grad", False):
+            continue
+        if not use_gts_ir and name.startswith("gts_encoder."):
+            continue
+        if not use_attnres and "attn_res" in name:
+            continue
+        if phase == "r0_aux":
+            # `out_char_proj` feeds the main Transformer trunk (`z_char`), not `forward_r0_aux` (`z_speed`, `z_matchup`).
+            if name == "r0_compiler.char_compiler.out_char_proj.weight":
+                continue
+            if has_r0 and (
+                name.startswith(r0_prefixes)
+                or name in {"id_emb.weight"}
+                or (use_gts_ir and name.startswith("gts_encoder."))
+            ):
+                active.add(name)
+            continue
+        if phase == "ppg":
+            if any(sub in name for sub in ignored):
+                continue
+            if name.startswith(ppg_prefixes) or name.startswith("blocks."):
+                active.add(name)
+            continue
+        # phase == "ppo"
+        if any(sub in name for sub in ignored):
+            continue
+        if name.startswith("r0_") and not has_r0:
+            continue
+        active.add(name)
+    return active
+
+
+def check_trunk_rms_ratio(
+    model: object,
+    *,
+    max_ratio: float = 5.0,
+    aux_ceiling: float = 50.0,
+) -> list[str]:
+    """Check homogeneous trunk `blocks[0..L-1]` weight RMS ratio and auxiliary module RMS ceiling."""
+
+    issues: list[str] = []
+    blocks = getattr(model, "blocks", None)
+    if blocks is not None and len(blocks) >= 2:
+        rms_vals: list[float] = []
+        for blk in blocks:
+            sq_sum = 0.0
+            n_el = 0
+            for p in blk.parameters():
+                t = p.detach().float()
+                sq_sum += float((t * t).sum().item())
+                n_el += t.numel()
+            if n_el > 0:
+                rms_vals.append(math.sqrt(sq_sum / n_el))
+        if len(rms_vals) >= 2:
+            min_rms = min(rms_vals)
+            max_rms = max(rms_vals)
+            if min_rms <= 0.0 or not math.isfinite(min_rms) or not math.isfinite(max_rms):
+                issues.append(f"non-finite or zero trunk block RMS: {rms_vals}")
+            elif (max_rms / min_rms) > max_ratio:
+                issues.append(
+                    f"trunk block RMS ratio {max_rms / min_rms:.2f} > {max_ratio:.2f} (rms={rms_vals})"
+                )
+
+    for attr in ("r0_compiler", "full_bus96"):
+        mod = getattr(model, attr, None)
+        if mod is None:
+            continue
+        sq_sum = 0.0
+        n_el = 0
+        for p in mod.parameters():
+            t = p.detach().float()
+            sq_sum += float((t * t).sum().item())
+            n_el += t.numel()
+        if n_el > 0:
+            rms = math.sqrt(sq_sum / n_el)
+            if not math.isfinite(rms) or rms > aux_ceiling:
+                issues.append(f"{attr} weight RMS {rms:.2f} > ceiling {aux_ceiling:.2f}")
+    return issues

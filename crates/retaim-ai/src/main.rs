@@ -1333,7 +1333,10 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         Some(&mut *match_eval_cache.borrow_mut()),
                         Some(&mut *search_carryover.borrow_mut()),
                     );
-                    if dec.action_idx < ACTION_SPACE_SIZE && bool_mask[dec.action_idx] {
+                    if dec.top_len > 0
+                        && dec.action_idx < ACTION_SPACE_SIZE
+                        && bool_mask[dec.action_idx]
+                    {
                         search_dec = Some(dec);
                         Some(dec.action_idx)
                     } else {
@@ -2898,6 +2901,12 @@ fn main() {
                     ..BeliefSearchConfig::default()
                 },
             );
+            if let Some(ref p) = search_cfg_eval.mps_prior_path {
+                retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+                    eprintln!("[RetaimAI eval] {e}");
+                    std::process::exit(1);
+                });
+            }
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
             let (gen_rep, wr_d2, wr_so_opt) = if native_metal {
@@ -3131,6 +3140,12 @@ fn main() {
                         ..BeliefSearchConfig::default()
                     },
                 );
+                if let Some(ref p) = parsed_bot_search.mps_prior_path {
+                    retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+                        eprintln!("[RetaimAI bot] {e}");
+                        std::process::exit(1);
+                    });
+                }
                 let search_cfg =
                     (parsed_bot_search.sims_per_world > 0).then_some(parsed_bot_search);
                 let is_private = args.iter().any(|a| a == "--private");
@@ -3265,6 +3280,17 @@ fn main() {
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
             let side_a = parse_arena_side_cfg(&args, "-a", c_puct, deadline_ms, "--raw-tactical-a");
             let side_b = parse_arena_side_cfg(&args, "-b", c_puct, deadline_ms, "--raw-tactical-b");
+            for (side, path) in [
+                ("a", side_a.mps_prior_path.as_deref()),
+                ("b", side_b.mps_prior_path.as_deref()),
+            ] {
+                if let Some(p) = path {
+                    retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+                        eprintln!("[RetaimAI arena side-{side}] {e}");
+                        std::process::exit(1);
+                    });
+                }
+            }
             let native_metal = args.iter().any(|a| a == "--native-metal");
             let workers: usize = parse_arg(&args, "--workers").unwrap_or(1).max(1);
             let arena_cfg = ArenaConfig {

@@ -1980,3 +1980,96 @@ fn revive_arlecchino_with_fried_egg_is_not_cancelled_and_not_immortal() {
         "9/10 HP with 1 Bond of Life receiving Heal 3 must heal min(3-1, 1)=1 to 10/10"
     );
 }
+
+#[test]
+fn encoder_active_slice_health_across_64_random_games() {
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, TOTAL_LUT_BYTES,
+        encode_actor_features,
+    };
+
+    const {
+        assert!(TOTAL_LUT_BYTES <= 21 * 1024);
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+
+    let mut min_g = [f32::INFINITY; GLOBAL_FEAT_DIM];
+    let mut max_g = [f32::NEG_INFINITY; GLOBAL_FEAT_DIM];
+    let mut samples = 0usize;
+
+    for game_idx in 0..64u64 {
+        let mut g = GameV2::new_game(
+            reg,
+            [1101, 1201, 1301],
+            &deck,
+            [1401, 1501, 1601],
+            &deck,
+            GameConfigV2::default(),
+            0xC0DE_0000u32 ^ (game_idx as u32),
+        )
+        .expect("new_game");
+        let mut rng_state = 0x9E37_79B9_7F4A_7C15u64 ^ game_idx.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        for _step in 0..24 {
+            if g.state.winner != 255 {
+                break;
+            }
+            let bits = g.legal_action_bits(reg);
+            if bits == 0 {
+                break;
+            }
+            encode_actor_features(
+                reg,
+                &g.state,
+                g.history.as_slice(),
+                bits,
+                &mut obs,
+                &mut tok,
+                &mut eq,
+            );
+            for (i, &v) in obs.iter().enumerate() {
+                assert!(
+                    v.is_finite() && v.abs() <= 100.0,
+                    "game={game_idx} obs[{i}]={v} out of finite bound"
+                );
+            }
+            for i in 0..GLOBAL_FEAT_DIM {
+                min_g[i] = min_g[i].min(obs[i]);
+                max_g[i] = max_g[i].max(obs[i]);
+            }
+            samples += 1;
+
+            rng_state = rng_state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let mut choices = [0usize; 128];
+            let mut n = 0usize;
+            let mut b = bits;
+            while b != 0 {
+                let idx = b.trailing_zeros() as usize;
+                choices[n] = idx;
+                n += 1;
+                b &= b - 1;
+            }
+            let pick = choices[(rng_state as usize) % n];
+            let act = Action::from_index(pick, false).expect("legal action index");
+            let _ = g.step_rl(reg, act);
+        }
+    }
+
+    assert!(
+        samples >= 128,
+        "expected >= 128 encoded states, got {samples}"
+    );
+    let varying_globals = (0..GLOBAL_FEAT_DIM)
+        .filter(|&i| (max_g[i] - min_g[i]) > 1e-6)
+        .count();
+    assert!(
+        varying_globals >= 16,
+        "expected >= 16 active global features with non-zero variance, got {varying_globals}"
+    );
+}

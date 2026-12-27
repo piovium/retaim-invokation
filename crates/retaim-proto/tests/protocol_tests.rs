@@ -9291,3 +9291,382 @@ fn wave_b5_event_boundary_splits_same_target_phase_damage_log_only_on_extra_even
     assert_eq!(log_d.as_slice()[0].total_value, 3);
     assert_eq!(log_d.as_slice()[1].total_value, 1);
 }
+
+#[test]
+fn session_preserves_char_usage_per_round_captures_post_consume_dice_and_clears_pending_spend() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::v2::primitives::is_core_char_var_id;
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    let reg = &REGISTRY_V2;
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].character[1].id = -102;
+    st.player[0].character[1].definition_id = 1614; // Linnea (has usagePerRound1)
+    st.player[0].dice = vec![3, 3, 4, 4, 5, 5, 8, 8];
+
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                validity: pb::ActionValidity::Valid as i32,
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                ..Default::default()
+            }],
+        })),
+    };
+
+    // 1. Character `usagePerRound1` modified to 0 must NOT be blindly reset on StepRound;
+    // upstream emits explicit ResetVariables(scope="usagePerRound") over protobuf.
+    let mut tracker = LiveHistoryTracker::new();
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ModifyEntityVar(
+                    pb::ModifyEntityVarEm {
+                        entity_id: -102,
+                        entity_definition_id: 1614,
+                        variable_name: "usagePerRound1".into(),
+                        variable_value: 0,
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let char_extra = |c: &retaim_core::v2::state::CharInst, name: &str| -> i32 {
+        let vid = reg.find_var_id(name).expect("var exists");
+        let cdef = &reg.characters[c.def_idx as usize];
+        let mut idx = 0usize;
+        for vc in cdef.var_configs {
+            if !is_core_char_var_id(vc.var_id) {
+                if vc.var_id == vid {
+                    return c.extra_vars[idx];
+                }
+                idx += 1;
+            }
+        }
+        panic!("extra var {name} not found");
+    };
+    let s_zero = reconstruct_shadow_game_state(&st, 0, &req, &tracker).expect("shadow zero");
+    assert_eq!(
+        char_extra(&s_zero.state.players[0].characters[1], "usagePerRound1"),
+        0
+    );
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::StepRound(
+                    pb::StepRoundEm {},
+                )),
+            }],
+        },
+        0,
+    );
+    let s_after_step = reconstruct_shadow_game_state(&st, 0, &req, &tracker).expect("shadow step");
+    assert_eq!(
+        char_extra(
+            &s_after_step.state.players[0].characters[1],
+            "usagePerRound1"
+        ),
+        0,
+        "StepRound reset_all_usage_per_round must NOT overwrite character usagePerRound vars"
+    );
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::ResetVariables(
+                    pb::ResetVariablesEm {
+                        entity_id: -102,
+                        entity_definition_id: 1614,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let s_reset = reconstruct_shadow_game_state(&st, 0, &req, &tracker).expect("shadow reset");
+    assert_eq!(
+        char_extra(&s_reset.state.players[0].characters[1], "usagePerRound1"),
+        1,
+        "explicit ResetVariables must restore character usagePerRound vars"
+    );
+
+    // 2. `post_consume_dice_len` captures dice length right after Consume (5) even if a skill
+    // generates bonus dice (5 -> 7) before SkillUsed is emitted in the same notification.
+    let mut tracker2 = LiveHistoryTracker::new();
+    let mut st_gen = st.clone();
+    st_gen.player[0].dice = vec![3, 4, 5, 8, 8, 8, 8];
+    tracker2.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    tracker2.observe_notification(
+        &pb::Notification {
+            state: Some(st_gen),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Consume as i32,
+                        dice: vec![3, 4, 5, 8, 8],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Generate as i32,
+                        dice: vec![3, 4, 5, 8, 8, 8, 8],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 13012,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    let top = tracker2.newest_first()[0];
+    assert_eq!(top.kind, history_kind::USE_SKILL);
+    assert_eq!(top.dice_spent, 3);
+    assert_eq!(
+        top.meta & 0x1F,
+        5,
+        "post_pay_dice meta must reflect Consume (5), not post-generation (7)"
+    );
+
+    // 3. `pending_dice_spent` cleared across SwitchTurn and ChangePhase so stale spend cannot leak.
+    let mut tracker3 = LiveHistoryTracker::new();
+    tracker3.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    tracker3.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Consume as i32,
+                        dice: vec![3, 4, 5, 8, 8],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SwitchTurn(
+                        pb::SwitchTurnEm {},
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ChangePhase(
+                        pb::ChangePhaseEm {
+                            new_phase: pb::PhaseType::End as i32,
+                            has_change: true,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 13012,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    let top3 = tracker3.newest_first()[0];
+    assert_eq!(top3.kind, history_kind::USE_SKILL);
+    assert_eq!(
+        top3.dice_spent, 0,
+        "stale pending_dice_spent must be cleared across SwitchTurn/ChangePhase"
+    );
+}
+
+#[test]
+fn conductive_tag_synthesized_only_for_hidden_cards() {
+    use retaim_core::v2::types::common_id;
+    use retaim_proto::bridge::{LiveHistoryTracker, reconstruct_shadow_game_state};
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    // Own visible card with native `conductive` tag (bit 2) and empty wire attachment list.
+    st.player[0].hand_card.push(pb::EntityState {
+        id: 7001,
+        definition_id: 332004,
+        tags: 2,
+        attachment: vec![],
+        ..Default::default()
+    });
+    // Opponent hidden card (`definition_id == 0`) with `conductive` tag (bit 2).
+    st.player[1].hand_card.push(pb::EntityState {
+        id: 7002,
+        definition_id: 0,
+        tags: 2,
+        attachment: vec![],
+        ..Default::default()
+    });
+    let req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest::default())),
+    };
+    let tracker = LiveHistoryTracker::new();
+    let shadow = reconstruct_shadow_game_state(&st, 0, &req, &tracker).expect("shadow");
+    let reg = &retaim_core::REGISTRY_V2;
+    let cond_def = reg.find_entity(common_id::CONDUCTIVE).expect("202 exists");
+    let my_last_uid = shadow.state.players[0].hands.as_slice().last().unwrap().uid;
+    let opp_last_uid = shadow.state.players[1].hands.as_slice().last().unwrap().uid;
+    assert!(
+        !shadow.state.players[0]
+            .attachments
+            .iter()
+            .any(|a| a.host_uid == my_last_uid && a.def_idx == cond_def),
+        "visible own card with tags&2 must NOT synthesize Conductive (202) attachment"
+    );
+    assert!(
+        shadow.state.players[1]
+            .attachments
+            .iter()
+            .any(|a| a.host_uid == opp_last_uid && a.def_idx == cond_def),
+        "hidden opponent card (def_id==0) with tags&2 MUST synthesize Conductive (202) attachment"
+    );
+}
+
+#[test]
+fn support_play_overflow_counts_once_and_nested_consume_does_not_leak_fast_action() {
+    use retaim_core::v2::rl::history_kind;
+    use retaim_proto::bridge::{LiveHistoryTracker, ShadowSession};
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].dice = vec![3, 3, 4, 4, 5, 5, 8, 8];
+
+    // 1. Opponent support-play overflow (`w != me, did == 0, Overflow, Hand`) must increment
+    // `opp_hidden_initial_removed` by EXACTLY 1 (not 2) and emit exactly 1 PLAY_CARD entry.
+    let mut sess = ShadowSession::new(0, None);
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 1,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::Overflow as i32,
+                        entity: Some(pb::EntityState {
+                            id: 8001,
+                            definition_id: 0,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        sess.opp_seen_initial_counts().1,
+        1,
+        "opponent support-play overflow must not double-count hidden_initial_removed"
+    );
+    let play_entries = sess
+        .newest_first()
+        .iter()
+        .filter(|e| e.kind == history_kind::PLAY_CARD)
+        .count();
+    assert_eq!(play_entries, 1);
+
+    // 2. ResetDice(Consume) inside event_depth() > 0 or prior onAction must not leak into next fast action.
+    let mut tracker = LiveHistoryTracker::new();
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    tracker.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: false,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Consume as i32,
+                        dice: vec![3, 4, 5, 8, 8],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            is_close: true,
+                            event_name: "onAction".into(),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 0,
+                        reason: pb::ResetDiceReason::Generate as i32,
+                        dice: vec![3, 4, 5, 8, 8, 8, 8],
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 13012,
+                        skill_type: pb::SkillType::Elemental as i32,
+                        ..Default::default()
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    let top = tracker.newest_first()[0];
+    assert_eq!(top.kind, history_kind::USE_SKILL);
+    assert_eq!(
+        top.dice_spent, 0,
+        "nested Consume inside event_depth()>0 / closed onAction must not leak into next action"
+    );
+    assert_eq!(
+        top.meta & 0x1F,
+        7,
+        "nested Consume must not leave stale post_consume_dice_len (5); must use live tracked_dice_len (7)"
+    );
+}

@@ -5121,7 +5121,7 @@ fn p0_1b_init_actives_seat1_is_invariant_to_seat0_hidden_choice() {
 }
 
 #[test]
-fn search_carryover_hits_on_unchanged_opp_and_invalidates_on_draw() {
+fn search_carryover_hits_on_unchanged_opp_and_survives_own_draw() {
     struct ConstEval;
     impl SearchEvaluator for ConstEval {
         fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
@@ -5231,7 +5231,8 @@ fn search_carryover_hits_on_unchanged_opp_and_invalidates_on_draw() {
         d2.stats.carryover_hit,
         "identical fast-action state must hit carryover"
     );
-    // Simulate own draw (shrinks `my_pile_len`) -> MUST invalidate carryover!
+    // Simulate own draw (shrinks `my_pile_len`) -> must still hit carryover because
+    // own pile is hidden from opponent and does not alter opponent belief or legal action space.
     let _ = game.state.players[0].pile.pop();
     let d3 = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
         reg,
@@ -5246,8 +5247,8 @@ fn search_carryover_hits_on_unchanged_opp_and_invalidates_on_draw() {
         Some(&mut carry),
     );
     assert!(
-        !d3.stats.carryover_hit,
-        "own draw must invalidate carryover"
+        d3.stats.carryover_hit,
+        "own fast-action draw must preserve carryover"
     );
 }
 
@@ -7536,5 +7537,221 @@ fn high_var_prior_penalty_blocks_noisy_overrides_and_preserves_tactical_gems() {
     assert_eq!(
         high_var_prior_anchor(&cands_def, &lps_nonfinite, &no_def),
         None
+    );
+}
+
+#[test]
+fn probe_voi_uses_searching_rooms_scope() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScopedRoomsEval {
+        searching: Arc<AtomicUsize>,
+        observed_rooms: Arc<AtomicUsize>,
+    }
+    impl SearchEvaluator for ScopedRoomsEval {
+        fn active_rooms(&self) -> usize {
+            self.searching.load(Ordering::Relaxed).max(1)
+        }
+        fn enter_search_scope(&self) -> Option<crate::evaluator::InMatchRoomGuard> {
+            Some(crate::evaluator::InMatchRoomGuard::acquire(Arc::clone(
+                &self.searching,
+            )))
+        }
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            self.observed_rooms
+                .store(self.active_rooms(), Ordering::Relaxed);
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { 0.0 } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        19,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    game.state.players[0].invalidate_listen();
+
+    let searching = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::new(AtomicUsize::new(0));
+    let eval = ScopedRoomsEval {
+        searching: Arc::clone(&searching),
+        observed_rooms: Arc::clone(&observed),
+    };
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 8,
+        max_considered_actions: 4,
+        probe_voi: true,
+        ..BeliefSearchConfig::default()
+    };
+    let _ = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg, &game, &eval, cfg, 7, None, None, None, None, None,
+    );
+    assert_eq!(
+        observed.load(Ordering::Relaxed),
+        1,
+        "only this room is searching, so probe_voi scope must report active_rooms == 1"
+    );
+    assert_eq!(
+        searching.load(Ordering::Relaxed),
+        0,
+        "search scope guard must decrement searching_rooms on exit"
+    );
+}
+
+#[test]
+fn phase_budget_conservation_rolls_unspent_sims_into_final_phase() {
+    struct FlatEval;
+    impl SearchEvaluator for FlatEval {
+        fn eval_root_with_belief(&self, _o: &[f32], _t: &[i32], _e: &[i32], m: &[f32]) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for (i, &mv) in m.iter().enumerate() {
+                out[i] = if mv > 0.5 { 0.0 } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _o: &[f32],
+            _t: &[i32],
+            _e: &[i32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for r in 0..bsz {
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[r * LEAVES_STRIDE + i] = if m[r * ACTION_SPACE_SIZE + i] > 0.5 {
+                        0.0
+                    } else {
+                        -1e9
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            o: &[f32],
+            t: &[i32],
+            e: &[i32],
+            _p: &[f32],
+            m: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let base = self.eval_leaves(o, t, e, m, bsz);
+            for r in 0..bsz {
+                out[r * LEAVES_ORACLE_STRIDE..r * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE]
+                    .copy_from_slice(
+                        &base[r * LEAVES_STRIDE..r * LEAVES_STRIDE + ACTION_SPACE_SIZE],
+                    );
+            }
+            out
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        43,
+    )
+    .unwrap();
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::SwitchHands(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::ChooseActive(0));
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    let _ = game.step_rl(reg, Action::from_index(IDX_REROLL_BASE, false).unwrap());
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    game.state.players[0].invalidate_listen();
+
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 24,
+        max_considered_actions: 8,
+        adaptive_budget: false,
+        ..BeliefSearchConfig::default()
+    };
+    let total_budget = cfg.num_worlds * cfg.sims_per_world;
+    let d = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
+        reg, &game, &FlatEval, cfg, 99, None, None, None, None, None,
+    );
+    // Dynamic `rem_budget / phases_left` should spend nearly the entire budget (no stranded remainder).
+    assert!(
+        d.sims_used + 4 >= total_budget,
+        "expected dynamic phase budget to conserve sims: sims_used={} total_budget={}",
+        d.sims_used,
+        total_budget
     );
 }

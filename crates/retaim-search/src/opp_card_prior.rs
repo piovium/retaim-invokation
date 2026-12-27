@@ -34,8 +34,8 @@ const EB_PAIR_FALLBACK_THRESHOLD: usize = 8;
 const EB_TEAM_PRIOR_KAPPA: f32 = 4.0;
 /// Conjugate Empirical-Bayes pseudocount scaling `EXACT_TEAM_LOG_BONUS` for tiny exact-team counts.
 const EB_EXACT_BONUS_KAPPA: f32 = 2.0;
-/// Prior log-weight bonus favoring exact 3-character team matches over 2-character pair fallbacks (~12x).
-const EXACT_TEAM_LOG_BONUS: f32 = 2.5;
+/// Prior log-weight bonus favoring exact 3-character team matches over 2-character pair fallbacks (~33x).
+const EXACT_TEAM_LOG_BONUS: f32 = 3.5;
 /// Laplace tech-card swap tolerance per excess seen copy (`ln(0.08)`).
 const TECH_SWAP_LOG_PENALTY: f32 = -2.525_728_7;
 /// Maximum penalty discount when an excess seen card matches an unused template card functionally.
@@ -757,26 +757,38 @@ fn flatten_index<K: Eq + std::hash::Hash>(
 
 fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLibrary>, u64, bool) {
     let mut pool = load_universal_pool();
-    let mut seen_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])> = pool
+    let mut canon_to_idx: HashMap<([u32; 3], [OfficialId; 30]), usize> = pool
         .decks
         .iter()
-        .map(|d| {
+        .enumerate()
+        .map(|(i, d)| {
             let mut cards = d.cards;
             cards.sort_unstable();
-            (canonical_team_key(d.characters), cards)
+            ((canonical_team_key(d.characters), cards), i)
         })
         .collect();
     let mut live_counts: HashMap<OfficialId, u32> = HashMap::new();
+    let mut seen_live_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])> =
+        std::collections::HashSet::new();
     let mut live_decks = 0u32;
     if let Some(live_pool) = load_live_meta_pool() {
         for deck in live_pool.decks {
-            live_decks = live_decks.saturating_add(1);
-            for &cid in &deck.cards {
-                *live_counts.entry(cid).or_insert(0) += 1;
-            }
             let mut cards = deck.cards;
             cards.sort_unstable();
-            if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+            let canon = (canonical_team_key(deck.characters), cards);
+            if seen_live_canon.insert(canon) {
+                live_decks = live_decks.saturating_add(1);
+                for &cid in &deck.cards {
+                    *live_counts.entry(cid).or_insert(0) += 1;
+                }
+            }
+            if let Some(&existing_idx) = canon_to_idx.get(&canon) {
+                if deck.weight > 0.0 {
+                    pool.decks[existing_idx].weight =
+                        pool.decks[existing_idx].weight.max(deck.weight);
+                }
+            } else {
+                canon_to_idx.insert(canon, pool.decks.len());
                 pool.decks.push(deck);
             }
         }
@@ -789,21 +801,31 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
             match DeckPool::from_file(&REGISTRY_V2, path) {
                 Ok(overlay_pool) => {
                     let mut added = 0usize;
+                    let mut updated = 0usize;
                     for deck in overlay_pool.decks {
-                        live_decks = live_decks.saturating_add(1);
-                        for &cid in &deck.cards {
-                            *live_counts.entry(cid).or_insert(0) += 1;
-                        }
                         let mut cards = deck.cards;
                         cards.sort_unstable();
-                        if seen_canon.insert((canonical_team_key(deck.characters), cards)) {
+                        let canon = (canonical_team_key(deck.characters), cards);
+                        if seen_live_canon.insert(canon) {
+                            live_decks = live_decks.saturating_add(1);
+                            for &cid in &deck.cards {
+                                *live_counts.entry(cid).or_insert(0) += 1;
+                            }
+                        }
+                        if let Some(&existing_idx) = canon_to_idx.get(&canon) {
+                            if deck.weight > 0.0 {
+                                pool.decks[existing_idx].weight = deck.weight;
+                                updated += 1;
+                            }
+                        } else {
+                            canon_to_idx.insert(canon, pool.decks.len());
                             pool.decks.push(deck);
                             added += 1;
                         }
                     }
-                    if added > 0 {
+                    if added > 0 || updated > 0 {
                         eprintln!(
-                            "[retaim-search] loaded {added} unique overlay decks from RETAIM_LIVE_META_OVERLAY"
+                            "[retaim-search] loaded {added} unique overlay decks ({updated} weights updated) from RETAIM_LIVE_META_OVERLAY"
                         );
                     }
                 }
@@ -1059,6 +1081,8 @@ pub struct OppDeckPosterior {
     lib: Arc<UniversalDeckLibrary>,
     /// Top-K `(template_idx, normalized_prob)` pairs summing to `1.0` (empty if no template matched).
     candidates: Vec<(u32, f32)>,
+    /// Parallel flag indicating whether `candidates[i]` is an exact 3-character team template.
+    candidate_is_exact: Vec<bool>,
     /// Publicly seen initial-deck card counts, sorted ascending by `OfficialId`.
     seen_counts: Vec<(OfficialId, u8)>,
     legend_already_seen: bool,
@@ -1169,9 +1193,9 @@ impl OppDeckPosterior {
         let used_pair_fallback = exact_slice.len() < EB_PAIR_FALLBACK_THRESHOLD;
         let n_exact_f = exact_slice.len() as f32;
         let exact_team_bonus = EXACT_TEAM_LOG_BONUS
-            * (n_exact_f / (n_exact_f + EB_EXACT_BONUS_KAPPA)).clamp(0.35, 1.0);
+            * (n_exact_f / (n_exact_f + EB_EXACT_BONUS_KAPPA)).clamp(0.70, 1.0);
 
-        let mut scored: Vec<(f32, u32, f32)> = Vec::with_capacity(exact_slice.len().max(16));
+        let mut scored: Vec<(f32, u32, f32, bool)> = Vec::with_capacity(exact_slice.len().max(16));
         let score_template = |ti: u32, is_exact: bool| -> (f32, f32) {
             let tmpl = &lib.templates[ti as usize];
             let mut ll = if is_exact { exact_team_bonus } else { 0.0 };
@@ -1271,7 +1295,7 @@ impl OppDeckPosterior {
 
         for &ti in exact_slice {
             let (ll, e_eff) = score_template(ti, true);
-            scored.push((ll, ti, e_eff));
+            scored.push((ll, ti, e_eff, true));
         }
 
         if used_pair_fallback {
@@ -1290,7 +1314,7 @@ impl OppDeckPosterior {
                         continue;
                     }
                     let (ll, e_eff) = score_template(ti, false);
-                    scored.push((ll, ti, e_eff));
+                    scored.push((ll, ti, e_eff, false));
                 }
             }
         }
@@ -1300,6 +1324,7 @@ impl OppDeckPosterior {
             return Self {
                 lib,
                 candidates: Vec::new(),
+                candidate_is_exact: Vec::new(),
                 seen_counts: merged_seen,
                 legend_already_seen,
                 burst_tilt,
@@ -1315,18 +1340,20 @@ impl OppDeckPosterior {
 
         let max_ll = scored
             .iter()
-            .map(|&(ll, _, _)| ll)
+            .map(|&(ll, _, _, _)| ll)
             .filter(|v| v.is_finite())
             .fold(f32::NEG_INFINITY, f32::max);
         let mut weights: Vec<(u32, f32)> = Vec::with_capacity(scored.len());
+        let mut candidate_is_exact: Vec<bool> = Vec::with_capacity(scored.len());
         let mut sum_w = 0.0f32;
-        for &(ll, ti, _) in &scored {
+        for &(ll, ti, _, is_exact) in &scored {
             let w = if ll.is_finite() && max_ll.is_finite() {
                 (ll - max_ll).exp()
             } else {
                 0.0
             };
             weights.push((ti, w));
+            candidate_is_exact.push(is_exact);
             sum_w += w;
         }
         if sum_w.is_finite() && sum_w > 0.0 {
@@ -1343,12 +1370,13 @@ impl OppDeckPosterior {
         let ot_residual_e_eff: f32 = weights
             .iter()
             .zip(scored.iter())
-            .map(|(&(_, w), &(_, _, e_eff))| w * e_eff)
+            .map(|(&(_, w), &(_, _, e_eff, _))| w * e_eff)
             .sum();
 
         Self {
             lib,
             candidates: weights,
+            candidate_is_exact,
             seen_counts: merged_seen,
             legend_already_seen,
             burst_tilt,
@@ -1876,14 +1904,20 @@ impl OppDeckPosterior {
                 |(_, ut)| ut.clamp(0.0, 1.0 - f32::EPSILON),
             );
             let mut cdf = 0.0f32;
-            let mut chosen_ti = self.candidates[self.candidates.len() - 1].0;
-            for &(ti, p) in &self.candidates {
+            let mut chosen_idx = self.candidates.len() - 1;
+            for (ci, &(_, p)) in self.candidates.iter().enumerate() {
                 cdf += p;
                 if u <= cdf {
-                    chosen_ti = ti;
+                    chosen_idx = ci;
                     break;
                 }
             }
+            let chosen_ti = self.candidates[chosen_idx].0;
+            let chosen_is_exact = self
+                .candidate_is_exact
+                .get(chosen_idx)
+                .copied()
+                .unwrap_or(false);
 
             let lib = &self.lib;
             let tmpl = &lib.templates[chosen_ti as usize];
@@ -1920,7 +1954,7 @@ impl OppDeckPosterior {
             // combined deck before belief-ordering / shuffling so injected cards are never pinned
             // into `out[0..target_tech]` (opponent hand). Exact-team sampling stays bit-identical.
             let mut pair_injected: Vec<(OfficialId, usize)> = Vec::new();
-            if self.used_pair_fallback && remaining_budget >= 4 && !lib.live_meta_rates.is_empty() {
+            if !chosen_is_exact && remaining_budget >= 4 && !lib.live_meta_rates.is_empty() {
                 let target_tech = ((remaining_budget as f32) * 0.12).round().max(1.0) as usize;
                 let mut res_injected = 0usize;
                 let mut res_candidates: Vec<(f32, OfficialId, usize)> = Vec::new();
@@ -2544,6 +2578,7 @@ mod tests {
         let synthetic_post_0 = OppDeckPosterior {
             lib: global_library(),
             candidates: Vec::new(),
+            candidate_is_exact: Vec::new(),
             seen_counts: Vec::new(),
             legend_already_seen: false,
             burst_tilt: 0.0,
@@ -3222,6 +3257,7 @@ mod tests {
         // Force pair-fallback behavior explicitly for this regression check even after
         // future live_meta updates add exact templates for [1314, 1612, 1614].
         post.used_pair_fallback = true;
+        post.candidate_is_exact.fill(false);
         let legal_pool = build_test_legal_pool(team, &[], false);
         let mut rng = MinStdRng::new(20261224);
         let mut seen_331807 = 0usize;
@@ -3405,5 +3441,155 @@ mod tests {
             &mut rng,
         );
         assert_eq!(deck.len(), 30);
+    }
+
+    #[test]
+    fn overlay_dedup_updates_weight_without_double_counting_live_meta_rates() {
+        let live = load_live_meta_pool().expect("live_meta.toml must exist");
+        let base_deck = &live.decks[0];
+        let code =
+            retaim_core::share_code::encode_share_code(&base_deck.characters, &base_deck.cards)
+                .expect("encode share code");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "retaim_overlay_dedup_{}_{}",
+            std::process::id(),
+            current_unix_secs()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let overlay_path = tmp_dir.join("overlay.toml");
+        let toml_body = format!(
+            "[[deck]]\nname = \"dup1\"\nshare_code = \"{code}\"\nweight = 1.0\n\
+             [[deck]]\nname = \"dup2\"\nshare_code = \"{code}\"\nweight = 7.5\n"
+        );
+        std::fs::write(&overlay_path, toml_body).expect("write overlay");
+        let (lib_base, _, ok0) = build_universal_library(None);
+        assert!(ok0);
+        let (lib_ov, _, ok1) = build_universal_library(Some(&overlay_path));
+        assert!(ok1);
+        // Same canonical deck appearing twice in overlay must not increase template count
+        // or double-count live_meta_rates (both remain identical to base).
+        assert_eq!(
+            lib_ov.templates.len(),
+            lib_base.templates.len(),
+            "duplicate canonical overlay deck must not append a duplicate template"
+        );
+        assert_eq!(
+            lib_ov.live_meta_rates, lib_base.live_meta_rates,
+            "duplicate canonical overlay deck must not double-count live_meta_rates"
+        );
+        let mut cards = base_deck.cards;
+        cards.sort_unstable();
+        let team_key = canonical_team_key(base_deck.characters);
+        let (start, len) = lib_ov.team_ranges[&team_key];
+        let mut matched_weight = None;
+        for &ti in &lib_ov.team_tmpls[start as usize..(start + len) as usize] {
+            let mut tc = lib_ov.templates[ti as usize];
+            tc.sort_unstable();
+            if tc == cards {
+                matched_weight = Some(lib_ov.template_weights[ti as usize]);
+                break;
+            }
+        }
+        assert_eq!(
+            matched_weight,
+            Some(7.5),
+            "overlay collision must update existing template weight to latest value"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn exact_single_template_gets_high_mass_and_zero_pair_injection() {
+        let lib = global_library();
+        let mut sorted_teams: Vec<(&[u32; 3], &(u32, u32))> = lib.team_ranges.iter().collect();
+        sorted_teams.sort_unstable_by_key(|&(&tk, _)| tk);
+        let Some((&team_key, &(start, _))) = sorted_teams.into_iter().find(|&(&tk, &(st, l))| {
+            if l != 1 {
+                return false;
+            }
+            let ti = lib.team_tmpls[st as usize];
+            let tmpl = &lib.templates[ti as usize];
+            let lp = build_test_legal_pool(tk, &[], false);
+            let mut rem: HashMap<OfficialId, usize> = HashMap::new();
+            let mut legends = 0usize;
+            for slot in &lp {
+                rem.insert(slot.official_id, slot.rem_copies as usize);
+            }
+            for &oid in tmpl {
+                if REGISTRY_V2.find_entity(oid).is_some_and(|di| {
+                    (REGISTRY_V2.entities[di as usize].tags & tag_bit::LEGEND) != 0
+                }) {
+                    legends += 1;
+                }
+                let Some(cnt) = rem.get_mut(&oid) else {
+                    return false;
+                };
+                if *cnt == 0 {
+                    return false;
+                }
+                *cnt -= 1;
+            }
+            legends <= 1
+        }) else {
+            panic!("expected at least one deterministic rules-legal single-template team");
+        };
+        let post = OppDeckPosterior::from_evidence_with_full_options(
+            team_key,
+            &[],
+            false,
+            0.0,
+            false,
+            true,
+        );
+        assert_eq!(post.n_exact_templates, 1);
+        assert_eq!(post.candidates.len(), post.candidate_is_exact.len());
+        let exact_mass: f32 = post
+            .candidates
+            .iter()
+            .zip(post.candidate_is_exact.iter())
+            .filter_map(|(&(_, p), &is_ex)| is_ex.then_some(p))
+            .sum();
+        assert!(
+            exact_mass >= 0.25,
+            "n_exact=1 exact template mass must be >= 0.25, got {exact_mass}"
+        );
+        // Verify sampling strictly reproduces the exact template's card counts when
+        // stratified onto the exact template slice (0% pair_injected).
+        let exact_ti = lib.team_tmpls[start as usize];
+        let exact_tmpl = &lib.templates[exact_ti as usize];
+        let exact_ci = post
+            .candidates
+            .iter()
+            .position(|&(ti, _)| ti == exact_ti)
+            .expect("exact template must appear in candidates");
+        let u_lo: f32 = post.candidates[..exact_ci].iter().map(|&(_, p)| p).sum();
+        let u_mid = (u_lo + 0.5 * post.candidates[exact_ci].1).clamp(0.0, 1.0 - f32::EPSILON);
+        let mut expected_counts: HashMap<OfficialId, usize> = HashMap::new();
+        for &oid in exact_tmpl {
+            *expected_counts.entry(oid).or_insert(0) += 1;
+        }
+        let legal_pool = build_test_legal_pool(team_key, &[], false);
+        let mut avail_idx = HashMap::new();
+        for (i, slot) in legal_pool.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+        let mut rng = MinStdRng::new(2026);
+        let sampled = post.sample_coherent_deck_with_belief_stratified(
+            30,
+            &legal_pool,
+            &avail_idx,
+            None,
+            false,
+            Some((1.0, u_mid)),
+            &mut rng,
+        );
+        let mut got_counts: HashMap<OfficialId, usize> = HashMap::new();
+        for oid in sampled {
+            *got_counts.entry(oid).or_insert(0) += 1;
+        }
+        assert_eq!(
+            got_counts, expected_counts,
+            "exact template draw must have 0% pair_injected cards"
+        );
     }
 }

@@ -143,7 +143,6 @@ struct CarryoverFingerprint {
     opp_active_hp: i16,
     opp_chars: [(i16, i16, bool, u8, u8); 3],
     opp_board_hash: u64,
-    my_pile_len: u8,
     k_particles: u8,
     blind_opp_deck: bool,
     evidence_hash: u64,
@@ -182,7 +181,6 @@ fn compute_carryover_fingerprint(
 ) -> CarryoverFingerprint {
     let me = (observer & 1) as usize;
     let opp = me ^ 1;
-    let p_me = &game.state.players[me];
     let p_opp = &game.state.players[opp];
     let opp_active_hp = p_opp
         .characters
@@ -344,7 +342,6 @@ fn compute_carryover_fingerprint(
         opp_active_hp,
         opp_chars,
         opp_board_hash: bh,
-        my_pile_len: p_me.pile.len().min(u8::MAX as usize) as u8,
         k_particles: k_particles.min(u8::MAX as usize) as u8,
         blind_opp_deck,
         evidence_hash: eh,
@@ -6580,6 +6577,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     } else {
         raw_budget
     };
+    let _search_room_guard = eval.enter_search_scope();
     if cfg.probe_voi {
         let rooms = eval.active_rooms().max(1);
         if rooms > 1 {
@@ -7130,7 +7128,6 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     } else {
         (candidates.len() as f32).log2().ceil().max(1.0) as usize
     };
-    let mut sims_per_phase_budget = (total_budget / num_phases).max(candidates.len());
 
     struct PendingLeaf {
         leaf_node: Option<usize>,
@@ -7402,7 +7399,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         }
         let m_cur = candidates.len();
         let rem_budget = total_budget.saturating_sub(sims_used);
-        let phase_sims = sims_per_phase_budget.min(rem_budget);
+        let phases_left = num_phases.saturating_sub(phase).max(1);
+        let phase_sims = (rem_budget / phases_left).max(m_cur).min(rem_budget);
         let visits_per_cand = (phase_sims / m_cur).max(1);
         let mut first_wave = phase == 0;
 
@@ -8137,7 +8135,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         // Floored deadband trim: winning-side ONLY (`root_v_pub >= 0.95` AND Phase 0 surviving
         // best `q0 >= 0.90`, with low inter-world disagreement `<= 0.20`). Never cut budget when
         // losing (`root_v_pub <= -0.95`), and never hard-abort after Phase 0 with zero Phase-1+
-        // refinement — trim remaining budget to 1/3 and rebalance `sims_per_phase_budget` across
+        // refinement — trim remaining budget to 1/3; subsequent phases rebalance dynamically via `rem_budget / phases_left`.
         // all remaining Sequential Halving phases so finalists still receive deep playouts.
         if phase == 0
             && phase + 1 < num_phases
@@ -8170,7 +8168,6 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 let deadband_cap = sims_used.saturating_add(trimmed_rem);
                 if deadband_cap < total_budget {
                     total_budget = deadband_cap;
-                    sims_per_phase_budget = (trimmed_rem / rem_phases).max(candidates.len());
                     stats.stop_reason = "deadband_trim";
                 }
             }

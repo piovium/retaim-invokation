@@ -300,6 +300,72 @@ class TestHealthGate(unittest.TestCase):
         self.assertTrue(model.training)
         self.assertFalse(infer_net.training)
 
+    def test_trunk_rms_ratio_and_r3p_brier_drift_gates(self) -> None:
+        from retaim_train.health_gate import HealthGateConfig, HealthGateState, check_trunk_rms_ratio
+        from retaim_train.model_v9 import RetaimNetV9, RetaimNetV9Config
+
+        torch.manual_seed(41)
+        cfg = RetaimNetV9Config.v9_base(
+            d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=False
+        )
+        model = RetaimNetV9(cfg).eval()
+        self.assertEqual(check_trunk_rms_ratio(model, max_ratio=5.0, aux_ceiling=50.0), [])
+        # Artificially inflate block 1 RMS -> must fire homogeneous trunk ratio violation.
+        with torch.no_grad():
+            for p in model.blocks[1].parameters():
+                p.mul_(8.0)
+        issues = check_trunk_rms_ratio(model, max_ratio=5.0, aux_ceiling=50.0)
+        self.assertTrue(any("trunk block RMS ratio" in s for s in issues), f"unexpected: {issues}")
+
+        # Bin-free R3+ vs R0-2 Brier drift requires upd >= 200 and 3 consecutive triggers.
+        st = HealthGateState(HealthGateConfig())
+        self.assertEqual(
+            st.check_update_metrics(150, {"pwin_brier_mc_r3p": 0.30, "pwin_brier_mc_r0_2": 0.15}),
+            [],
+        )
+        self.assertEqual(
+            st.check_update_metrics(200, {"pwin_brier_mc_r3p": 0.25, "pwin_brier_mc_r0_2": 0.20}),
+            [],
+        )
+        self.assertEqual(
+            st.check_update_metrics(210, {"pwin_brier_mc_r3p": 0.25, "pwin_brier_mc_r0_2": 0.20}),
+            [],
+        )
+        # Reset counter on clean eval.
+        self.assertEqual(
+            st.check_update_metrics(220, {"pwin_brier_mc_r3p": 0.21, "pwin_brier_mc_r0_2": 0.20}),
+            [],
+        )
+        self.assertEqual(
+            st.check_update_metrics(230, {"pwin_brier_mc_r3p": 0.25, "pwin_brier_mc_r0_2": 0.20}),
+            [],
+        )
+        self.assertEqual(
+            st.check_update_metrics(240, {"pwin_brier_mc_r3p": 0.25, "pwin_brier_mc_r0_2": 0.20}),
+            [],
+        )
+        v = st.check_update_metrics(250, {"pwin_brier_mc_r3p": 0.25, "pwin_brier_mc_r0_2": 0.20})
+        self.assertTrue(any("late-round calibration drift" in s for s in v), f"unexpected: {v}")
+
+    def test_blind_exit_search_policy_parity_preflight(self) -> None:
+        import sys
+        from pathlib import Path
+
+        scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from blind_exit_v8 import preflight_search_policy_parity
+
+        from retaim_train.model_v9 import RetaimNetV9, RetaimNetV9Config
+
+        torch.manual_seed(53)
+        cfg = RetaimNetV9Config.v9_base(
+            d_model=32, n_heads=2, n_layers=2, attn_backend="math", use_gts_ir_net=False
+        )
+        net = RetaimNetV9(cfg).eval()
+        diff = preflight_search_policy_parity(net, is_v9=True, device=torch.device("cpu"))
+        self.assertLess(diff, 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

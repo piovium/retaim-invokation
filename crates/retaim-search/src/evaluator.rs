@@ -84,6 +84,13 @@ pub trait SearchEvaluator {
         None
     }
 
+    /// Acquire an RAII guard marking one live room as actively searching (for VOI `1/sqrt(rooms)`
+    /// scaling and Metal micro-coalescing without counting idle opponent-turn rooms).
+    #[inline]
+    fn enter_search_scope(&self) -> Option<InMatchRoomGuard> {
+        None
+    }
+
     /// Whether the backend benefits from larger GPU leaf waves (`max_reps = 2/4/8` and
     /// cache-thinned wave refill after cold-tree warmup), even when batches are unpadded
     /// (e.g. Native Apple Silicon Metal).

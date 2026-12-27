@@ -529,6 +529,43 @@ def _compute_exit_loss(
     return total_loss, metrics
 
 
+def preflight_search_policy_parity(
+    infer_net: torch.nn.Module,
+    *,
+    is_v9: bool,
+    device: torch.device,
+    tol: float = 1e-4,
+) -> float:
+    """G3 preflight: verify `forward_search` log-probs match `forward_policy` within `tol`."""
+    was_training = infer_net.training
+    infer_net.eval()
+    try:
+        bsz = 2
+        gen = torch.Generator(device="cpu").manual_seed(20261227)
+        obs = (torch.randn((bsz, ACTOR_OBS_DIM), generator=gen, dtype=torch.float32) * 0.2).to(device)
+        tok = torch.randint(1, 64, (bsz, NUM_ENTITY_TOKENS), generator=gen, dtype=torch.int32, device="cpu").to(device)
+        eq = torch.randint(1, 32, (bsz, CHAR_EQUIP_SLOTS), generator=gen, dtype=torch.int32, device="cpu").to(device)
+        # Exercise partial legal action masking (alternating legal/illegal slots).
+        mask = torch.zeros((bsz, ACTION_SPACE_SIZE), dtype=torch.float32, device=device)
+        mask[:, ::2] = 1.0
+        with torch.no_grad():
+            if is_v9:
+                md = torch.randint(1, 64, (bsz, MY_DECK_SLOTS), generator=gen, dtype=torch.int32, device="cpu").to(device)
+                lp_search, _ = infer_net.forward_search(obs, tok, eq, mask, my_deck_ids=md)  # type: ignore[operator]
+                lp_policy, _ = infer_net.forward_policy(obs, tok, eq, mask, my_deck_ids=md)  # type: ignore[operator]
+            else:
+                lp_search, _ = infer_net.forward_search(obs, tok, eq, mask)  # type: ignore[operator]
+                lp_policy, _ = infer_net.forward_policy(obs, tok, eq, mask)  # type: ignore[operator]
+            max_diff = float((lp_search.float() - lp_policy.float()).abs().max().item())
+        if not math.isfinite(max_diff) or max_diff >= tol:
+            raise RuntimeError(
+                f"blind_exit preflight failed: max|forward_search_lp - forward_policy_lp|={max_diff:.6e} >= {tol:.1e}"
+            )
+        return max_diff
+    finally:
+        infer_net.train(was_training)
+
+
 def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
     if cfg.compile_mode not in ("none", "default"):
         raise ValueError(f"--compile must be 'none' or 'default', got {cfg.compile_mode!r}")
@@ -651,6 +688,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
         p.requires_grad_(False)
     for p in anchor_net.parameters():
         p.requires_grad_(False)
+    preflight_search_policy_parity(infer_net, is_v9=is_v9, device=device)
 
     ema_params = [p.detach().float().clone() for p in model.parameters()]
     opt = torch.optim.AdamW(

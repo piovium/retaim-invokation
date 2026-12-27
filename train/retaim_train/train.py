@@ -50,7 +50,7 @@ from .eval import (
     evaluate_pool_detailed,
 )
 from .gts_ir_net import GtsIrNet, load_gts_encoder_sidecar
-from .health_gate import HealthGateConfig, HealthGateState, preflight_ratio_probe
+from .health_gate import HealthGateConfig, HealthGateState, check_trunk_rms_ratio, preflight_ratio_probe
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -5233,6 +5233,15 @@ def run_training(cfg: TrainConfig) -> None:
                     _hg_metrics["pg_loss"] = float(m[1])
                 elif health_gate.cfg.pg_loss_window_start <= done_upd <= health_gate.cfg.pg_loss_window_end:
                     _hg_metrics["pg_loss"] = float((metrics_acc[1] / max(1, mb_count)).item())
+                _mc_g = float(gae_sum["mc_grounded_frac"])
+                _b_r3p = float(gae_sum["pwin_brier_mc_r3p"])
+                _b_r02 = float(gae_sum["pwin_brier_mc_r0_2"])
+                if _mc_g > 0.0 and _b_r02 > 0.0 and _b_r3p > 0.0 and math.isfinite(_b_r3p) and math.isfinite(_b_r02):
+                    _hg_metrics["pwin_brier_mc_r3p"] = _b_r3p
+                    _hg_metrics["pwin_brier_mc_r0_2"] = _b_r02
+                if should_log:
+                    for _rms_warn in check_trunk_rms_ratio(raw_model):
+                        print(f"[health_gate] WARN at upd={done_upd}: {_rms_warn}")
                 for _hg_warn in health_gate.check_update_warnings(done_upd, _hg_metrics):
                     print(f"[health_gate] WARN at upd={done_upd}: {_hg_warn}")
                 _hg_viols = health_gate.check_update_metrics(done_upd, _hg_metrics)

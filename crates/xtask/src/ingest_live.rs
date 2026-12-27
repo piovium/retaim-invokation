@@ -96,12 +96,24 @@ struct TagSharpness {
     sum_v_pub: f64,
 }
 
+#[derive(Default, Clone, Debug)]
+struct LiveHealthStats {
+    so_p3_searches: u64,
+    so_p3_zero_sims: u64,
+    so_p3_budget_util_sum: f64,
+    so_p3_budget_util_n: u64,
+    carryover_seen: u64,
+    carryover_hits: u64,
+    deck_source_wl: BTreeMap<String, (u64, u64)>, // (wins, total)
+}
+
 #[derive(Default, Debug)]
 struct ThinkScanResult {
     pilot_matches: Vec<PilotMatch>,
     dropped_legacy: usize,
     top_shocks: Vec<(u32, u64, f64)>,
     tag_sharpness: BTreeMap<String, TagSharpness>,
+    health: LiveHealthStats,
 }
 
 #[derive(Default, Debug)]
@@ -120,6 +132,7 @@ struct IngestReport {
     mu_0: f64,
     top_shocks: Vec<(u32, u64, f64)>,
     tag_sharpness: BTreeMap<String, TagSharpness>,
+    health: LiveHealthStats,
 }
 
 fn canonical_trio(mut chars: [u32; 3]) -> [u32; 3] {
@@ -513,6 +526,7 @@ fn scan_think_logs(
     let mut tag_sharp: BTreeMap<String, TagSharpness> = BTreeMap::new();
     let mut pilot_matches: Vec<PilotMatch> = Vec::new();
     let mut dropped_legacy = 0usize;
+    let mut health = LiveHealthStats::default();
 
     let Ok(entries) = fs::read_dir(matches_dir) else {
         return ThinkScanResult::default();
@@ -538,6 +552,8 @@ fn scan_think_logs(
         let mut file_deck: Option<([u32; 3], [u32; 30], String)> = None;
         let mut file_room_id: Option<i64> = None;
         let mut file_end: Option<(bool, u64, u64, Option<i64>)> = None;
+        let mut file_search_budget: Option<u64> = None;
+        let mut file_deck_source: Option<String> = None;
 
         for line in raw.lines() {
             let t = line.trim();
@@ -576,6 +592,22 @@ fn scan_think_logs(
                 if rec_type == "match_start" {
                     file_deck = parse_deck_from_match_start(&v);
                     file_room_id = v.get("room_id").and_then(Value::as_i64);
+                    // Read `match_start.search.num_worlds` & `sims_per_world` (tolerate legacy logs missing `search`).
+                    if let Some(search_obj) = v.get("search") {
+                        let nw = search_obj.get("num_worlds").and_then(Value::as_u64);
+                        let spw = search_obj.get("sims_per_world").and_then(Value::as_u64);
+                        if let (Some(nw), Some(spw)) = (nw, spw)
+                            && nw > 0
+                            && spw > 0
+                        {
+                            file_search_budget = Some(nw.saturating_mul(spw));
+                        }
+                    }
+                    if let Some(ds) = v.get("deck_source").and_then(Value::as_str)
+                        && !ds.is_empty()
+                    {
+                        file_deck_source = Some(ds.to_string());
+                    }
                 }
                 continue;
             }
@@ -608,17 +640,46 @@ fn scan_think_logs(
             }
             let mode = v.get("mode").and_then(Value::as_str).unwrap_or("");
             let phase = v.get("phase").and_then(Value::as_u64).unwrap_or(0);
-            if mode == "so_ismcts"
-                && phase == 3
-                && let (Some(qv), Some(vp)) = (
+            if mode == "so_ismcts" && phase == 3 {
+                if !file_legacy {
+                    health.so_p3_searches = health.so_p3_searches.saturating_add(1);
+                    if let Some(sims) = v
+                        .get("sims_used")
+                        .or_else(|| v.get("sims"))
+                        .and_then(Value::as_u64)
+                    {
+                        if sims == 0 {
+                            health.so_p3_zero_sims = health.so_p3_zero_sims.saturating_add(1);
+                        }
+                        if let Some(budget) = file_search_budget {
+                            health.so_p3_budget_util_sum +=
+                                ((sims as f64) / (budget.max(1) as f64)).clamp(0.0, 1.0);
+                            health.so_p3_budget_util_n =
+                                health.so_p3_budget_util_n.saturating_add(1);
+                        }
+                    }
+                    // Tolerate legacy logs without `search_stats` / `carryover_hit`.
+                    if let Some(hit) = v
+                        .get("search_stats")
+                        .and_then(|s| s.get("carryover_hit"))
+                        .or_else(|| v.get("carryover_hit"))
+                        .and_then(Value::as_bool)
+                    {
+                        health.carryover_seen = health.carryover_seen.saturating_add(1);
+                        if hit {
+                            health.carryover_hits = health.carryover_hits.saturating_add(1);
+                        }
+                    }
+                }
+                if let (Some(qv), Some(vp)) = (
                     v.get("q_minus_v").and_then(Value::as_f64),
                     v.get("v_pub").and_then(Value::as_f64),
-                )
-            {
-                let ts = tag_sharp.entry(cur_tag.clone()).or_default();
-                ts.count += 1;
-                ts.sum_q_minus_v += qv;
-                ts.sum_v_pub += vp;
+                ) {
+                    let ts = tag_sharp.entry(cur_tag.clone()).or_default();
+                    ts.count += 1;
+                    ts.sum_q_minus_v += qv;
+                    ts.sum_v_pub += vp;
+                }
             }
             let round = v.get("round").and_then(Value::as_u64).unwrap_or(0);
             if round >= 1
@@ -648,6 +709,13 @@ fn scan_think_logs(
             if file_legacy {
                 dropped_legacy += 1;
             } else if let Some((chars, cards, share_code)) = file_deck {
+                if let Some(ds) = file_deck_source.as_deref() {
+                    let entry = health.deck_source_wl.entry(ds.to_string()).or_default();
+                    if bot_won {
+                        entry.0 = entry.0.saturating_add(1);
+                    }
+                    entry.1 = entry.1.saturating_add(1);
+                }
                 let file_stem = path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -680,6 +748,7 @@ fn scan_think_logs(
         dropped_legacy,
         top_shocks: shocks,
         tag_sharpness: tag_sharp,
+        health,
     }
 }
 
@@ -821,6 +890,7 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
         mu_0,
         top_shocks: think.top_shocks,
         tag_sharpness: think.tag_sharpness,
+        health: think.health,
     };
 
     println!(
@@ -861,6 +931,7 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
             println!("  oid={oid} | n={cnt:>4} | E[dV]={mean_dv:+.4}");
         }
     }
+    print_live_health_gate(&report.health);
     for rel in ["decks/universal_v6.toml", "runs/live_meta_overlay.toml"] {
         let p = root.join(rel);
         if p.is_file() {
@@ -960,6 +1031,80 @@ fn fmt_sample(items: &[(u32, usize)], limit: usize) -> String {
         parts.push(format!("...+{}", items.len() - limit));
     }
     parts.join(", ")
+}
+
+fn format_live_health_gate_lines(h: &LiveHealthStats) -> Vec<String> {
+    let mut lines = Vec::new();
+    if h.so_p3_searches > 0 {
+        let zero_rate = (h.so_p3_zero_sims as f64) / (h.so_p3_searches as f64);
+        let util_str = if h.so_p3_budget_util_n > 0 {
+            format!(
+                "{:.1}%",
+                (h.so_p3_budget_util_sum / (h.so_p3_budget_util_n as f64)) * 100.0
+            )
+        } else {
+            "n/a".to_string()
+        };
+        let carry_str = if h.carryover_seen > 0 {
+            format!(
+                "{:.1}% ({}/{})",
+                (h.carryover_hits as f64) / (h.carryover_seen as f64) * 100.0,
+                h.carryover_hits,
+                h.carryover_seen
+            )
+        } else {
+            "n/a".to_string()
+        };
+        let mut status = "OK";
+        if zero_rate > 0.05
+            || (h.so_p3_budget_util_n >= 20
+                && h.so_p3_budget_util_sum / (h.so_p3_budget_util_n as f64) < 0.25)
+        {
+            status = "WARN";
+        }
+        lines.push(format!(
+            "[HEALTH-GATE] {status} so_ismcts(phase=3): n={} zero_sims={:.2}% budget_util={util_str} carryover={carry_str}",
+            h.so_p3_searches,
+            zero_rate * 100.0
+        ));
+    }
+    let qualified: Vec<(&str, u64, u64, f64)> = h
+        .deck_source_wl
+        .iter()
+        .filter(|&(_, &(_, tot))| tot >= 15)
+        .map(|(k, &(w, tot))| (k.as_str(), w, tot, (w as f64) / (tot as f64)))
+        .collect();
+    if qualified.len() >= 2 {
+        let mut min_s = qualified[0];
+        let mut max_s = qualified[0];
+        for &q in &qualified[1..] {
+            if q.3 < min_s.3 {
+                min_s = q;
+            }
+            if q.3 > max_s.3 {
+                max_s = q;
+            }
+        }
+        let gap_pp = (max_s.3 - min_s.3) * 100.0;
+        let status = if gap_pp >= 12.0 { "WARN" } else { "OK" };
+        lines.push(format!(
+            "[HEALTH-GATE] {status} deck_source_wr_gap: {:.1} pp ({}={:.1}% [n={}] vs {}={:.1}% [n={}])",
+            gap_pp,
+            max_s.0,
+            max_s.3 * 100.0,
+            max_s.2,
+            min_s.0,
+            min_s.3 * 100.0,
+            min_s.2
+        ));
+    }
+    lines
+}
+
+fn print_live_health_gate(h: &LiveHealthStats) {
+    for line in format_live_health_gate_lines(h) {
+        println!("{line}");
+    }
 }
 
 pub(crate) fn print_coverage_alarm_for_pool(label: &str, pool: &DeckPool, min_share: f64) {
@@ -1385,5 +1530,59 @@ mod tests {
         assert!(!alarm.starved_chars.is_empty());
         assert!(!alarm.starved_actions.is_empty());
         assert!(alarm.starved_chars.iter().any(|&(_, c)| c == 0));
+    }
+
+    #[test]
+    fn live_health_gate_handles_modern_and_legacy_think_logs() {
+        let dir =
+            std::env::temp_dir().join(format!("retaim_ingest_health_gate_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let meta = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let d = &meta.decks[0];
+        let chars_json = format!(
+            "[{},{},{}]",
+            d.characters[0], d.characters[1], d.characters[2]
+        );
+        let cards_json = format!(
+            "[{}]",
+            d.cards
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        // Modern log with match_start.search + search_stats.carryover_hit + deck_source
+        let modern = format!(
+            "{{\"type\":\"match_start\",\"arch\":\"v9\",\"room_id\":1,\"my_who\":0,\"deck_source\":\"stolen\",\"search\":{{\"num_worlds\":8,\"sims_per_world\":16}},\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n\
+             {{\"mode\":\"so_ismcts\",\"phase\":3,\"sims_used\":64,\"search_stats\":{{\"carryover_hit\":true}},\"q_minus_v\":0.01,\"v_pub\":0.2}}\n\
+             {{\"mode\":\"so_ismcts\",\"phase\":3,\"sims_used\":0,\"search_stats\":{{\"carryover_hit\":false}}}}\n\
+             {{\"mode\":\"fast_bypass\",\"phase\":1,\"sims_used\":0}}\n\
+             {{\"type\":\"match_end\",\"outcome\":\"WIN\",\"final_round\":3,\"rpc_count\":10}}\n"
+        );
+        // Legacy log missing search, search_stats, carryover_hit, deck_source
+        let legacy = format!(
+            "{{\"type\":\"match_start\",\"arch\":\"v9\",\"room_id\":2,\"my_who\":0,\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n\
+             {{\"mode\":\"so_ismcts\",\"phase\":3,\"q_minus_v\":-0.02,\"v_pub\":0.1}}\n\
+             {{\"type\":\"match_end\",\"outcome\":\"LOSS\",\"final_round\":3,\"rpc_count\":10}}\n"
+        );
+        fs::write(dir.join("20261227-000001.think.jsonl"), modern).expect("write modern");
+        fs::write(dir.join("20261227-000002.think.jsonl"), legacy).expect("write legacy");
+        let res = scan_think_logs(&dir, &HashMap::new(), &HashMap::new());
+        assert_eq!(res.health.so_p3_searches, 3);
+        assert_eq!(res.health.so_p3_zero_sims, 1);
+        assert_eq!(res.health.so_p3_budget_util_n, 2);
+        assert!((res.health.so_p3_budget_util_sum - 0.5).abs() < 1e-6);
+        assert_eq!(res.health.carryover_seen, 2);
+        assert_eq!(res.health.carryover_hits, 1);
+        assert_eq!(res.health.deck_source_wl.get("stolen"), Some(&(1, 1)));
+        let lines = format_live_health_gate_lines(&res.health);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("[HEALTH-GATE] WARN so_ismcts(phase=3):"))
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
