@@ -22,12 +22,12 @@ use retaim_core::deck_pool::{
 };
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
-    encode_my_deck_ids, encode_observation_f32_mask_with_bits,
+    encode_actor_f32_mask_with_bits, encode_my_deck_ids, encode_observation_f32_mask_with_bits,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::share_code::decode_share_code;
 use retaim_core::v2::game::GameV2;
-use retaim_core::v2::state::GameConfigV2;
+use retaim_core::v2::state::{GameConfigV2, WaitingV2};
 use retaim_env::decks::resolve_deck_pool;
 use retaim_search::{
     BeliefSearchConfig, LEAVES_STRIDE, MatchEvalCache, ROOT_BELIEF_STRIDE, SearchEvaluator,
@@ -1010,6 +1010,49 @@ pub struct PyBatchBlindSearch {
     num_workers: usize,
 }
 
+fn choose_greedy_root_action<E: SearchEvaluator + ?Sized>(
+    reg: &retaim_core::v2::defs::RegistryV2,
+    game: &GameV2,
+    eval: &E,
+    legal_bits: u128,
+) -> (usize, u8) {
+    let mut obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+    let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+    let mut my_deck = [0i32; MY_DECK_SLOTS];
+    encode_actor_f32_mask_with_bits(
+        reg, game, legal_bits, &mut obs, &mut tok, &mut eq, &mut mask,
+    );
+    encode_my_deck_ids(game, &mut my_deck);
+    let row = eval.eval_root_with_belief_deck(&obs, &tok, &eq, Some(&my_deck), &mask);
+    let mut best_idx = legal_bits.trailing_zeros() as usize;
+    let mut best_lp = f32::NEG_INFINITY;
+    let mut scan = legal_bits;
+    while scan != 0 {
+        let a = scan.trailing_zeros() as usize;
+        scan &= scan - 1;
+        if let Some(&lp) = row.get(a)
+            && lp.is_finite()
+            && lp > best_lp
+        {
+            best_lp = lp;
+            best_idx = a;
+        }
+    }
+    let mut sub_target = 0u8;
+    if matches!(game.state.waiting, WaitingV2::Action { .. })
+        && let Some(actor) = game.state.current_actor()
+        && game.has_multi_rl_target_action(reg, actor)
+    {
+        let mut subs = [0u8; 4];
+        if game.legal_sub_targets_for_rl_action(reg, actor, best_idx, &mut subs) > 0 {
+            sub_target = subs[0];
+        }
+    }
+    (best_idx, sub_target)
+}
+
 #[pymethods]
 impl PyBatchBlindSearch {
     #[new]
@@ -1732,6 +1775,11 @@ impl PyBatchBlindSearch {
         crn_group_size = 0,
         mps_prior_weight = 0.0,
         mps_prior_path = None,
+        roll_dice_count = 8,
+        probe_voi = None,
+        num_worlds_b = None,
+        sims_per_world_b = None,
+        disable_def_guard = false,
     ))]
     fn paired_deck_eval<'py>(
         py: Python<'py>,
@@ -1756,7 +1804,29 @@ impl PyBatchBlindSearch {
         crn_group_size: usize,
         mps_prior_weight: f32,
         mps_prior_path: Option<String>,
+        roll_dice_count: u8,
+        probe_voi: Option<bool>,
+        num_worlds_b: Option<usize>,
+        sims_per_world_b: Option<usize>,
+        disable_def_guard: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
+        if !(1..=16).contains(&roll_dice_count) {
+            return Err(PyValueError::new_err(format!(
+                "roll_dice_count must be in 1..=16, got {roll_dice_count}"
+            )));
+        }
+        let sims_a_chk = sims_per_world;
+        let sims_b_chk = sims_per_world_b.unwrap_or(sims_per_world);
+        if sims_a_chk > 0 && num_worlds == 0 {
+            return Err(PyValueError::new_err(
+                "num_worlds must be >= 1 when sims_per_world > 0",
+            ));
+        }
+        if sims_b_chk > 0 && num_worlds_b == Some(0) {
+            return Err(PyValueError::new_err(
+                "num_worlds_b must be >= 1 when sims_per_world_b > 0",
+            ));
+        }
         let m = decks_a.len();
         if m == 0 || m != decks_b.len() {
             return Err(PyValueError::new_err(format!(
@@ -1835,23 +1905,47 @@ impl PyBatchBlindSearch {
         } else {
             worker_wm.clamp(1, n_workers)
         };
-        let search_cfg = BeliefSearchConfig {
+        let sims_a = sims_per_world;
+        let sims_b = sims_per_world_b.unwrap_or(sims_per_world);
+        let eff_probe_voi = probe_voi.unwrap_or(BeliefSearchConfig::default().probe_voi);
+        let eff_mps_weight = if mps_prior_weight.is_finite() {
+            mps_prior_weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let search_cfg_a = BeliefSearchConfig {
             num_worlds: num_worlds.clamp(1, 32),
-            sims_per_world: sims_per_world.max(1),
+            sims_per_world: sims_a.max(1),
             c_puct,
             max_considered_actions: max_considered_actions.max(2),
             deadline_ms: None,
             blind_opp_deck: true,
             use_opp_oracle_leaf: false,
-            disable_def_guard: false,
+            disable_def_guard,
             max_lethal_depth: max_lethal_depth.min(9),
-            mps_prior_weight: if mps_prior_weight.is_finite() {
-                mps_prior_weight.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
+            probe_voi: eff_probe_voi,
+            mps_prior_weight: eff_mps_weight,
+            mps_prior_path: mps_prior_path.clone(),
+            ..BeliefSearchConfig::default()
+        };
+        let search_cfg_b = BeliefSearchConfig {
+            num_worlds: num_worlds_b.unwrap_or(num_worlds).clamp(1, 32),
+            sims_per_world: sims_b.max(1),
+            c_puct,
+            max_considered_actions: max_considered_actions.max(2),
+            deadline_ms: None,
+            blind_opp_deck: true,
+            use_opp_oracle_leaf: false,
+            disable_def_guard,
+            max_lethal_depth: max_lethal_depth.min(9),
+            probe_voi: eff_probe_voi,
+            mps_prior_weight: eff_mps_weight,
             mps_prior_path,
             ..BeliefSearchConfig::default()
+        };
+        let game_cfg = GameConfigV2 {
+            roll_dice_count,
+            ..GameConfigV2::default()
         };
 
         struct PairCardTelemetry {
@@ -1903,7 +1997,8 @@ impl PyBatchBlindSearch {
         let reg = &REGISTRY_V2;
         let parsed_a_ref = &parsed_a;
         let parsed_b_ref = &parsed_b;
-        let cfg_ref = &search_cfg;
+        let cfg_a_ref = &search_cfg_a;
+        let cfg_b_ref = &search_cfg_b;
         let outcomes_ref = &game_outcomes;
         let pair_tel_ref = &pair_telemetry;
 
@@ -2061,23 +2156,16 @@ impl PyBatchBlindSearch {
                         } else {
                             (db_c, db_k, da_c, da_k)
                         };
-                        let mut game = match GameV2::new_game(
-                            reg,
-                            c0,
-                            &k0,
-                            c1,
-                            &k1,
-                            GameConfigV2::default(),
-                            pair_seed,
-                        ) {
-                            Ok(gv) => gv,
-                            Err(_) => {
-                                let mut slot =
-                                    outcomes_ref[g].lock().unwrap_or_else(|e| e.into_inner());
-                                *slot = (255u8, 0u16);
-                                continue;
-                            }
-                        };
+                        let mut game =
+                            match GameV2::new_game(reg, c0, &k0, c1, &k1, game_cfg, pair_seed) {
+                                Ok(gv) => gv,
+                                Err(_) => {
+                                    let mut slot =
+                                        outcomes_ref[g].lock().unwrap_or_else(|e| e.into_inner());
+                                    *slot = (255u8, 0u16);
+                                    continue;
+                                }
+                            };
                         let record_tel =
                             |gv: &GameV2, act: Action, tel: &mut Option<PairCardTelemetry>| {
                                 let Some(t) = tel.as_mut() else {
@@ -2143,41 +2231,54 @@ impl PyBatchBlindSearch {
                             let sseed = pair_seed
                                 .wrapping_add(step_counter.wrapping_mul(1_000_003))
                                 .max(1);
-                            let dec = if actor == a_seat {
-                                belief_puct_search_blind_detailed_with_eval_cache(
-                                    reg,
-                                    &game,
-                                    &eval_a,
-                                    cfg_ref.clone(),
-                                    sseed,
-                                    None,
-                                    Some(legal_bits),
-                                    None,
-                                    Some(&mut cache_a),
-                                )
+                            let (act_idx, act_sub) = if actor == a_seat {
+                                if sims_a == 0 {
+                                    choose_greedy_root_action(reg, &game, &eval_a, legal_bits)
+                                } else {
+                                    let dec = belief_puct_search_blind_detailed_with_eval_cache(
+                                        reg,
+                                        &game,
+                                        &eval_a,
+                                        cfg_a_ref.clone(),
+                                        sseed,
+                                        None,
+                                        Some(legal_bits),
+                                        None,
+                                        Some(&mut cache_a),
+                                    );
+                                    if dec.action_idx < ACTION_SPACE_SIZE
+                                        && ((legal_bits >> dec.action_idx) & 1) != 0
+                                    {
+                                        (dec.action_idx, dec.sub_target)
+                                    } else {
+                                        (legal_bits.trailing_zeros() as usize, 0)
+                                    }
+                                }
+                            } else if sims_b == 0 {
+                                choose_greedy_root_action(reg, &game, &eval_b, legal_bits)
                             } else {
-                                belief_puct_search_blind_detailed_with_eval_cache(
+                                let dec = belief_puct_search_blind_detailed_with_eval_cache(
                                     reg,
                                     &game,
                                     &eval_b,
-                                    cfg_ref.clone(),
+                                    cfg_b_ref.clone(),
                                     sseed,
                                     None,
                                     Some(legal_bits),
                                     None,
                                     Some(&mut cache_b),
-                                )
+                                );
+                                if dec.action_idx < ACTION_SPACE_SIZE
+                                    && ((legal_bits >> dec.action_idx) & 1) != 0
+                                {
+                                    (dec.action_idx, dec.sub_target)
+                                } else {
+                                    (legal_bits.trailing_zeros() as usize, 0)
+                                }
                             };
                             if broker_ref.is_aborted() {
                                 break;
                             }
-                            let (act_idx, act_sub) = if dec.action_idx < ACTION_SPACE_SIZE
-                                && ((legal_bits >> dec.action_idx) & 1) != 0
-                            {
-                                (dec.action_idx, dec.sub_target)
-                            } else {
-                                (legal_bits.trailing_zeros() as usize, 0)
-                            };
                             if let Some(act) =
                                 Action::from_index(act_idx, game.state.waiting.is_choose_active())
                             {
