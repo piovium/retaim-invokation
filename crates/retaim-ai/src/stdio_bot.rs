@@ -257,7 +257,9 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
     };
 
     gs.session.set_my_who(my_who);
-    let view = gs.session.prepare_decision(state, req);
+    let view = gs
+        .session
+        .prepare_decision_with_schema(state, req, eval.schema_version());
     let is_select_card_prompt = matches!(
         req.request.as_ref(),
         Some(pb::request::Request::SelectCard(_))

@@ -65,6 +65,12 @@ pub const fn eval_batch_bucket_gpu(bsz: usize) -> usize {
 /// continue to work on backends where `Device` or `RetaimNet` is not `Sync`, while centralized
 /// inference clients can implement `Clone + Send + Sync` for multi-room concurrent serving.
 pub trait SearchEvaluator {
+    /// Active observation/belief encoder schema version (`9` for legacy/v9, `10` for v10).
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        9
+    }
+
     /// Whether the backend pads leaf batches to GPU buckets (e.g. Metal/CUDA/WGPU).
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {

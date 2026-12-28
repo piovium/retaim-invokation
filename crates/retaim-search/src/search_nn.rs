@@ -32,6 +32,9 @@ use retaim_core::encoder::{
     PRIVILEGED_DIM, encode_actor_f32_mask_with_bits, encode_critic_priv, encode_my_deck_ids,
     threat_bucket_for_def,
 };
+use retaim_core::encoder_v10::{
+    V10_PRIVILEGED_DIM, encode_actor_f32_mask_with_bits_v10, encode_critic_priv_v10,
+};
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::{EntityDefV2, RegistryV2, SkillDefV2};
 use retaim_core::v2::game::GameV2;
@@ -2323,7 +2326,7 @@ fn hash_mix_my_deck(mut h: u64, md: &[i32; MY_DECK_SLOTS]) -> u64 {
 }
 
 #[inline]
-fn hash_mix_priv(mut h: u64, priv_vec: &[f32; PRIVILEGED_DIM]) -> u64 {
+fn hash_mix_priv(mut h: u64, priv_vec: &[f32]) -> u64 {
     for chunk in priv_vec.as_chunks::<2>().0 {
         let w = (chunk[0].to_bits() as u64) | ((chunk[1].to_bits() as u64) << 32);
         h ^= w;
@@ -6604,6 +6607,25 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         local_cache_storage = MatchEvalCache::with_capacity(total_budget + 16);
         &mut local_cache_storage
     };
+    let is_v10 = eval.schema_version() == 10;
+    let priv_dim = if is_v10 {
+        V10_PRIVILEGED_DIM
+    } else {
+        PRIVILEGED_DIM
+    };
+    let encode_actor = |g: &GameV2,
+                        bits: u128,
+                        obs: &mut [f32; ACTOR_OBS_DIM],
+                        tok: &mut [i32; NUM_ENTITY_TOKENS],
+                        eq: &mut [i32; CHAR_EQUIP_SLOTS],
+                        mask: &mut [f32; ACTION_SPACE_SIZE]|
+     -> u128 {
+        if is_v10 {
+            encode_actor_f32_mask_with_bits_v10(reg, g, bits, obs, tok, eq, mask)
+        } else {
+            encode_actor_f32_mask_with_bits(reg, g, bits, obs, tok, eq, mask)
+        }
+    };
     let mut rpc_unique_evals: usize = 0;
     let mut root_lp = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
     let raw_root_lp: [f32; ACTION_SPACE_SIZE];
@@ -6611,8 +6633,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let root_v_pub: f32;
     let root_obs_hash: u64;
     {
-        let r_bits = encode_actor_f32_mask_with_bits(
-            reg,
+        let r_bits = encode_actor(
             game,
             raw_root_bits,
             &mut tmp_obs,
@@ -7169,7 +7190,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         eq: [i32; CHAR_EQUIP_SLOTS],
         md: [i32; MY_DECK_SLOTS],
         mask: [f32; ACTION_SPACE_SIZE],
-        priv_vec: [f32; PRIVILEGED_DIM],
+        priv_vec: [f32; V10_PRIVILEGED_DIM],
         is_opp: bool,
         bits: u128,
         hash: u64,
@@ -7185,7 +7206,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let mut batch_md = Vec::with_capacity(MAX_WAVE_LEAVES * MY_DECK_SLOTS);
     let mut batch_mask = Vec::with_capacity(MAX_WAVE_LEAVES * ACTION_SPACE_SIZE);
     let mut batch_priv = Vec::with_capacity(if use_opp_oracle {
-        MAX_WAVE_LEAVES * PRIVILEGED_DIM
+        MAX_WAVE_LEAVES * priv_dim
     } else {
         0
     });
@@ -7308,8 +7329,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     is_init: true,
                 };
                 let obits = opp_view.legal_action_bits(reg);
-                m_bits[pi] = encode_actor_f32_mask_with_bits(
-                    reg,
+                m_bits[pi] = encode_actor(
                     &opp_view,
                     obits,
                     &mut o_buf,
@@ -7643,18 +7663,24 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let mut eq = [0i32; CHAR_EQUIP_SLOTS];
                         let mut md = [0i32; MY_DECK_SLOTS];
                         let mut mask = [0.0f32; ACTION_SPACE_SIZE];
-                        let mut priv_vec = [0.0f32; PRIVILEGED_DIM];
+                        let mut priv_vec = [0.0f32; V10_PRIVILEGED_DIM];
                         let leaf_game = &det_slice[item.det_idx];
-                        let bits = encode_actor_f32_mask_with_bits(
-                            reg, leaf_game, item.bits, &mut obs, &mut tok, &mut eq, &mut mask,
+                        let bits = encode_actor(
+                            leaf_game, item.bits, &mut obs, &mut tok, &mut eq, &mut mask,
                         );
                         encode_my_deck_ids(leaf_game, &mut md);
                         let mut hash =
                             hash_mix_my_deck(hash_public_obs(&obs, &tok, &eq, bits), &md);
                         let is_opp = use_opp_oracle && item.leaf_actor != observer;
                         if is_opp {
-                            encode_critic_priv(reg, &leaf_game.state, &mut priv_vec);
-                            hash = hash_mix_priv(hash, &priv_vec);
+                            if is_v10 {
+                                encode_critic_priv_v10(reg, &leaf_game.state, &mut priv_vec);
+                            } else {
+                                let p64: &mut [f32; PRIVILEGED_DIM] =
+                                    (&mut priv_vec[..PRIVILEGED_DIM]).try_into().unwrap();
+                                encode_critic_priv(reg, &leaf_game.state, p64);
+                            }
+                            hash = hash_mix_priv(hash, &priv_vec[..priv_dim]);
                         }
                         EncodedLeaf {
                             obs,
@@ -7748,7 +7774,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             batch_md.extend_from_slice(&enc.md);
                             batch_mask.extend_from_slice(&enc.mask);
                             if use_opp_oracle {
-                                batch_priv.extend_from_slice(&enc.priv_vec);
+                                batch_priv.extend_from_slice(&enc.priv_vec[..priv_dim]);
                                 batch_is_opp.push(enc.is_opp);
                             }
                             slot

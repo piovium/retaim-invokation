@@ -44,14 +44,16 @@ from .model_v9 import (
 )
 
 
-def _build_synthetic_v6_states(num_synthetic: int = 4) -> dict[str, torch.Tensor]:
+def _build_synthetic_v6_states(
+    num_synthetic: int = 4, *, priv_dim: int | None = None
+) -> dict[str, torch.Tensor]:
     """Build deterministic synthetic states exercising all v6.0-final paths with non-zero inputs."""
     g_dim = native.GLOBAL_FEAT_DIM
     n_tok = native.NUM_ENTITY_TOKENS
     t_dim = native.TOKEN_FEAT_DIM
     core_n = native.CORE_TOKENS
     eq_slots = native.CHAR_EQUIP_SLOTS
-    priv_dim = native.PRIVILEGED_DIM
+    pdim = int(native.PRIVILEGED_DIM) if priv_dim is None else int(priv_dim)
     act_dim = native.ACTION_SPACE_SIZE
 
     sel_start = native.SELECT_CANDS_TOK_START
@@ -143,7 +145,7 @@ def _build_synthetic_v6_states(num_synthetic: int = 4) -> dict[str, torch.Tensor
         mask[b, 116:121] = 1.0
         mask[b, 121] = 1.0
 
-    priv = torch.rand((num_synthetic, priv_dim), generator=gen, dtype=torch.float32) * 0.5
+    priv = torch.rand((num_synthetic, pdim), generator=gen, dtype=torch.float32) * 0.5
     return {
         "actor_obs": obs,
         "token_ids": tok,
@@ -510,10 +512,17 @@ def verify_one_v7(
             print(res.stderr.strip())
 
 
-def collect_diverse_states_v9(batch_size: int = 8, num_synthetic: int = 4) -> dict[str, torch.Tensor]:
+def collect_diverse_states_v9(
+    batch_size: int = 8, num_synthetic: int = 4, *, schema_version: int = 9
+) -> dict[str, torch.Tensor]:
     """Collect `batch_size` real `GameV2` states plus `num_synthetic` synthetic states with `my_deck_ids`."""
-    env = native.PyBatchEnv(batch_size, 202612, 0.0, "classic", 0.0, 0.0, None, 0.0, 0.999)
-    buf, ptrs = _alloc_eval_host(batch_size)
+    priv_dim = (
+        int(native.V10_PRIVILEGED_DIM) if schema_version == 10 else int(native.PRIVILEGED_DIM)
+    )
+    env = native.PyBatchEnv(
+        batch_size, 202612, 0.0, "classic", 0.0, 0.0, None, 0.0, 0.999, schema_version
+    )
+    buf, ptrs = _alloc_eval_host(batch_size, priv_dim=priv_dim)
     env.reset_range_into_ptrs(0, batch_size, ptrs)
     for env_i in range(batch_size):
         steps = env_i * 2
@@ -522,7 +531,7 @@ def collect_diverse_states_v9(batch_size: int = 8, num_synthetic: int = 4) -> di
             valid = (m > 0.5).nonzero(as_tuple=False).squeeze(-1)
             act = int(valid[env_i % len(valid)].item()) if len(valid) > 0 else 67
             chosen = torch.full((1,), act, dtype=torch.int64)
-            tmp_buf, tmp_ptrs = _alloc_eval_host(1)
+            tmp_buf, tmp_ptrs = _alloc_eval_host(1, priv_dim=priv_dim)
             env.step_range_into_ptrs(env_i, env_i + 1, chosen.data_ptr(), True, tmp_ptrs)
             for k in buf:
                 buf[k][env_i : env_i + 1] = tmp_buf[k]
@@ -536,7 +545,7 @@ def collect_diverse_states_v9(batch_size: int = 8, num_synthetic: int = 4) -> di
     }
     if num_synthetic <= 0:
         return real
-    syn = _build_synthetic_v6_states(num_synthetic)
+    syn = _build_synthetic_v6_states(num_synthetic, priv_dim=priv_dim)
     syn_md = torch.zeros((num_synthetic, MY_DECK_SLOTS), dtype=torch.int32)
     for b in range(num_synthetic):
         base = 200 + b * 23
@@ -587,7 +596,11 @@ def _check_exported_metadata_v9(
             f"safetensors v9 metadata mismatch for `{key}`: got={meta.get(key)!r} expected={expected[key]!r}"
         )
     assert meta["arch"] == ARCH_V9_NAME
-    assert meta["dims"] == SAFETENSORS_DIMS_STR
+    assert meta["dims"] == expected["dims"]
+    assert meta.get("schema_version", "9") == str(cfg.schema_version), (
+        f"safetensors v9 metadata mismatch for `schema_version`: "
+        f"got={meta.get('schema_version', '9')!r} expected={str(cfg.schema_version)!r}"
+    )
 
 
 def export_golden_v9(
@@ -604,6 +617,8 @@ def export_golden_v9(
     use_gts_ir_net: bool = True,
     use_block_attnres: bool = True,
     bake_serving: bool = True,
+    schema_version: int = 9,
+    use_v10_bus_tables: bool = False,
     seed: int,
     states: dict[str, torch.Tensor],
 ) -> tuple[Path, Path]:
@@ -611,6 +626,9 @@ def export_golden_v9(
     from dataclasses import replace
 
     torch.manual_seed(seed)
+    privileged_dim = (
+        int(native.V10_PRIVILEGED_DIM) if schema_version == 10 else int(native.PRIVILEGED_DIM)
+    )
     overrides = {
         "d_model": d_model,
         "n_heads": n_heads,
@@ -621,6 +639,9 @@ def export_golden_v9(
         "critic_h3_blocks": critic_h3_blocks,
         "use_gts_ir_net": use_gts_ir_net,
         "use_block_attnres": use_block_attnres,
+        "schema_version": schema_version,
+        "privileged_dim": privileged_dim,
+        "use_v10_bus_tables": use_v10_bus_tables,
         "attn_backend": "math",
     }
     cfg = RetaimNetV9Config.v9_deep(**overrides) if variant == "deep" else RetaimNetV9Config.v9_base(**overrides)
@@ -801,6 +822,8 @@ def verify_one_v9(
     use_gts_ir_net: bool = True,
     use_block_attnres: bool = True,
     bake_serving: bool = True,
+    schema_version: int = 9,
+    use_v10_bus_tables: bool = False,
     tol: float,
     seed: int,
     states: dict[str, torch.Tensor],
@@ -819,6 +842,8 @@ def verify_one_v9(
             use_gts_ir_net=use_gts_ir_net,
             use_block_attnres=use_block_attnres,
             bake_serving=bake_serving,
+            schema_version=schema_version,
+            use_v10_bus_tables=use_v10_bus_tables,
             seed=seed,
             states=states,
         )
@@ -846,16 +871,22 @@ def main() -> None:
     parser.add_argument("--no-gts-ir-net", action="store_true")
     parser.add_argument("--no-block-attnres", action="store_true")
     parser.add_argument("--unbaked-id-emb", action="store_true")
+    parser.add_argument("--schema-version", type=int, choices=[9, 10], default=9)
+    parser.add_argument("--v10-bus-tables", action="store_true")
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--layers", type=int, default=None)
     parser.add_argument("--tol", type=float, default=1e-4)
     args = parser.parse_args()
+    if args.arch != "v9" and (args.schema_version != 9 or args.v10_bus_tables):
+        parser.error("--schema-version 10 and --v10-bus-tables require --arch v9")
     if not os.path.exists(args.retaim_ai):
         raise FileNotFoundError(f"retaim-ai binary not found at {args.retaim_ai}")
 
     if args.arch == "v9":
-        states_v9 = collect_diverse_states_v9(8, num_synthetic=4)
+        states_v9 = collect_diverse_states_v9(
+            8, num_synthetic=4, schema_version=args.schema_version
+        )
         eff_layers = (
             args.layers
             if args.layers is not None
@@ -890,6 +921,8 @@ def main() -> None:
                 use_gts_ir_net=use_ir,
                 use_block_attnres=use_ar,
                 bake_serving=bake,
+                schema_version=args.schema_version,
+                use_v10_bus_tables=bool(args.v10_bus_tables),
                 tol=args.tol,
                 seed=seed,
                 states=states_v9,

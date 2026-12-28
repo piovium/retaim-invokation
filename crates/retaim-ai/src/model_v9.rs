@@ -28,14 +28,17 @@ use burn::tensor::{
     ops::AttentionModuleOptions,
 };
 use retaim_core::action::PLAY_TARGETS_PER_CARD;
+#[cfg(test)]
+use retaim_core::encoder::PRIVILEGED_DIM;
 use retaim_core::encoder::{
     ACTIVE_SKILLS_TOK_START, BUS96_PRIO_FEAT, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
     GLOBAL_CLS_TOK_IDX, GLOBAL_FEAT_DIM, HAND_BANK_FEAT_END, HAND_BANK_FEAT_START,
     MY_CHARS_TOK_START, MY_HANDS_TOK_START, MY_SUPPORTS_TOK_START, NUM_ENTITY_TOKENS,
-    OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START, PRIVILEGED_DIM, REGISTER_TOK_IDX, STATIC_SEM_DIM,
-    TOKEN_FEAT_DIM, VOCAB_SIZE, build_dense_to_vocab_lut,
+    OPP_CHARS_TOK_START, OPP_SUMMONS_TOK_START, REGISTER_TOK_IDX, STATIC_SEM_DIM, TOKEN_FEAT_DIM,
+    VOCAB_SIZE, build_dense_to_vocab_lut,
 };
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables};
+use retaim_core::encoder_v10::BUS96_PRIO_FEAT_V10;
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables, build_gts_bus_v10_tables};
 pub use retaim_env::checkpoint_meta::ARCH_V9_NAME;
 use retaim_env::checkpoint_meta::CheckpointMetadata;
 
@@ -145,6 +148,12 @@ pub struct RetaimNetV9Config {
     pub adt_num_modes: usize,
     #[config(default = 1.5)]
     pub id_soft_cap_radius: f32,
+    #[config(default = 9)]
+    pub schema_version: u32,
+    #[config(default = 64)]
+    pub privileged_dim: usize,
+    #[config(default = false)]
+    pub use_v10_bus_tables: bool,
 }
 
 impl RetaimNetV9Config {
@@ -180,7 +189,10 @@ impl RetaimNetV9Config {
             .with_r0_n_heads(v9.r0_n_heads)
             .with_r0_n_layers(v9.r0_n_layers)
             .with_adt_num_modes(v9.adt_num_modes)
-            .with_id_soft_cap_radius(v9.id_soft_cap_radius))
+            .with_id_soft_cap_radius(v9.id_soft_cap_radius)
+            .with_schema_version(v9.schema_version)
+            .with_privileged_dim(v9.privileged_dim)
+            .with_use_v10_bus_tables(v9.use_v10_bus_tables))
     }
 
     pub fn init(&self, device: &Device) -> RetaimNetV9 {
@@ -207,11 +219,20 @@ impl RetaimNetV9Config {
         let mulligan_bits = Tensor::<1>::from_data(mull_bits.as_slice(), device)
             .reshape([MULLIGAN_HAND_LEN, MULLIGAN_MASKS_LEN]);
 
-        let bus96_prio_feat = Tensor::<1>::from_data(BUS96_PRIO_FEAT.as_slice(), device)
-            .reshape([NUM_ENTITY_TOKENS, 3]);
+        let prio_slice = if self.schema_version == 10 {
+            BUS96_PRIO_FEAT_V10.as_slice()
+        } else {
+            BUS96_PRIO_FEAT.as_slice()
+        };
+        let bus96_prio_feat =
+            Tensor::<1>::from_data(prio_slice, device).reshape([NUM_ENTITY_TOKENS, 3]);
 
         let (bus_prod, bus_cons) = if self.use_full_bus96 || self.use_r0_deck_compiler {
-            let (raw_prod, raw_cons) = build_gts_bus_v9_tables();
+            let (raw_prod, raw_cons) = if self.use_v10_bus_tables {
+                build_gts_bus_v10_tables()
+            } else {
+                build_gts_bus_v9_tables()
+            };
             (
                 Tensor::<1>::from_data(raw_prod.as_slice(), device)
                     .reshape([VOCAB_SIZE, BUS_CHANNELS_V9]),
@@ -310,10 +331,11 @@ impl RetaimNetV9Config {
         let ptr_select_k = LinearConfig::new(d, PTR_DIM).with_bias(false).init(device);
         let head_meta = LinearConfig::new(d, HEAD_META_DIM).init(device);
 
+        let priv_dim = self.privileged_dim.max(1);
         let pwin_fc1 = LinearConfig::new(d, d_pwin).init(device);
         let pwin_fc2 = LinearConfig::new(d_pwin, 1).init(device);
         let belief_fc1 = LinearConfig::new(d, d).init(device);
-        let belief_fc2 = LinearConfig::new(d, PRIVILEGED_DIM).init(device);
+        let belief_fc2 = LinearConfig::new(d, priv_dim).init(device);
 
         let static_in_dim = if self.use_r0_deck_compiler {
             d
@@ -321,9 +343,9 @@ impl RetaimNetV9Config {
             CHAR_EQUIP_IN_DIM * 2
         };
         let belief_static_fc1 = LinearConfig::new(static_in_dim, 64).init(device);
-        let belief_static_fc2 = LinearConfig::new(64, PRIVILEGED_DIM).init(device);
+        let belief_static_fc2 = LinearConfig::new(64, priv_dim).init(device);
 
-        let critic_fc1 = LinearConfig::new(d + PRIVILEGED_DIM, d).init(device);
+        let critic_fc1 = LinearConfig::new(d + priv_dim, d).init(device);
         let critic_hl = LinearConfig::new(d, HL_NUM_BINS).init(device);
         let critic_win = LinearConfig::new(d, 1).init(device);
 
@@ -403,6 +425,9 @@ impl RetaimNetV9Config {
             r0_n_layers: self.r0_n_layers,
             adt_num_modes: self.adt_num_modes,
             id_soft_cap_radius: self.id_soft_cap_radius,
+            schema_version: self.schema_version,
+            privileged_dim: priv_dim,
+            use_v10_bus_tables: self.use_v10_bus_tables,
             ptr_scale: (PTR_DIM as f32).sqrt().recip(),
         }
     }
@@ -1254,6 +1279,9 @@ pub struct RetaimNetV9 {
     r0_n_layers: usize,
     adt_num_modes: usize,
     id_soft_cap_radius: f32,
+    schema_version: u32,
+    privileged_dim: usize,
+    use_v10_bus_tables: bool,
     ptr_scale: f32,
 }
 
@@ -1288,6 +1316,9 @@ impl RetaimNetV9 {
             || saved.r0_n_layers != self.r0_n_layers
             || saved.adt_num_modes != self.adt_num_modes
             || (saved.id_soft_cap_radius - self.id_soft_cap_radius).abs() > 1e-6
+            || saved.schema_version != self.schema_version
+            || saved.privileged_dim != self.privileged_dim
+            || saved.use_v10_bus_tables != self.use_v10_bus_tables
         {
             return Err(format!(
                 "safetensors v9 config mismatch in {path}: saved={saved:?}"
@@ -2174,6 +2205,16 @@ impl RetaimNetV9 {
 }
 
 impl BurnSearchModel for RetaimNetV9 {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    #[inline]
+    fn privileged_dim(&self) -> usize {
+        self.privileged_dim
+    }
+
     #[inline]
     fn forward_search(
         &self,

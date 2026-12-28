@@ -1362,15 +1362,27 @@ fn eval_single_policy_and_pwin(
     let mut tok = [0i32; NUM_ENTITY_TOKENS];
     let mut eq = [0i32; CHAR_EQUIP_SLOTS];
     let bits = game.legal_action_bits(&REGISTRY_V2);
-    encode_actor_features(
-        &REGISTRY_V2,
-        &game.state,
-        game.history.as_slice(),
-        bits,
-        &mut obs,
-        &mut tok,
-        &mut eq,
-    );
+    if eval.schema_version() == 10 {
+        retaim_core::encoder_v10::encode_actor_features_v10(
+            &REGISTRY_V2,
+            &game.state,
+            game.history.as_slice(),
+            bits,
+            &mut obs,
+            &mut tok,
+            &mut eq,
+        );
+    } else {
+        encode_actor_features(
+            &REGISTRY_V2,
+            &game.state,
+            game.history.as_slice(),
+            bits,
+            &mut obs,
+            &mut tok,
+            &mut eq,
+        );
+    }
     let mut mask = [0.0f32; ACTION_SPACE_SIZE];
     for (i, slot) in mask.iter_mut().enumerate() {
         if ((bits >> i) & 1) != 0 {

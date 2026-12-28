@@ -1969,6 +1969,11 @@ impl MetalBatchEvaluator {
 }
 
 impl SearchEvaluator for MetalBatchEvaluator {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        self.metadata().schema_version()
+    }
+
     /// Native Metal shaders compile once at startup and run any `B = 1..=64` with zero padding waste.
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
@@ -2007,7 +2012,11 @@ impl SearchEvaluator for MetalBatchEvaluator {
         let mut out = Vec::with_capacity(ROOT_BELIEF_STRIDE);
         out.extend_from_slice(&res.log_probs);
         out.push(res.p_win[0]);
-        out.extend_from_slice(res.belief.as_deref().unwrap_or(&[]));
+        let bel = res.belief.as_deref().unwrap_or(&[]);
+        // Keep ROOT_BELIEF_STRIDE=187 (`[0..32]` dice/summary + `[32..64]` in_hand buckets),
+        // intentionally dropping v10's trailing `in_pile` slice `[64..96]`.
+        let keep = bel.len().min(PRIVILEGED_DIM);
+        out.extend_from_slice(&bel[..keep]);
         out
     }
 

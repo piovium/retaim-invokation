@@ -62,6 +62,11 @@ impl<M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized> SearchEvaluator
     for TwoTierDirectEvaluator<'_, M1, M2>
 {
     #[inline]
+    fn schema_version(&self) -> u32 {
+        self.0.schema_version()
+    }
+
+    #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
     }
@@ -222,7 +227,7 @@ pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
             let obs_o = Tensor::<2>::zeros([bsz, ACTOR_OBS_DIM], device);
             let tok_o = Tensor::<2, Int>::zeros([bsz, NUM_ENTITY_TOKENS], device);
             let eq_o = Tensor::<2, Int>::zeros([bsz, CHAR_EQUIP_SLOTS], device);
-            let priv_o = Tensor::<2>::zeros([bsz, PRIVILEGED_DIM], device);
+            let priv_o = Tensor::<2>::zeros([bsz, net.privileged_dim()], device);
             let mask_o = Tensor::<2>::ones([bsz, ACTION_SPACE_SIZE], device);
             let (lp_o, pwin_o, owin_o) =
                 net.forward_search_with_oracle_deck(obs_o, tok_o, eq_o, Some(md), priv_o, mask_o);
@@ -267,7 +272,14 @@ fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
         my_deck.map(|md| Tensor::<1, Int>::from_data(md, device).reshape([1, MY_DECK_SLOTS]));
     let msk_t = Tensor::<1>::from_data(mask, device).reshape([1, ACTION_SPACE_SIZE]);
     let (lp_t, val_t, bel_t) = net.forward_search_with_belief_deck(obs_t, tok_t, eq_t, md_t, msk_t);
-    let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1), bel_t], 1);
+    // Keep ROOT_BELIEF_STRIDE=187 (`[0..32]` dice/summary + `[32..64]` in_hand buckets),
+    // intentionally dropping v10's trailing `in_pile` slice `[64..96]`.
+    let bel_64 = if bel_t.dims()[1] > PRIVILEGED_DIM {
+        bel_t.slice([0..1, 0..PRIVILEGED_DIM])
+    } else {
+        bel_t
+    };
+    let packed = Tensor::cat(vec![lp_t, val_t.unsqueeze_dim::<2>(1), bel_64], 1);
     packed
         .into_data()
         .try_to_vec::<f32>()
@@ -362,7 +374,8 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
     debug_assert_eq!(obs.len(), bsz * ACTOR_OBS_DIM);
     debug_assert_eq!(tok.len(), bsz * NUM_ENTITY_TOKENS);
     debug_assert_eq!(eq.len(), bsz * CHAR_EQUIP_SLOTS);
-    debug_assert_eq!(priv_v.len(), bsz * PRIVILEGED_DIM);
+    let priv_dim = net.privileged_dim();
+    debug_assert_eq!(priv_v.len(), bsz * priv_dim);
     debug_assert_eq!(mask.len(), bsz * ACTION_SPACE_SIZE);
 
     let padded_bsz = eval_batch_bucket(bsz);
@@ -370,7 +383,7 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
         let p_obs = pad_rows_copy(obs, bsz, padded_bsz, ACTOR_OBS_DIM);
         let p_tok = pad_rows_copy(tok, bsz, padded_bsz, NUM_ENTITY_TOKENS);
         let p_eq = pad_rows_copy(eq, bsz, padded_bsz, CHAR_EQUIP_SLOTS);
-        let p_priv = pad_rows_copy(priv_v, bsz, padded_bsz, PRIVILEGED_DIM);
+        let p_priv = pad_rows_copy(priv_v, bsz, padded_bsz, priv_dim);
         let p_msk = pad_rows_copy(mask, bsz, padded_bsz, ACTION_SPACE_SIZE);
         let md_t = my_deck.map(|md| {
             let p_md = pad_rows_copy(md, bsz, padded_bsz, MY_DECK_SLOTS);
@@ -384,7 +397,7 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
             Tensor::<1, Int>::from_data(p_eq.as_slice(), device)
                 .reshape([padded_bsz, CHAR_EQUIP_SLOTS]),
             md_t,
-            Tensor::<1>::from_data(p_priv.as_slice(), device).reshape([padded_bsz, PRIVILEGED_DIM]),
+            Tensor::<1>::from_data(p_priv.as_slice(), device).reshape([padded_bsz, priv_dim]),
             Tensor::<1>::from_data(p_msk.as_slice(), device)
                 .reshape([padded_bsz, ACTION_SPACE_SIZE]),
         )
@@ -396,7 +409,7 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
             Tensor::<1, Int>::from_data(tok, device).reshape([bsz, NUM_ENTITY_TOKENS]),
             Tensor::<1, Int>::from_data(eq, device).reshape([bsz, CHAR_EQUIP_SLOTS]),
             md_t,
-            Tensor::<1>::from_data(priv_v, device).reshape([bsz, PRIVILEGED_DIM]),
+            Tensor::<1>::from_data(priv_v, device).reshape([bsz, priv_dim]),
             Tensor::<1>::from_data(mask, device).reshape([bsz, ACTION_SPACE_SIZE]),
         )
     };
@@ -419,6 +432,11 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
 }
 
 impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        self.0.schema_version()
+    }
+
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu"))
@@ -559,7 +577,10 @@ pub(crate) fn try_load_checkpoint_on_device(
             .with_r0_n_heads(v9_meta.r0_n_heads)
             .with_r0_n_layers(v9_meta.r0_n_layers)
             .with_adt_num_modes(v9_meta.adt_num_modes)
-            .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius);
+            .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius)
+            .with_schema_version(v9_meta.schema_version)
+            .with_privileged_dim(v9_meta.privileged_dim)
+            .with_use_v10_bus_tables(v9_meta.use_v10_bus_tables);
         return cfg_v9
             .init(device)
             .load_safetensors(&sp, target_dtype)
@@ -724,6 +745,7 @@ pub struct InferenceClient {
     /// Live count of rooms currently executing a search call (drives VOI scaling & micro-coalescing).
     searching_rooms: Arc<std::sync::atomic::AtomicUsize>,
     model_arch: String,
+    schema_version: u32,
     has_fast_leaf: bool,
 }
 
@@ -781,6 +803,11 @@ impl InferenceClient {
 }
 
 impl SearchEvaluator for InferenceClient {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
     #[inline]
     fn uses_gpu_buckets(&self) -> bool {
         self.use_gpu_buckets
@@ -1028,7 +1055,7 @@ impl InferenceServer {
         F: FnOnce() -> Result<(Device, LoadedModel, Option<LoadedModel>), String> + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, bool), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, u32, bool), String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let worker = thread::Builder::new()
@@ -1051,13 +1078,17 @@ impl InferenceServer {
                     warmup_net_opts(fn_m, &device, false);
                 }
                 let has_fl = fast_net.is_some();
-                let _ = ready_tx.send(Ok((net.arch_name().to_string(), has_fl)));
+                let _ = ready_tx.send(Ok((
+                    net.arch_name().to_string(),
+                    net.schema_version(),
+                    has_fl,
+                )));
                 let clean = worker_loop(device, net, fast_net, rx, warm_oracle);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn inference worker thread: {e}"))?;
 
-        let (model_arch, has_fast_leaf) = ready_rx
+        let (model_arch, schema_version, has_fast_leaf) = ready_rx
             .recv()
             .map_err(|_| "inference worker exited before reporting ready".to_string())??;
 
@@ -1072,6 +1103,7 @@ impl InferenceServer {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch,
+            schema_version,
             has_fast_leaf,
         };
         Ok((
@@ -1093,7 +1125,7 @@ impl InferenceServer {
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<(Self, InferenceClient), String> {
         let (tx, rx) = mpsc::channel::<EvalMsg>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, bool), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(String, u32, bool), String>>(1);
         let worker_dead = Arc::new(AtomicBool::new(false));
         let worker_dead_thread = Arc::clone(&worker_dead);
         let active_rooms = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -1129,13 +1161,14 @@ impl InferenceServer {
                 };
                 warmup_native_metal(&eval, warm_oracle);
                 let has_fl = eval.has_fast_leaf();
-                let _ = ready_tx.send(Ok((eval.metadata().arch.clone(), has_fl)));
+                let meta_m = eval.metadata();
+                let _ = ready_tx.send(Ok((meta_m.arch.clone(), meta_m.schema_version(), has_fl)));
                 let clean = worker_loop_native_metal(eval, rx, warm_oracle, searching_rooms_thread);
                 guard.clean_shutdown = clean;
             })
             .map_err(|e| format!("failed to spawn native Metal inference worker thread: {e}"))?;
 
-        let (model_arch, has_fast_leaf) = ready_rx.recv().map_err(|_| {
+        let (model_arch, schema_version, has_fast_leaf) = ready_rx.recv().map_err(|_| {
             "native Metal inference worker exited before reporting ready".to_string()
         })??;
 
@@ -1149,6 +1182,7 @@ impl InferenceServer {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms,
             model_arch,
+            schema_version,
             has_fast_leaf,
         };
         Ok((
@@ -1507,6 +1541,14 @@ fn worker_loop(
                 }));
                 match res {
                     Ok(Ok(new_net)) => {
+                        if new_net.schema_version() != net.schema_version() {
+                            let _ = reply.send(Err(format!(
+                                "cross-schema reload rejected: loaded schema_version={} != active {}",
+                                new_net.schema_version(),
+                                net.schema_version()
+                            )));
+                            continue;
+                        }
                         let warm_res = catch_unwind(AssertUnwindSafe(|| {
                             warmup_net_opts(&new_net, &device, warm_oracle);
                         }));
@@ -1542,7 +1584,7 @@ pub(crate) fn warmup_native_metal(eval: &MetalBatchEvaluator, warm_oracle: bool)
     let mask = vec![1.0f32; ACTION_SPACE_SIZE];
     let _ = eval.eval_root_with_belief(&obs, &tok, &eq, &mask);
     if warm_oracle {
-        let priv_v = vec![0.0f32; PRIVILEGED_DIM];
+        let priv_v = vec![0.0f32; eval.metadata().privileged_dim()];
         let _ = eval.eval_leaves_with_oracle(&obs, &tok, &eq, &priv_v, &mask, 1);
     }
     if eval.has_fast_leaf() {
@@ -2183,6 +2225,7 @@ mod tests {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             model_arch: String::new(),
+            schema_version: 9,
             has_fast_leaf: false,
         };
         assert!(!client.is_alive());
@@ -2207,6 +2250,7 @@ mod tests {
             in_match_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             searching_rooms: Arc::new(std::sync::atomic::AtomicUsize::new(4)),
             model_arch: String::new(),
+            schema_version: 9,
             has_fast_leaf: false,
         };
         // Offline arena (`in_match_rooms == 0`): VOI room count stays 1 regardless of searching threads.

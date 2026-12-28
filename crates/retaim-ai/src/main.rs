@@ -1245,7 +1245,9 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             let t0 = Instant::now();
             rpc_count += 1;
             session.borrow_mut().set_my_who(my_who);
-            let view = session.borrow().prepare_decision(state, req);
+            let view = session
+                .borrow()
+                .prepare_decision_with_schema(state, req, eval.schema_version());
             let is_select_card_prompt = matches!(
                 req.request.as_ref(),
                 Some(retaim_proto::pb::request::Request::SelectCard(_))
@@ -2178,9 +2180,7 @@ fn run_verify_parity(
     native_metal: bool,
 ) {
     use burn::tensor::FloatDType;
-    use retaim_core::encoder::{
-        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
-    };
+    use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS};
 
     let ckpt_p = Path::new(ckpt_path);
     let golden_p = Path::new(golden_path);
@@ -2219,10 +2219,11 @@ fn run_verify_parity(
             md_v
         });
 
+        let metal_priv_dim = eval.metadata().privileged_dim();
         let max_chunk = retaim_infer_metal::MAX_METAL_BATCH;
         let mut got_lp = Vec::with_capacity(bsz * ACTION_SPACE_SIZE);
         let mut got_val = Vec::with_capacity(bsz);
-        let mut got_bel = Vec::with_capacity(bsz * PRIVILEGED_DIM);
+        let mut got_bel = Vec::with_capacity(bsz * metal_priv_dim);
         let t0 = Instant::now();
         for start in (0..bsz).step_by(max_chunk) {
             let end = (start + max_chunk).min(bsz);
@@ -2312,7 +2313,7 @@ fn run_verify_parity(
         {
             let (priv_shape, priv_v) =
                 read_safetensors_tensor_f32(golden_p, &g_hdr, "critic_priv").unwrap();
-            assert_eq!(priv_shape, vec![bsz, PRIVILEGED_DIM]);
+            assert_eq!(priv_shape, vec![bsz, metal_priv_dim]);
             let mut got_pwin_o = Vec::with_capacity(bsz);
             let mut got_owin_o = Vec::with_capacity(bsz);
             for start in (0..bsz).step_by(max_chunk) {
@@ -2327,7 +2328,7 @@ fn run_verify_parity(
                         &tok_v[start * NUM_ENTITY_TOKENS..end * NUM_ENTITY_TOKENS],
                         &eq_v[start * CHAR_EQUIP_SLOTS..end * CHAR_EQUIP_SLOTS],
                         md_slice,
-                        &priv_v[start * PRIVILEGED_DIM..end * PRIVILEGED_DIM],
+                        &priv_v[start * metal_priv_dim..end * metal_priv_dim],
                         &msk_v[start * ACTION_SPACE_SIZE..end * ACTION_SPACE_SIZE],
                         cb,
                     )
@@ -2565,11 +2566,12 @@ fn run_verify_parity(
 
     let mut extra_msg = String::new();
     if g_hdr.json.get("critic_priv").is_some() {
+        let priv_dim = net.privileged_dim();
         let (priv_shape, priv_v) =
             read_safetensors_tensor_f32(golden_p, &g_hdr, "critic_priv").unwrap();
-        assert_eq!(priv_shape, vec![bsz, PRIVILEGED_DIM]);
+        assert_eq!(priv_shape, vec![bsz, priv_dim]);
         let priv_t =
-            Tensor::<1>::from_data(priv_v.as_slice(), &cpu_device).reshape([bsz, PRIVILEGED_DIM]);
+            Tensor::<1>::from_data(priv_v.as_slice(), &cpu_device).reshape([bsz, priv_dim]);
         if g_hdr.json.get("p_win_val_oracle").is_some()
             || g_hdr.json.get("oracle_win_val").is_some()
         {
@@ -2810,7 +2812,10 @@ fn resolve_model_config(
                 .with_r0_n_heads(v9_meta.r0_n_heads)
                 .with_r0_n_layers(v9_meta.r0_n_layers)
                 .with_adt_num_modes(v9_meta.adt_num_modes)
-                .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius),
+                .with_id_soft_cap_radius(v9_meta.id_soft_cap_radius)
+                .with_schema_version(v9_meta.schema_version)
+                .with_privileged_dim(v9_meta.privileged_dim)
+                .with_use_v10_bus_tables(v9_meta.use_v10_bus_tables),
         );
     }
     if let Some(v7_meta) = saved_arch.and_then(|a| a.v7) {

@@ -703,15 +703,27 @@ fn choose_action<E: SearchEvaluator>(
         if bits.count_ones() == 1 {
             return (bits.trailing_zeros() as usize, 0, None);
         }
-        let bits = encode_actor_f32_mask_with_bits(
-            &REGISTRY_V2,
-            game,
-            bits,
-            &mut scratch.actor_obs,
-            &mut scratch.token_ids,
-            &mut scratch.char_equip_ids,
-            &mut scratch.mask_f32,
-        );
+        let bits = if eval.schema_version() == 10 {
+            retaim_core::encoder_v10::encode_actor_f32_mask_with_bits_v10(
+                &REGISTRY_V2,
+                game,
+                bits,
+                &mut scratch.actor_obs,
+                &mut scratch.token_ids,
+                &mut scratch.char_equip_ids,
+                &mut scratch.mask_f32,
+            )
+        } else {
+            encode_actor_f32_mask_with_bits(
+                &REGISTRY_V2,
+                game,
+                bits,
+                &mut scratch.actor_obs,
+                &mut scratch.token_ids,
+                &mut scratch.char_equip_ids,
+                &mut scratch.mask_f32,
+            )
+        };
         let mut md_buf = [0i32; retaim_core::encoder::MY_DECK_SLOTS];
         retaim_core::encoder::encode_my_deck_ids(game, &mut md_buf);
         let (lp_vec, v_pub) = eval.eval_policy_and_value_deck(

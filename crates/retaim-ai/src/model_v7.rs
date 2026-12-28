@@ -65,6 +65,16 @@ pub const ADT_NUM_MODES: usize = 4;
 /// Common Burn inference interface implemented by `RetaimNet` (v6), `RetaimNetV7` (v7),
 /// and the auto-dispatched [`LoadedModel`] enum.
 pub trait BurnSearchModel {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        9
+    }
+
+    #[inline]
+    fn privileged_dim(&self) -> usize {
+        retaim_core::encoder::PRIVILEGED_DIM
+    }
+
     fn forward_search(
         &self,
         actor_obs: Tensor<2>,
@@ -203,6 +213,22 @@ impl LoadedModel {
     }
 
     #[inline]
+    pub fn schema_version(&self) -> u32 {
+        match self {
+            Self::V6(_) | Self::V7(_) => 9,
+            Self::V9(m) => m.schema_version(),
+        }
+    }
+
+    #[inline]
+    pub fn privileged_dim(&self) -> usize {
+        match self {
+            Self::V6(_) | Self::V7(_) => retaim_core::encoder::PRIVILEGED_DIM,
+            Self::V9(m) => m.privileged_dim(),
+        }
+    }
+
+    #[inline]
     pub fn v6(m: RetaimNet) -> Self {
         Self::V6(Box::new(m))
     }
@@ -334,6 +360,16 @@ impl From<crate::model_v9::RetaimNetV9> for LoadedModel {
 }
 
 impl BurnSearchModel for LoadedModel {
+    #[inline]
+    fn schema_version(&self) -> u32 {
+        LoadedModel::schema_version(self)
+    }
+
+    #[inline]
+    fn privileged_dim(&self) -> usize {
+        LoadedModel::privileged_dim(self)
+    }
+
     #[inline]
     fn forward_search(
         &self,

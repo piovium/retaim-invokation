@@ -7929,3 +7929,182 @@ fn two_tier_fast_leaf_routes_depth2_and_prevents_cache_poisoning() {
         .unwrap();
     assert!((hit_flagship_first.1 - 0.9).abs() < 1e-6);
 }
+
+#[test]
+fn schema_version_10_dispatches_v10_encoder_and_priv96() {
+    use std::cell::RefCell;
+
+    struct RecordingEval {
+        schema: u32,
+        last_root_obs: RefCell<Vec<f32>>,
+        oracle_priv_lens: RefCell<Vec<usize>>,
+    }
+
+    impl SearchEvaluator for RecordingEval {
+        fn schema_version(&self) -> u32 {
+            self.schema
+        }
+        fn eval_root_with_belief(
+            &self,
+            obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            *self.last_root_obs.borrow_mut() = obs.to_vec();
+            let mut row = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            let legal = mask.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+            let lp = -(legal.ln());
+            for i in 0..ACTION_SPACE_SIZE {
+                row[i] = if mask[i] > 0.5 { lp } else { -1e9 };
+            }
+            row
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let m = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal = m.iter().filter(|&&x| x > 0.5).count().max(1) as f32;
+                let lp = -(legal.ln());
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_STRIDE + i] = if m[i] > 0.5 { lp } else { -1e9 };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            assert_eq!(priv_v.len() % bsz, 0, "priv_v len not divisible by bsz");
+            self.oracle_priv_lens.borrow_mut().push(priv_v.len() / bsz);
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            for b in 0..bsz {
+                let m = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal = m.iter().filter(|&&x| x > 0.5).count().max(1) as f32;
+                let lp = -(legal.ln());
+                for i in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_ORACLE_STRIDE + i] = if m[i] > 0.5 { lp } else { -1e9 };
+                }
+                out[b * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE] = 0.5;
+                out[b * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE + 1] = 0.5;
+            }
+            out
+        }
+    }
+
+    let deck = [332004u32; 30];
+    let mut g = GameV2::new_game(
+        &REGISTRY_V2,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        GameConfigV2::default(),
+        42,
+    )
+    .unwrap();
+    let _ = g.step_rl(&REGISTRY_V2, Action::SwitchHands(0));
+    let _ = g.step_rl(&REGISTRY_V2, Action::SwitchHands(0));
+    let _ = g.step_rl(&REGISTRY_V2, Action::ChooseActive(0));
+    let _ = g.step_rl(&REGISTRY_V2, Action::ChooseActive(0));
+    let _ = g.step_rl(
+        &REGISTRY_V2,
+        Action::from_index(IDX_REROLL_BASE, false).unwrap(),
+    );
+    let _ = g.step_rl(
+        &REGISTRY_V2,
+        Action::from_index(IDX_REROLL_BASE, false).unwrap(),
+    );
+    g.state.phase = PhaseKind::Action;
+    g.state.waiting = WaitingV2::Action { who: 0 };
+    g.state.players[0].dice = DicePoolV2::EMPTY;
+    g.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    g.state.players[0].invalidate_listen();
+    let mut exp_v9 = [0.0f32; ACTOR_OBS_DIM];
+    let mut exp_v10 = [0.0f32; ACTOR_OBS_DIM];
+    let mut tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq = [0i32; CHAR_EQUIP_SLOTS];
+    let mut mask = [0.0f32; ACTION_SPACE_SIZE];
+    let bits = g.legal_action_bits(&REGISTRY_V2);
+    retaim_core::encoder::encode_actor_f32_mask_with_bits(
+        &REGISTRY_V2,
+        &g,
+        bits,
+        &mut exp_v9,
+        &mut tok,
+        &mut eq,
+        &mut mask,
+    );
+    retaim_core::encoder_v10::encode_actor_f32_mask_with_bits_v10(
+        &REGISTRY_V2,
+        &g,
+        bits,
+        &mut exp_v10,
+        &mut tok,
+        &mut eq,
+        &mut mask,
+    );
+
+    let cfg = BeliefSearchConfig {
+        num_worlds: 2,
+        sims_per_world: 4,
+        max_considered_actions: 4,
+        use_opp_oracle_leaf: true,
+        ..BeliefSearchConfig::default()
+    };
+    let e9 = RecordingEval {
+        schema: 9,
+        last_root_obs: RefCell::new(Vec::new()),
+        oracle_priv_lens: RefCell::new(Vec::new()),
+    };
+    let e10 = RecordingEval {
+        schema: 10,
+        last_root_obs: RefCell::new(Vec::new()),
+        oracle_priv_lens: RefCell::new(Vec::new()),
+    };
+    let _ = belief_puct_search_blind_detailed_with_eval(
+        &REGISTRY_V2,
+        &g,
+        &e9,
+        cfg.clone(),
+        7,
+        None,
+        None,
+        None,
+    );
+    let _ = belief_puct_search_blind_detailed_with_eval(
+        &REGISTRY_V2,
+        &g,
+        &e10,
+        cfg,
+        7,
+        None,
+        None,
+        None,
+    );
+
+    assert_ne!(exp_v9, exp_v10, "v9 and v10 actor obs must differ");
+    assert_eq!(e9.last_root_obs.borrow().as_slice(), &exp_v9);
+    assert_eq!(e10.last_root_obs.borrow().as_slice(), &exp_v10);
+    assert!(!e9.oracle_priv_lens.borrow().is_empty());
+    assert!(!e10.oracle_priv_lens.borrow().is_empty());
+    for &len in e9.oracle_priv_lens.borrow().iter() {
+        assert_eq!(len, PRIVILEGED_DIM);
+    }
+    for &len in e10.oracle_priv_lens.borrow().iter() {
+        assert_eq!(len, retaim_core::encoder_v10::V10_PRIVILEGED_DIM);
+    }
+}

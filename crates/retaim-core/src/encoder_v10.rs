@@ -543,6 +543,32 @@ pub fn encode_critic_priv_v10(
     }
 }
 
+/// Encode `v10` actor observation + `f32` action mask using a precomputed `legal_action_bits`
+/// mask (skips privileged critic encoding for fast search/actor-only inference).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_actor_f32_mask_with_bits_v10(
+    reg: &RegistryV2,
+    game: &GameV2,
+    bits: u128,
+    actor_out: &mut [f32; ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) -> u128 {
+    expand_bits_to_f32(bits, mask_out_f32);
+    encode_actor_features_v10(
+        reg,
+        &game.state,
+        game.history.as_slice(),
+        bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+    );
+    bits
+}
+
 /// Encode `v10` observation using a precomputed `legal_action_bits` mask.
 #[inline]
 #[allow(clippy::too_many_arguments)]

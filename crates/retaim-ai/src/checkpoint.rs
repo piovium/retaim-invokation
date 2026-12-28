@@ -474,6 +474,9 @@ pub struct SavedV9Meta {
     pub r0_n_layers: usize,
     pub adt_num_modes: usize,
     pub id_soft_cap_radius: f32,
+    pub schema_version: u32,
+    pub privileged_dim: usize,
+    pub use_v10_bus_tables: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -571,6 +574,9 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
                 r0_n_layers: v9.r0_n_layers,
                 adt_num_modes: v9.adt_num_modes,
                 id_soft_cap_radius: v9.id_soft_cap_radius,
+                schema_version: v9.schema_version,
+                privileged_dim: v9.privileged_dim,
+                use_v10_bus_tables: v9.use_v10_bus_tables,
             }),
         }));
     }

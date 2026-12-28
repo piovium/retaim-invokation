@@ -20,10 +20,11 @@ use half::f16;
 use retaim_core::action::ACTION_SPACE_SIZE;
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, BUS96_PRIO_FEAT, CHAR_EQUIP_SLOTS, CONTEXT_TOKENS, CORE_TOKENS,
-    DENSE_VOCAB_SIZE, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, PRIVILEGED_DIM, STATIC_SEM_DIM,
-    VOCAB_SIZE, build_dense_to_vocab_lut,
+    DENSE_VOCAB_SIZE, GLOBAL_FEAT_DIM, NUM_ENTITY_TOKENS, STATIC_SEM_DIM, VOCAB_SIZE,
+    build_dense_to_vocab_lut,
 };
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables};
+use retaim_core::encoder_v10::BUS96_PRIO_FEAT_V10;
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, build_gts_bus_v9_tables, build_gts_bus_v10_tables};
 
 use crate::engine::{
     ARENA_ALIGN_BYTES, ArenaSlice, BatchTiming, BufferView, ComputeBatch, GemmConfig, MetalEngine,
@@ -255,6 +256,7 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
     };
     let ff_inter = if meta.relu_sq { d_ff } else { d_ff * 2 };
     let v9 = meta.v9.as_ref();
+    let priv_dim = meta.privileged_dim();
     let d_bus = (d / 2).max(16);
     let r0_d = v9.map_or(192, |v| v.r0_d_model);
     let r0_h = v9.map_or(4, |v| v.r0_n_heads);
@@ -274,10 +276,10 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * CHAR_EQUIP_SLOTS * 4)
         + align(b * MY_DECK_SLOTS * 4)
         + align(b * ACTION_SPACE_SIZE * 4)
-        + align(b * PRIVILEGED_DIM * 4)
+        + align(b * priv_dim * 4)
         + align(b * ACTION_SPACE_SIZE * 4)
         + align(b * 4)
-        + align(b * PRIVILEGED_DIM * 4)
+        + align(b * priv_dim * 4)
         + align(b * 4);
 
     let f16_base = align(b * GLOBAL_FEAT_DIM * 2)
@@ -300,7 +302,7 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * CORE_TOKENS * d_ff * 2)
         + align(b * 3 * d * 2)
         + align(b * d * 2) * 5
-        + align(b * (d + PRIVILEGED_DIM) * 2)
+        + align(b * (d + priv_dim) * 2)
         + align(b * 2 * d * 2)
         + align(b * MY_HANDS_LEN * PTR_DIM * 2)
         + align(b * 20 * PTR_DIM * 2)
@@ -659,7 +661,11 @@ impl MetalRetaimV9 {
         let equip_slot_emb_w = take_tensor(&mut store, "equip_slot_emb.weight", &[4, EMB_DIM])?;
 
         let (bus_prod, bus_cons) = if v9.use_full_bus96 || v9.use_r0_deck_compiler {
-            let (prod_f32, cons_f32) = build_gts_bus_v9_tables();
+            let (prod_f32, cons_f32) = if v9.use_v10_bus_tables {
+                build_gts_bus_v10_tables()
+            } else {
+                build_gts_bus_v9_tables()
+            };
             let prod_f16: Vec<f16> = prod_f32.into_iter().map(f16::from_f32).collect();
             let cons_f16: Vec<f16> = cons_f32.into_iter().map(f16::from_f32).collect();
             (
@@ -699,8 +705,13 @@ impl MetalRetaimV9 {
                     "full_bus96.bus_prio_proj.weight shape {pp_shape:?} != [{d_bus}, 3]"
                 )));
             }
+            let prio_src = if v9.schema_version == 10 {
+                &BUS96_PRIO_FEAT_V10
+            } else {
+                &BUS96_PRIO_FEAT
+            };
             let prio_96_f16: Vec<f16> =
-                matmul_f32_nt(&BUS96_PRIO_FEAT, &pp_f32, NUM_ENTITY_TOKENS, d_bus, 3)
+                matmul_f32_nt(prio_src, &pp_f32, NUM_ENTITY_TOKENS, d_bus, 3)
                     .into_iter()
                     .map(f16::from_f32)
                     .collect();
@@ -925,14 +936,14 @@ impl MetalRetaimV9 {
         let pwin_fc2_w = take_tensor(&mut store, "pwin_fc2.weight", &[1, d_pwin])?;
         let pwin_fc2_b = take_tensor(&mut store, "pwin_fc2.bias", &[1])?;
 
+        let priv_dim = meta.privileged_dim();
         let belief_fc1_w = take_tensor(&mut store, "belief_fc1.weight", &[d, d])?;
         let belief_fc1_b = take_tensor(&mut store, "belief_fc1.bias", &[d])?;
-        let belief_fc2_w = take_tensor(&mut store, "belief_fc2.weight", &[PRIVILEGED_DIM, d])?;
-        let belief_fc2_b = take_tensor(&mut store, "belief_fc2.bias", &[PRIVILEGED_DIM])?;
+        let belief_fc2_w = take_tensor(&mut store, "belief_fc2.weight", &[priv_dim, d])?;
+        let belief_fc2_b = take_tensor(&mut store, "belief_fc2.bias", &[priv_dim])?;
 
         let oracle = if store.tensors.contains_key("critic_fc1.weight") {
-            let critic_fc1_w =
-                take_tensor(&mut store, "critic_fc1.weight", &[d, d + PRIVILEGED_DIM])?;
+            let critic_fc1_w = take_tensor(&mut store, "critic_fc1.weight", &[d, d + priv_dim])?;
             let critic_fc1_b = take_tensor(&mut store, "critic_fc1.bias", &[d])?;
             let mut critic_h3 = Vec::with_capacity(meta.critic_h3_blocks);
             for i in 0..meta.critic_h3_blocks {
@@ -1840,14 +1851,15 @@ impl MetalRetaimV9 {
                 bsz * MY_DECK_SLOTS
             )));
         }
+        let priv_dim = self.metadata.privileged_dim();
         if let Some(pv) = critic_priv
-            && pv.len() != bsz * PRIVILEGED_DIM
+            && pv.len() != bsz * priv_dim
         {
             return Err(MetalError::InvalidDimensions(format!(
                 "critic_priv len {} != bsz * {} ({})",
                 pv.len(),
-                PRIVILEGED_DIM,
-                bsz * PRIVILEGED_DIM
+                priv_dim,
+                bsz * priv_dim
             )));
         }
 
@@ -1866,8 +1878,8 @@ impl MetalRetaimV9 {
 
         let mut all_lp = Vec::with_capacity(bsz * ACTION_SPACE_SIZE);
         let mut all_pwin = Vec::with_capacity(bsz);
-        let mut all_belief = (mode == ForwardMode::SearchWithBelief)
-            .then(|| Vec::with_capacity(bsz * PRIVILEGED_DIM));
+        let mut all_belief =
+            (mode == ForwardMode::SearchWithBelief).then(|| Vec::with_capacity(bsz * priv_dim));
         let mut all_owin = (mode == ForwardMode::SearchWithOracle).then(|| Vec::with_capacity(bsz));
         let mut total_timing = BatchTiming::default();
 
@@ -1876,7 +1888,7 @@ impl MetalRetaimV9 {
             let end = (start + MAX_METAL_BATCH).min(bsz);
             let sub = end - start;
             let md_sub = my_deck_ids.map(|md| &md[start * MY_DECK_SLOTS..end * MY_DECK_SLOTS]);
-            let pv_sub = critic_priv.map(|pv| &pv[start * PRIVILEGED_DIM..end * PRIVILEGED_DIM]);
+            let pv_sub = critic_priv.map(|pv| &pv[start * priv_dim..end * priv_dim]);
             let res = self.forward_single_cmdbuf(
                 mode,
                 &actor_obs[start * ACTOR_OBS_DIM..end * ACTOR_OBS_DIM],
@@ -2020,6 +2032,7 @@ impl MetalRetaimV9 {
             .as_ref()
             .map(|a| (a.group_size, a.max_slots));
 
+        let priv_dim = self.metadata.privileged_dim();
         let (
             in_obs,
             in_tok,
@@ -2085,7 +2098,7 @@ impl MetalRetaimV9 {
             let in_eq = arena.alloc_i32(bsz * CHAR_EQUIP_SLOTS)?;
             let in_mask = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
             let in_priv = if mode == ForwardMode::SearchWithOracle {
-                Some(arena.alloc_f32(bsz * PRIVILEGED_DIM)?)
+                Some(arena.alloc_f32(bsz * priv_dim)?)
             } else {
                 None
             };
@@ -2205,7 +2218,7 @@ impl MetalRetaimV9 {
             let head_tmp1 = arena.alloc_f16(bsz * d)?;
             let head_tmp2 = arena.alloc_f16(bsz * d)?;
             let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
-            let critic_in = arena.alloc_f16(bsz * (d + PRIVILEGED_DIM))?;
+            let critic_in = arena.alloc_f16(bsz * (d + priv_dim))?;
 
             let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
             let k_banks = arena.alloc_f16(bsz * 20 * PTR_DIM)?;
@@ -2216,7 +2229,7 @@ impl MetalRetaimV9 {
             let out_lp = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
             let out_pwin = arena.alloc_f32(bsz)?;
             let out_belief = (mode == ForwardMode::SearchWithBelief)
-                .then(|| arena.alloc_f32(bsz * PRIVILEGED_DIM))
+                .then(|| arena.alloc_f32(bsz * priv_dim))
                 .transpose()?;
             let out_owin = (mode == ForwardMode::SearchWithOracle)
                 .then(|| arena.alloc_f32(bsz))
@@ -3244,7 +3257,7 @@ impl MetalRetaimV9 {
                     Some(w.belief_fc2_b.view()),
                     arena.view(bel_out),
                     b,
-                    PRIVILEGED_DIM as u32,
+                    priv_dim as u32,
                     d_u32,
                     false,
                 )?;
@@ -3259,7 +3272,7 @@ impl MetalRetaimV9 {
                     arena.view(critic_in),
                     b,
                     d_u32,
-                    PRIVILEGED_DIM as u32,
+                    priv_dim as u32,
                 )?;
                 batch.gemm_f16(
                     arena.view(critic_in),
@@ -3270,7 +3283,7 @@ impl MetalRetaimV9 {
                     GemmConfig {
                         m: b,
                         n: d_u32,
-                        k: (d + PRIVILEGED_DIM) as u32,
+                        k: (d + priv_dim) as u32,
                         has_bias: true,
                         has_residual: false,
                         apply_relu_sq: false,
@@ -3350,7 +3363,7 @@ impl MetalRetaimV9 {
             let log_probs = arena.read_f32(out_lp, bsz * ACTION_SPACE_SIZE)?;
             let p_win = arena.read_f32(out_pwin, bsz)?;
             let belief = out_belief
-                .map(|sl| arena.read_f32(sl, bsz * PRIVILEGED_DIM))
+                .map(|sl| arena.read_f32(sl, bsz * priv_dim))
                 .transpose()?;
             let oracle_win = out_owin.map(|sl| arena.read_f32(sl, bsz)).transpose()?;
             (log_probs, p_win, belief, oracle_win)

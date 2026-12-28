@@ -4038,6 +4038,17 @@ impl ShadowSession {
     /// `view.shadow_game` (for search) while keeping `view.actor_obs` encoded from the canonical
     /// shadow state (0.0 ULP train-serve parity).
     pub fn prepare_decision(&self, state: &pb::State, req: &pb::Request) -> DecisionView {
+        self.prepare_decision_with_schema(state, req, 9)
+    }
+
+    /// Schema-aware variant of [`Self::prepare_decision`] supporting both `v9` (`9`) and
+    /// `v10` (`10`) actor feature encoding with zero duplicated shadow reconstruction.
+    pub fn prepare_decision_with_schema(
+        &self,
+        state: &pb::State,
+        req: &pb::Request,
+        schema_version: u32,
+    ) -> DecisionView {
         let mut view = DecisionView::empty();
         view.mask_bits =
             fill_mask_from_pb_request(state, self.my_who, Some(req), &mut view.mask_bool);
@@ -4045,15 +4056,27 @@ impl ShadowSession {
         else {
             return view;
         };
-        encode_actor_features(
-            &REGISTRY_V2,
-            &shadow.state,
-            self.newest_first(),
-            view.mask_bits,
-            &mut view.actor_obs,
-            &mut view.token_ids,
-            &mut view.char_equip_ids,
-        );
+        if schema_version == 10 {
+            retaim_core::encoder_v10::encode_actor_features_v10(
+                &REGISTRY_V2,
+                &shadow.state,
+                self.newest_first(),
+                view.mask_bits,
+                &mut view.actor_obs,
+                &mut view.token_ids,
+                &mut view.char_equip_ids,
+            );
+        } else {
+            encode_actor_features(
+                &REGISTRY_V2,
+                &shadow.state,
+                self.newest_first(),
+                view.mask_bits,
+                &mut view.actor_obs,
+                &mut view.token_ids,
+                &mut view.char_equip_ids,
+            );
+        }
         let canonical_mask = shadow.legal_action_bits(&REGISTRY_V2);
         let mut chosen_shadow = match self.try_replay_continuation_shadow(state, req) {
             Some(replayed)

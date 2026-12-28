@@ -6,11 +6,13 @@
 
 use std::collections::HashMap;
 
+use retaim_core::encoder::PRIVILEGED_DIM;
+use retaim_core::encoder_v10::{V10_PRIVILEGED_DIM, V10_SAFETENSORS_DIMS_STR, V10_SCHEMA_HASH};
 use retaim_core::generated_schema::{ARCH_NAME, SAFETENSORS_DIMS_STR, SCHEMA_HASH};
 use retaim_core::v2::generated::vocab::{
     THREAT_BUCKET_PREFIX_HASH, VOCAB_ACTIVE_LEN, VOCAB_HASH, VOCAB_PREFIX_HASH,
 };
-use retaim_core::v2::gts_bus::{GTS_BUS_DIM, gts_bus_v9_prefix_hash};
+use retaim_core::v2::gts_bus::{GTS_BUS_DIM, gts_bus_v9_prefix_hash, gts_bus_v10_prefix_hash};
 use retaim_core::v2::gts_ir::gts_ir_schema_hash;
 
 /// Architecture identifier string written by `train/retaim_train/model_v7.py` (`ARCH_V7_NAME`).
@@ -58,6 +60,9 @@ pub struct V9Metadata {
     pub schema_hash: String,
     pub threat_bucket_prefix_hash: String,
     pub gts_bus_prefix_hash: String,
+    pub schema_version: u32,
+    pub privileged_dim: usize,
+    pub use_v10_bus_tables: bool,
 }
 
 /// Validated `RetaimNet` checkpoint architecture metadata parsed from `.safetensors` `__metadata__`.
@@ -110,6 +115,11 @@ impl CheckpointMetadata {
         format!("{SCHEMA_HASH:#018x}")
     }
 
+    /// Expected `V10_SCHEMA_HASH` matching the compiled `retaim-core::encoder_v10` layout.
+    pub fn expected_v10_schema_hash() -> String {
+        format!("{V10_SCHEMA_HASH:#018x}")
+    }
+
     /// Expected hex-formatted `THREAT_BUCKET_PREFIX_HASH` matching `REGISTRY_V2`.
     pub fn expected_threat_bucket_prefix_hash() -> String {
         format!("{THREAT_BUCKET_PREFIX_HASH:#018x}")
@@ -118,6 +128,25 @@ impl CheckpointMetadata {
     /// Expected hex-formatted `gts_bus_v9` prefix hash matching embedded `gts_bus_v9.bin`.
     pub fn expected_gts_bus_v9_prefix_hash() -> String {
         format!("{:#018x}", gts_bus_v9_prefix_hash())
+    }
+
+    /// Expected hex-formatted `gts_bus_v10` prefix hash matching embedded `gts_bus_v10.bin`.
+    pub fn expected_gts_bus_v10_prefix_hash() -> String {
+        format!("{:#018x}", gts_bus_v10_prefix_hash())
+    }
+
+    /// Active encoder schema version (`9` for v6/v7/v9, `10` for `v10` checkpoints).
+    #[inline]
+    pub fn schema_version(&self) -> u32 {
+        self.v9.as_ref().map_or(9, |v9| v9.schema_version)
+    }
+
+    /// Active privileged critic/belief vector dimension (`64` for v9, `96` for v10).
+    #[inline]
+    pub fn privileged_dim(&self) -> usize {
+        self.v9
+            .as_ref()
+            .map_or(PRIVILEGED_DIM, |v9| v9.privileged_dim)
     }
 
     /// Fail-closed validation of `__metadata__` against `ARCH_NAME` (v6), `ARCH_V7_NAME` (v7),
@@ -156,11 +185,31 @@ impl CheckpointMetadata {
             ));
         }
 
-        // All current serving architectures (v6.0-final, v7, v9) require exact `dims` match.
-        let dims = req("dims")?;
-        if dims != SAFETENSORS_DIMS_STR {
+        if !is_v9 && meta.contains_key("use_v10_bus_tables") {
             return Err(format!(
-                "`dims` mismatch: saved=`{dims}` expected=`{SAFETENSORS_DIMS_STR}`"
+                "`use_v10_bus_tables` is only valid on v9/v10 checkpoints, got arch=`{arch}`"
+            ));
+        }
+        // All current serving architectures (v6.0-final, v7, v9) require exact `dims` match.
+        let schema_version: u32 = match meta.get("schema_version").map(String::as_str) {
+            None => 9,
+            Some("9") => 9,
+            Some("10") if is_v9 => 10,
+            Some(other) => {
+                return Err(format!(
+                    "unsupported `schema_version`=`{other}` for arch=`{arch}` (expected `9` or `10` on v9)"
+                ));
+            }
+        };
+        let expected_dims = if schema_version == 10 {
+            V10_SAFETENSORS_DIMS_STR
+        } else {
+            SAFETENSORS_DIMS_STR
+        };
+        let dims = req("dims")?;
+        if dims != expected_dims {
+            return Err(format!(
+                "`dims` mismatch: saved=`{dims}` expected=`{expected_dims}` (schema_version={schema_version})"
             ));
         }
 
@@ -292,10 +341,14 @@ impl CheckpointMetadata {
                 ));
             }
             let schema_hash_s = req("schema_hash")?;
-            let expected_enc_sh = Self::expected_schema_hash();
+            let expected_enc_sh = if schema_version == 10 {
+                Self::expected_v10_schema_hash()
+            } else {
+                Self::expected_schema_hash()
+            };
             if schema_hash_s != expected_enc_sh {
                 return Err(format!(
-                    "`schema_hash` mismatch: saved=`{schema_hash_s}` expected=`{expected_enc_sh}`"
+                    "`schema_hash` mismatch: saved=`{schema_hash_s}` expected=`{expected_enc_sh}` (schema_version={schema_version})"
                 ));
             }
             let threat_bucket_prefix_hash_s = req("threat_bucket_prefix_hash")?;
@@ -305,13 +358,52 @@ impl CheckpointMetadata {
                     "`threat_bucket_prefix_hash` mismatch: saved=`{threat_bucket_prefix_hash_s}` expected=`{expected_tb_ph}`"
                 ));
             }
+            let explicit_v10_bus = meta
+                .get("use_v10_bus_tables")
+                .map(|raw| parse_bool("use_v10_bus_tables", raw))
+                .transpose()?;
             let gts_bus_prefix_hash_s = req("gts_bus_prefix_hash")?;
-            let expected_bus_ph = Self::expected_gts_bus_v9_prefix_hash();
-            if gts_bus_prefix_hash_s != expected_bus_ph {
+            let expected_v9_bus = Self::expected_gts_bus_v9_prefix_hash();
+            let expected_v10_bus = Self::expected_gts_bus_v10_prefix_hash();
+            let use_v10_bus_tables = if schema_version == 10 {
+                if explicit_v10_bus == Some(false) {
+                    return Err(
+                        "`use_v10_bus_tables=false` is incompatible with `schema_version=10`"
+                            .into(),
+                    );
+                }
+                if gts_bus_prefix_hash_s != expected_v10_bus {
+                    return Err(format!(
+                        "`gts_bus_prefix_hash` mismatch: saved=`{gts_bus_prefix_hash_s}` expected=`{expected_v10_bus}` (schema_version=10)"
+                    ));
+                }
+                true
+            } else if let Some(b) = explicit_v10_bus {
+                let expected_bus_ph = if b {
+                    &expected_v10_bus
+                } else {
+                    &expected_v9_bus
+                };
+                if gts_bus_prefix_hash_s != *expected_bus_ph {
+                    return Err(format!(
+                        "`gts_bus_prefix_hash` mismatch: saved=`{gts_bus_prefix_hash_s}` expected=`{expected_bus_ph}` (use_v10_bus_tables={b})"
+                    ));
+                }
+                b
+            } else if gts_bus_prefix_hash_s == expected_v9_bus {
+                false
+            } else if gts_bus_prefix_hash_s == expected_v10_bus {
+                true
+            } else {
                 return Err(format!(
-                    "`gts_bus_prefix_hash` mismatch: saved=`{gts_bus_prefix_hash_s}` expected=`{expected_bus_ph}`"
+                    "`gts_bus_prefix_hash` mismatch: saved=`{gts_bus_prefix_hash_s}` expected=`{expected_v9_bus}` (v9) or `{expected_v10_bus}` (v10)"
                 ));
-            }
+            };
+            let privileged_dim = if schema_version == 10 {
+                V10_PRIVILEGED_DIM
+            } else {
+                PRIVILEGED_DIM
+            };
 
             let id_emb_baked = parse_bool("id_emb_baked", req("id_emb_baked")?)?;
             let use_gts_ir_net = parse_bool("use_gts_ir_net", req("use_gts_ir_net")?)?;
@@ -377,6 +469,9 @@ impl CheckpointMetadata {
                 schema_hash: schema_hash_s.to_string(),
                 threat_bucket_prefix_hash: threat_bucket_prefix_hash_s.to_string(),
                 gts_bus_prefix_hash: gts_bus_prefix_hash_s.to_string(),
+                schema_version,
+                privileged_dim,
+                use_v10_bus_tables,
             })
         } else {
             None
@@ -455,6 +550,24 @@ impl CheckpointMetadata {
                 return Err(format!(
                     "fast-leaf `bus_channels` mismatch: flagship=`{}` fast_leaf=`{}`",
                     fv9.bus_channels, lv9.bus_channels
+                ));
+            }
+            if fv9.schema_version != lv9.schema_version {
+                return Err(format!(
+                    "fast-leaf `schema_version` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.schema_version, lv9.schema_version
+                ));
+            }
+            if fv9.privileged_dim != lv9.privileged_dim {
+                return Err(format!(
+                    "fast-leaf `privileged_dim` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.privileged_dim, lv9.privileged_dim
+                ));
+            }
+            if fv9.use_v10_bus_tables != lv9.use_v10_bus_tables {
+                return Err(format!(
+                    "fast-leaf `use_v10_bus_tables` mismatch: flagship=`{}` fast_leaf=`{}`",
+                    fv9.use_v10_bus_tables, lv9.use_v10_bus_tables
                 ));
             }
         }
@@ -636,5 +749,69 @@ mod tests {
         let mut v9_bad_vocab = v9.clone();
         v9_bad_vocab.vocab_hash = "0xdeadbeefdeadbeef".into();
         assert!(v9.assert_fast_leaf_compatible(&v9_bad_vocab).is_err());
+
+        // Valid v10 metadata WITHOUT `use_v10_bus_tables` key (exact model_v9.py output)
+        // and strict cross-schema rejection.
+        let mut v10_map = valid_v9_map();
+        v10_map.insert("schema_version".into(), "10".into());
+        v10_map.insert("dims".into(), V10_SAFETENSORS_DIMS_STR.into());
+        v10_map.insert(
+            "schema_hash".into(),
+            CheckpointMetadata::expected_v10_schema_hash(),
+        );
+        v10_map.insert(
+            "gts_bus_prefix_hash".into(),
+            CheckpointMetadata::expected_gts_bus_v10_prefix_hash(),
+        );
+        let v10 = CheckpointMetadata::validate_from_map(&v10_map).unwrap();
+        assert_eq!(v10.schema_version(), 10);
+        assert_eq!(v10.privileged_dim(), V10_PRIVILEGED_DIM);
+        assert!(v10.v9.as_ref().unwrap().use_v10_bus_tables);
+        assert!(v10.assert_fast_leaf_compatible(&v10).is_ok());
+        assert!(v9.assert_fast_leaf_compatible(&v10).is_err());
+
+        // v9 metadata with v10 bus hash (no explicit key) derives use_v10_bus_tables=true.
+        let mut v9_v10bus_map = valid_v9_map();
+        v9_v10bus_map.insert(
+            "gts_bus_prefix_hash".into(),
+            CheckpointMetadata::expected_gts_bus_v10_prefix_hash(),
+        );
+        let v9_v10bus = CheckpointMetadata::validate_from_map(&v9_v10bus_map).unwrap();
+        assert_eq!(v9_v10bus.schema_version(), 9);
+        assert_eq!(v9_v10bus.privileged_dim(), PRIVILEGED_DIM);
+        assert!(v9_v10bus.v9.as_ref().unwrap().use_v10_bus_tables);
+        assert!(v9_v10bus.assert_fast_leaf_compatible(&v9).is_err());
+
+        // v9 with corrupted bus hash rejected.
+        let mut v9_bad_bus_map = valid_v9_map();
+        v9_bad_bus_map.insert("gts_bus_prefix_hash".into(), "0xdeadbeefdeadbeef".into());
+        assert!(CheckpointMetadata::validate_from_map(&v9_bad_bus_map).is_err());
+
+        // v9 with explicit use_v10_bus_tables=false but v10 hash rejected.
+        let mut v9_mismatch_bus_map = v9_v10bus_map.clone();
+        v9_mismatch_bus_map.insert("use_v10_bus_tables".into(), "false".into());
+        assert!(CheckpointMetadata::validate_from_map(&v9_mismatch_bus_map).is_err());
+
+        // v10 with explicit use_v10_bus_tables=false rejected.
+        let mut v10_false_bus = v10_map.clone();
+        v10_false_bus.insert("use_v10_bus_tables".into(), "false".into());
+        assert!(CheckpointMetadata::validate_from_map(&v10_false_bus).is_err());
+
+        for (k, v) in [
+            ("dims", SAFETENSORS_DIMS_STR.to_string()),
+            ("schema_hash", CheckpointMetadata::expected_schema_hash()),
+            (
+                "gts_bus_prefix_hash",
+                CheckpointMetadata::expected_gts_bus_v9_prefix_hash(),
+            ),
+            ("schema_version", "11".to_string()),
+        ] {
+            let mut bad = v10_map.clone();
+            bad.insert(k.into(), v);
+            assert!(
+                CheckpointMetadata::validate_from_map(&bad).is_err(),
+                "v10 must reject {k}"
+            );
+        }
     }
 }
