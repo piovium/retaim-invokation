@@ -1056,9 +1056,10 @@ struct MpsBlendState {
 /// Keeps the top-32 templates by Laplace-smoothed log-posterior and supports coherent sampling
 /// that respects max-copy limits, the Arcane Legend cap, and exact `remaining_budget`.
 /// Adaptive EB weight combining template library vs MPS, respecting `base_weight` as the
-/// in-library anchor and boosting toward `0.82` only for unseen trios (`n_exact_templates == 0`).
+/// in-library anchor and ramping smoothly toward `0.82.max(base)` as OT residual surprise
+/// `e_eff` grows (`n_exact_templates == 0` jumps directly to `0.82.max(base)`).
 #[inline]
-pub fn adaptive_mps_weight(base_weight: f32, n_exact_templates: u16, _e_eff: f32) -> f32 {
+pub fn adaptive_mps_weight(base_weight: f32, n_exact_templates: u16, e_eff: f32) -> f32 {
     let base = if base_weight.is_finite() {
         base_weight.clamp(0.0, 1.0)
     } else {
@@ -1067,10 +1068,18 @@ pub fn adaptive_mps_weight(base_weight: f32, n_exact_templates: u16, _e_eff: f32
     if base <= 0.0 {
         return 0.0;
     }
+    let hi = base.max(0.82);
     if n_exact_templates == 0 {
-        base.max(0.82)
+        hi
     } else {
-        base
+        let boost = if e_eff.is_nan() || e_eff <= 0.0 {
+            0.0
+        } else if e_eff.is_infinite() {
+            1.0
+        } else {
+            (e_eff / (e_eff + 1.5)).clamp(0.0, 1.0)
+        };
+        base + (hi - base) * boost
     }
 }
 
@@ -3306,9 +3315,20 @@ mod tests {
         // Unseen trio (`n_exact = 0`) boosts toward 0.82 while respecting higher caller weight.
         assert!((adaptive_mps_weight(0.50, 0, 0.0) - 0.82).abs() < 1e-6);
         assert!((adaptive_mps_weight(0.90, 0, 10.0) - 0.90).abs() < 1e-6);
-        // Exact trio (`n_exact >= 1`) preserves caller's configured anchor weight.
+        // Exact trio (`n_exact >= 1`) stays at anchor when e_eff=0 and ramps smoothly toward 0.82.
         assert!((adaptive_mps_weight(0.50, 20, 0.0) - 0.50).abs() < 1e-6);
-        assert!((adaptive_mps_weight(0.35, 1, 6.0) - 0.35).abs() < 1e-6);
+        assert!((adaptive_mps_weight(0.50, 20, f32::NAN) - 0.50).abs() < 1e-6);
+        assert!((adaptive_mps_weight(0.50, 20, -2.0) - 0.50).abs() < 1e-6);
+        // Midpoint at e_eff = 1.5: 0.50 + 0.5 * (0.82 - 0.50) = 0.66.
+        assert!((adaptive_mps_weight(0.50, 20, 1.5) - 0.66).abs() < 1e-6);
+        // High OT surprise ramps smoothly toward 0.82 (0.35 + 0.8 * 0.47 = 0.726).
+        let w_hi = adaptive_mps_weight(0.35, 1, 6.0);
+        assert!((w_hi - (0.35 + 0.8 * (0.82 - 0.35))).abs() < 1e-6);
+        assert!(w_hi > 0.35 && w_hi < 0.82);
+        // +inf saturates cleanly to hi rather than dropping back to base.
+        assert!((adaptive_mps_weight(0.50, 20, f32::INFINITY) - 0.82).abs() < 1e-6);
+        // Higher caller weight than 0.82 is never lowered.
+        assert!((adaptive_mps_weight(0.90, 5, 6.0) - 0.90).abs() < 1e-6);
         // Clamped to [0.0, 1.0].
         assert!((adaptive_mps_weight(1.5, 5, 0.0) - 1.0).abs() < 1e-6);
     }

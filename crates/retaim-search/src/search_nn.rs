@@ -6584,14 +6584,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         raw_budget
     };
     let _search_room_guard = eval.enter_search_scope();
-    if cfg.probe_voi {
-        let rooms = eval.active_rooms().max(1);
-        if rooms > 1 {
-            let scaled = ((total_budget as f32) / (rooms as f32).sqrt()).round() as usize;
-            let floor = (cfg.max_considered_actions.max(2) * 4).max(64);
-            total_budget = scaled.max(floor).min(total_budget);
-        }
-    }
+    let probe_voi_rooms = if cfg.probe_voi {
+        eval.active_rooms().max(1)
+    } else {
+        1
+    };
 
     let mut tmp_obs = [0.0f32; ACTOR_OBS_DIM];
     let mut tmp_tok = [0i32; NUM_ENTITY_TOKENS];
@@ -6845,6 +6842,49 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             .then_with(|| a1.cmp(&a2))
             .then_with(|| tree.edges[ei1].sub_target.cmp(&tree.edges[ei2].sub_target))
     });
+
+    // Post-root room-throttling (`v11` Track-0 B4): evaluate sharpness over semantically merged &
+    // deduplicated `candidates` using normalized `edge_root_lp` (avoids duplicate-card splits and
+    // `root_mask_bits` leakage) so trivial moves yield GPU compute to contested `50/50` positions.
+    if cfg.probe_voi && probe_voi_rooms > 1 {
+        let top1_lp = edge_root_lp[candidates[0].1];
+        let top2_lp = candidates
+            .get(1)
+            .map_or(f32::NEG_INFINITY, |&(_, ei)| edge_root_lp[ei]);
+        let sum_exp: f32 = if top1_lp.is_finite() {
+            candidates
+                .iter()
+                .filter(|&&(_, ei)| edge_root_lp[ei].is_finite())
+                .map(|&(_, ei)| (edge_root_lp[ei] - top1_lp).exp())
+                .sum()
+        } else {
+            0.0
+        };
+        let p_max = if sum_exp > 0.0 {
+            (1.0 / sum_exp).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gap = if top1_lp.is_finite() && top2_lp.is_finite() {
+            (top1_lp - top2_lp).max(0.0)
+        } else {
+            f32::INFINITY
+        };
+        let contested = p_max < 0.78 && gap < 0.90 && root_v_pub.abs() < 0.75;
+        let r = probe_voi_rooms as f32;
+        let (scaled, floor) = if contested {
+            (
+                ((total_budget as f32) / r.powf(0.35)).round() as usize,
+                (cfg.max_considered_actions.max(2) * 4).max(192),
+            )
+        } else {
+            (
+                ((total_budget as f32) / r).round() as usize,
+                (cfg.max_considered_actions.max(2) * 4).max(64),
+            )
+        };
+        total_budget = scaled.max(floor).min(total_budget);
+    }
     let prior_floor: f32 = if is_stochastic_root {
         0.022
     } else if is_init_active {

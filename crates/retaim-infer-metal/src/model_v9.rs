@@ -39,9 +39,7 @@ use crate::model_v6::{
     take_tensor, take_tensor_any_rows,
 };
 use crate::model_v7::{hcat_f16_cols, split_f16_cols};
-use crate::weights::{
-    CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType, insert_r0_fifo_pinned,
-};
+use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, WeightDType};
 
 pub const R0_SPEED_DIM: usize = 64;
 pub const R0_DECK_BUS_DIM: usize = 64;
@@ -50,8 +48,8 @@ pub const MY_DECK_TOK_IDX: usize = retaim_core::encoder::MY_DECK_TOK_IDX;
 pub const MY_DECK_SLOTS: usize = retaim_core::encoder::MY_DECK_SLOTS;
 
 // 10 active blind KOTH rooms * (1 own + 32 opp particles) = 330 distinct keys;
-// 2048 prevents FIFO thrashing (~12 MiB logical at D=384; 4 separate SharedBuffers
-// per entry so up to ~128 MiB page-aligned on Apple Silicon 16 KiB pages).
+// 2048 prevents FIFO thrashing using a single contiguous 256B-aligned SharedBuffer slab
+// (~12.5 MiB total at D=384, replacing 8,192 separate MTLBuffers / ~128 MiB page-aligned).
 const MAX_R0_V9_CACHE_ENTRIES: usize = 2048;
 const MAX_ATTNRES_SLOTS: usize = 16;
 
@@ -128,11 +126,157 @@ struct R0V9CacheKey {
     deck: [u16; MY_DECK_SLOTS],
 }
 
-struct CachedR0V9Entry {
-    z_char: SharedBuffer,    // [6, D] FP16
-    z_matchup: SharedBuffer, // [D] FP16
-    z_deck: SharedBuffer,    // [D] FP16
-    z_speed: SharedBuffer,   // [64] FP16
+#[derive(Clone, Copy, Debug)]
+struct R0V9SlabLayout {
+    cap: usize,
+    zc_off: usize,
+    zc_bytes: usize,
+    zm_off: usize,
+    zm_bytes: usize,
+    zd_off: usize,
+    zd_bytes: usize,
+    zs_off: usize,
+    zs_bytes: usize,
+    slot_stride: usize,
+}
+
+impl R0V9SlabLayout {
+    fn new(cap: usize, d_model: usize) -> Self {
+        let align = |n: usize| (n + ARENA_ALIGN_BYTES - 1) & !(ARENA_ALIGN_BYTES - 1);
+        let zc_bytes = TOTAL_CHARS_LEN * d_model * 2;
+        let zm_bytes = d_model * 2;
+        let zd_bytes = d_model * 2;
+        let zs_bytes = R0_SPEED_DIM * 2;
+        let zc_off = 0;
+        let zm_off = zc_off + align(zc_bytes);
+        let zd_off = zm_off + align(zm_bytes);
+        let zs_off = zd_off + align(zd_bytes);
+        let slot_stride = zs_off + align(zs_bytes);
+        Self {
+            cap,
+            zc_off,
+            zc_bytes,
+            zm_off,
+            zm_bytes,
+            zd_off,
+            zd_bytes,
+            zs_off,
+            zs_bytes,
+            slot_stride,
+        }
+    }
+
+    #[inline]
+    fn total_bytes(&self) -> usize {
+        self.cap
+            .checked_mul(self.slot_stride)
+            .expect("R0V9SlabLayout total_bytes overflow")
+    }
+
+    #[inline]
+    fn field_range(&self, slot: usize, field_off: usize, field_bytes: usize) -> (usize, usize) {
+        let start = slot * self.slot_stride + field_off;
+        (start, start + field_bytes)
+    }
+}
+
+struct R0V9CacheSlab {
+    layout: R0V9SlabLayout,
+    buffer: SharedBuffer,
+    free_slots: Vec<usize>,
+    next_slot: usize,
+}
+
+impl R0V9CacheSlab {
+    fn new(engine: &MetalEngine, cap: usize, d_model: usize) -> Result<Self, MetalError> {
+        let layout = R0V9SlabLayout::new(cap, d_model);
+        let buffer = engine.alloc_shared(layout.total_bytes())?;
+        Ok(Self {
+            layout,
+            buffer,
+            free_slots: Vec::new(),
+            next_slot: 0,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.free_slots.clear();
+        self.next_slot = 0;
+    }
+
+    fn alloc_or_evict_slot(
+        &mut self,
+        map: &mut HashMap<R0V9CacheKey, usize>,
+        order: &mut VecDeque<R0V9CacheKey>,
+        pinned: Option<&HashSet<R0V9CacheKey>>,
+    ) -> Option<usize> {
+        if let Some(slot) = self.free_slots.pop() {
+            return Some(slot);
+        }
+        if self.next_slot < self.layout.cap {
+            let slot = self.next_slot;
+            self.next_slot += 1;
+            return Some(slot);
+        }
+        let mut rotations = 0usize;
+        while let Some(old_key) = order.pop_front() {
+            if pinned.is_some_and(|p| p.contains(&old_key)) {
+                order.push_back(old_key);
+                rotations += 1;
+                if rotations >= order.len() {
+                    return None;
+                }
+                continue;
+            }
+            if let Some(evicted_slot) = map.remove(&old_key) {
+                return Some(evicted_slot);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn release_slot(&mut self, slot: usize) {
+        debug_assert!(slot < self.layout.cap);
+        self.free_slots.push(slot);
+    }
+
+    #[inline]
+    fn views(
+        &self,
+        slot: usize,
+    ) -> Result<
+        (
+            BufferView<'_>,
+            BufferView<'_>,
+            BufferView<'_>,
+            BufferView<'_>,
+        ),
+        MetalError,
+    > {
+        let l = self.layout;
+        let base = slot * l.slot_stride;
+        Ok((
+            self.buffer.subview(base + l.zc_off, l.zc_bytes)?,
+            self.buffer.subview(base + l.zm_off, l.zm_bytes)?,
+            self.buffer.subview(base + l.zd_off, l.zd_bytes)?,
+            self.buffer.subview(base + l.zs_off, l.zs_bytes)?,
+        ))
+    }
+
+    #[inline]
+    fn write_entry(&mut self, slot: usize, zc: &[u8], zm: &[u8], zd: &[u8], zs: &[u8]) {
+        let l = self.layout;
+        let dst = self.buffer.as_bytes_mut();
+        let (s, e) = l.field_range(slot, l.zc_off, l.zc_bytes);
+        dst[s..e].copy_from_slice(zc);
+        let (s, e) = l.field_range(slot, l.zm_off, l.zm_bytes);
+        dst[s..e].copy_from_slice(zm);
+        let (s, e) = l.field_range(slot, l.zd_off, l.zd_bytes);
+        dst[s..e].copy_from_slice(zd);
+        let (s, e) = l.field_range(slot, l.zs_off, l.zs_bytes);
+        dst[s..e].copy_from_slice(zs);
+    }
 }
 
 struct SheafEquipWeightsV9 {
@@ -576,7 +720,8 @@ pub struct MetalRetaimV9 {
     metadata: CheckpointMetadata,
     weights: V9Weights,
     r0_cache_enabled: bool,
-    r0_cache: HashMap<R0V9CacheKey, CachedR0V9Entry>,
+    r0_slab: Option<R0V9CacheSlab>,
+    r0_cache: HashMap<R0V9CacheKey, usize>,
     r0_cache_order: VecDeque<R0V9CacheKey>,
 }
 
@@ -986,6 +1131,11 @@ impl MetalRetaimV9 {
             )));
         }
 
+        let r0_slab = if r0_compiler.is_some() {
+            Some(R0V9CacheSlab::new(&engine, MAX_R0_V9_CACHE_ENTRIES, d)?)
+        } else {
+            None
+        };
         Ok(Self {
             engine,
             metadata: meta,
@@ -1031,6 +1181,7 @@ impl MetalRetaimV9 {
                 oracle,
             },
             r0_cache_enabled: true,
+            r0_slab,
             r0_cache: HashMap::new(),
             r0_cache_order: VecDeque::new(),
         })
@@ -1055,6 +1206,9 @@ impl MetalRetaimV9 {
     pub fn clear_r0_cache(&mut self) {
         self.r0_cache.clear();
         self.r0_cache_order.clear();
+        if let Some(slab) = self.r0_slab.as_mut() {
+            slab.reset();
+        }
     }
 
     #[inline]
@@ -1107,20 +1261,19 @@ impl MetalRetaimV9 {
         Some(key0)
     }
 
-    fn insert_r0_cache_pinned(
-        &mut self,
-        key: R0V9CacheKey,
-        entry: CachedR0V9Entry,
-        pinned: Option<&HashSet<R0V9CacheKey>>,
-    ) {
-        insert_r0_fifo_pinned(
-            &mut self.r0_cache,
-            &mut self.r0_cache_order,
-            MAX_R0_V9_CACHE_ENTRIES,
-            key,
-            entry,
-            pinned,
-        );
+    fn commit_r0_slot(&mut self, key: R0V9CacheKey, slot: usize) {
+        if let std::collections::hash_map::Entry::Occupied(mut occupied) = self.r0_cache.entry(key)
+        {
+            let prev = occupied.insert(slot);
+            if prev != slot
+                && let Some(slab) = self.r0_slab.as_mut()
+            {
+                slab.release_slot(prev);
+            }
+            return;
+        }
+        self.r0_cache.insert(key, slot);
+        self.r0_cache_order.push_back(key);
     }
 
     fn alloc_r0_scratch(
@@ -1700,43 +1853,48 @@ impl MetalRetaimV9 {
                 )
             })?;
 
-            let mut entries = Vec::with_capacity(r0_b);
+            let mut committed: Vec<(R0V9CacheKey, usize, bool)> = Vec::with_capacity(r0_b);
             {
                 let abytes = self.engine.arena().buffer().as_bytes();
+                let slab = self
+                    .r0_slab
+                    .as_mut()
+                    .ok_or_else(|| MetalError::InvalidDimensions("r0_slab missing".into()))?;
                 for (i, &(key, _, _)) in chunk.iter().enumerate() {
-                    let mut z_char = self.engine.alloc_shared(zc_row_bytes)?;
-                    z_char.as_bytes_mut().copy_from_slice(
+                    let (slot, is_new) = if let Some(&existing) = self.r0_cache.get(&key) {
+                        (existing, false)
+                    } else if let Some(s) = slab.alloc_or_evict_slot(
+                        &mut self.r0_cache,
+                        &mut self.r0_cache_order,
+                        Some(pinned),
+                    ) {
+                        (s, true)
+                    } else {
+                        for &(_, prev_slot, was_new) in &committed {
+                            if was_new {
+                                slab.release_slot(prev_slot);
+                            }
+                        }
+                        return Err(MetalError::InvalidDimensions(
+                            "r0_slab exhausted with all entries pinned".into(),
+                        ));
+                    };
+                    slab.write_entry(
+                        slot,
                         &abytes[r0_zc.offset_bytes + i * zc_row_bytes
                             ..r0_zc.offset_bytes + (i + 1) * zc_row_bytes],
-                    );
-                    let mut z_matchup = self.engine.alloc_shared(zm_row_bytes)?;
-                    z_matchup.as_bytes_mut().copy_from_slice(
                         &abytes[r0_zm.offset_bytes + i * zm_row_bytes
                             ..r0_zm.offset_bytes + (i + 1) * zm_row_bytes],
-                    );
-                    let mut z_deck = self.engine.alloc_shared(zd_row_bytes)?;
-                    z_deck.as_bytes_mut().copy_from_slice(
                         &abytes[r0_zd.offset_bytes + i * zd_row_bytes
                             ..r0_zd.offset_bytes + (i + 1) * zd_row_bytes],
-                    );
-                    let mut z_speed = self.engine.alloc_shared(zs_row_bytes)?;
-                    z_speed.as_bytes_mut().copy_from_slice(
                         &abytes[r0_zs.offset_bytes + i * zs_row_bytes
                             ..r0_zs.offset_bytes + (i + 1) * zs_row_bytes],
                     );
-                    entries.push((
-                        key,
-                        CachedR0V9Entry {
-                            z_char,
-                            z_matchup,
-                            z_deck,
-                            z_speed,
-                        },
-                    ));
+                    committed.push((key, slot, is_new));
                 }
             }
-            for (key, entry) in entries {
-                self.insert_r0_cache_pinned(key, entry, Some(pinned));
+            for (key, slot, _) in committed {
+                self.commit_r0_slot(key, slot);
             }
         }
         Ok(())
@@ -1963,34 +2121,27 @@ impl MetalRetaimV9 {
 
         enum R0ExecPlan {
             Disabled,
-            CacheHit(R0V9CacheKey),
-            GatheredCache(Vec<R0V9CacheKey>),
-            CacheMiss {
-                key: R0V9CacheKey,
-                entry: CachedR0V9Entry,
-            },
+            CacheHit(usize),
+            GatheredCache(Vec<usize>),
+            CacheMiss { key: R0V9CacheKey, slot: usize },
             BatchArena,
         }
 
         let r0_plan = if self.weights.r0_compiler.is_some() {
             if self.r0_cache_enabled {
                 if let Some(key) = self.extract_homogeneous_key(token_ids, my_deck_ids, bsz) {
-                    if self.r0_cache.contains_key(&key) {
-                        R0ExecPlan::CacheHit(key)
+                    if let Some(&slot) = self.r0_cache.get(&key) {
+                        R0ExecPlan::CacheHit(slot)
+                    } else if let Some(slab) = self.r0_slab.as_mut()
+                        && let Some(slot) = slab.alloc_or_evict_slot(
+                            &mut self.r0_cache,
+                            &mut self.r0_cache_order,
+                            None,
+                        )
+                    {
+                        R0ExecPlan::CacheMiss { key, slot }
                     } else {
-                        let z_char = self.engine.alloc_shared(TOTAL_CHARS_LEN * d * 2)?;
-                        let z_matchup = self.engine.alloc_shared(d * 2)?;
-                        let z_deck = self.engine.alloc_shared(d * 2)?;
-                        let z_speed = self.engine.alloc_shared(R0_SPEED_DIM * 2)?;
-                        R0ExecPlan::CacheMiss {
-                            key,
-                            entry: CachedR0V9Entry {
-                                z_char,
-                                z_matchup,
-                                z_deck,
-                                z_speed,
-                            },
-                        }
+                        R0ExecPlan::BatchArena
                     }
                 } else {
                     let mut row_keys = Vec::with_capacity(bsz);
@@ -2015,7 +2166,11 @@ impl MetalRetaimV9 {
                         let pinned: HashSet<R0V9CacheKey> = row_keys.iter().copied().collect();
                         self.populate_r0_cache_for_keys(&missing, &pinned)?;
                     }
-                    R0ExecPlan::GatheredCache(row_keys)
+                    let row_slots: Vec<usize> = row_keys
+                        .iter()
+                        .map(|k| *self.r0_cache.get(k).expect("ensured cached"))
+                        .collect();
+                    R0ExecPlan::GatheredCache(row_slots)
                 }
             } else {
                 R0ExecPlan::BatchArena
@@ -2024,218 +2179,17 @@ impl MetalRetaimV9 {
             R0ExecPlan::Disabled
         };
 
-        let d_bus = self.weights.full_bus96.as_ref().map_or(0, |b| b.d_bus);
-        let has_adt = self.weights.adt.is_some();
-        let attnres_meta = self
-            .weights
-            .block_attnres
-            .as_ref()
-            .map(|a| (a.group_size, a.max_slots));
+        let mut exec = || -> Result<MetalForwardResult, MetalError> {
+            let d_bus = self.weights.full_bus96.as_ref().map_or(0, |b| b.d_bus);
+            let has_adt = self.weights.adt.is_some();
+            let attnres_meta = self
+                .weights
+                .block_attnres
+                .as_ref()
+                .map(|a| (a.group_size, a.max_slots));
 
-        let priv_dim = self.metadata.privileged_dim();
-        let (
-            in_obs,
-            in_tok,
-            in_eq,
-            in_mask,
-            in_priv,
-            g_feat,
-            t_in,
-            eq_in_v7,
-            eq_present_v7,
-            h_chars,
-            sheaf_r_h,
-            sheaf_ev,
-            core_live,
-            ctx_bias,
-            hand_bank_oh,
-            g_lin,
-            g_proj,
-            tok_lin,
-            e_tok_raw,
-            char_eq_proj,
-            r0_gathered,
-            r0_scratch,
-            bus_scratch,
-            ffn_mods_slice,
-            attnres_bank,
-            core_a,
-            core_b,
-            ctx_tok,
-            ctx_norm,
-            ptr_ctx_raw,
-            ptr_ctx,
-            cross_kv_out,
-            h_norm,
-            qkv_buf,
-            gate_buf,
-            attn_out,
-            ff_buf1,
-            ff_buf2,
-            ctx_in,
-            ctx_a,
-            ctx_b,
-            h3_tmp,
-            head_tmp1,
-            head_tmp2,
-            ctx_h3_alt,
-            critic_in,
-            q_card,
-            k_banks,
-            sel_q,
-            sel_k,
-            play_5bank,
-            out_lp,
-            out_pwin,
-            out_belief,
-            out_owin,
-        ) = {
-            let arena = self.engine.arena_mut();
-            arena.reset();
-
-            let in_obs = arena.alloc_f32(bsz * ACTOR_OBS_DIM)?;
-            let in_tok = arena.alloc_i32(bsz * NUM_ENTITY_TOKENS)?;
-            let in_eq = arena.alloc_i32(bsz * CHAR_EQUIP_SLOTS)?;
-            let in_mask = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
-            let in_priv = if mode == ForwardMode::SearchWithOracle {
-                Some(arena.alloc_f32(bsz * priv_dim)?)
-            } else {
-                None
-            };
-            arena.write_f32(in_obs, actor_obs)?;
-            arena.write_i32(in_tok, token_ids)?;
-            arena.write_i32(in_eq, char_equip_ids)?;
-            arena.write_f32(in_mask, action_mask)?;
-            if let (Some(sl), Some(pv)) = (in_priv, critic_priv) {
-                arena.write_f32(sl, pv)?;
-            }
-
-            let g_feat = arena.alloc_f16(bsz * GLOBAL_FEAT_DIM)?;
-            let t_in = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * TOKEN_IN_PADDED_DIM)?;
-            let eq_in_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * CHAR_EQUIP_IN_DIM)?;
-            let eq_present_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS)?;
-            let h_chars = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
-            let sheaf_r_h = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
-            let sheaf_ev = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * 2 * d)?;
-
-            let core_live = arena.alloc_f16(bsz * REGISTER_TOK_IDX)?;
-            let ctx_bias = arena.alloc_f16(bsz * CONTEXT_TOKENS)?;
-            let hand_bank_oh = arena.alloc_f16(bsz * MY_HANDS_LEN * 5)?;
-
-            let g_lin = arena.alloc_f16(bsz * d)?;
-            let g_proj = arena.alloc_f16(bsz * d)?;
-            let tok_lin = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * d)?;
-            let e_tok_raw = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * d)?;
-            let char_eq_proj = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
-
-            let r0_gathered = if let R0ExecPlan::GatheredCache(ref row_keys) = r0_plan {
-                let zc_rb = TOTAL_CHARS_LEN * d * 2;
-                let zm_rb = d * 2;
-                let zd_rb = d * 2;
-                let zs_rb = R0_SPEED_DIM * 2;
-                let g_zc = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
-                let g_zm = arena.alloc_f16(bsz * d)?;
-                let g_zd = arena.alloc_f16(bsz * d)?;
-                let g_zs = arena.alloc_f16(bsz * R0_SPEED_DIM)?;
-                let abytes = arena.buffer_mut().as_bytes_mut();
-                for (row, key) in row_keys.iter().enumerate() {
-                    let c = self.r0_cache.get(key).expect("ensured cached");
-                    abytes[g_zc.offset_bytes + row * zc_rb..g_zc.offset_bytes + (row + 1) * zc_rb]
-                        .copy_from_slice(c.z_char.as_bytes());
-                    abytes[g_zm.offset_bytes + row * zm_rb..g_zm.offset_bytes + (row + 1) * zm_rb]
-                        .copy_from_slice(c.z_matchup.as_bytes());
-                    abytes[g_zd.offset_bytes + row * zd_rb..g_zd.offset_bytes + (row + 1) * zd_rb]
-                        .copy_from_slice(c.z_deck.as_bytes());
-                    abytes[g_zs.offset_bytes + row * zs_rb..g_zs.offset_bytes + (row + 1) * zs_rb]
-                        .copy_from_slice(c.z_speed.as_bytes());
-                }
-                Some((g_zc, g_zm, g_zd, g_zs))
-            } else {
-                None
-            };
-
-            let r0_scratch = if let Some(ref r0_w) = self.weights.r0_compiler {
-                match &r0_plan {
-                    R0ExecPlan::CacheMiss { .. } => {
-                        let sc = Self::alloc_r0_scratch(arena, r0_w, 1, d, false)?;
-                        let row0 =
-                            my_deck_ids.map_or(&zero_deck_row[..], |md| &md[..MY_DECK_SLOTS]);
-                        arena.write_i32(sc.in_deck, row0)?;
-                        Some(sc)
-                    }
-                    R0ExecPlan::BatchArena => {
-                        let sc = Self::alloc_r0_scratch(arena, r0_w, bsz, d, true)?;
-                        if let Some(md) = my_deck_ids {
-                            arena.write_i32(sc.in_deck, md)?;
-                        } else {
-                            let zeros = vec![0i32; bsz * MY_DECK_SLOTS];
-                            arena.write_i32(sc.in_deck, &zeros)?;
-                        }
-                        Some(sc)
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-
-            let bus_scratch = if d_bus > 0 {
-                let v_core = arena.alloc_f16(bsz * CORE_TOKENS * d_bus)?;
-                let v_ctx = arena.alloc_f16(bsz * CONTEXT_TOKENS * d_bus)?;
-                let gate_l = arena.alloc_f16(bsz * CORE_TOKENS * GTS_BUS_DIM)?;
-                let read = arena.alloc_f16(bsz * CORE_TOKENS * d_bus)?;
-                Some((v_core, v_ctx, gate_l, read))
-            } else {
-                None
-            };
-
-            let ffn_mods_slice = has_adt
-                .then(|| arena.alloc_f16(n_layers * bsz * d))
-                .transpose()?;
-            let attnres_bank = attnres_meta
-                .map(|(_, max_slots)| arena.alloc_f16(max_slots * bsz * CORE_TOKENS * d))
-                .transpose()?;
-
-            let core_a = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
-            let core_b = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
-            let ctx_tok = arena.alloc_f16(bsz * CONTEXT_TOKENS * d)?;
-            let ctx_norm = arena.alloc_f16(bsz * CONTEXT_TOKENS * d)?;
-            let ptr_ctx_raw = arena.alloc_f16(bsz * PTR_CTX_LEN * d)?;
-            let ptr_ctx = arena.alloc_f16(bsz * PTR_CTX_LEN * d)?;
-            let cross_kv_out = arena.alloc_f16(bsz * CONTEXT_TOKENS * 2 * d)?;
-
-            let h_norm = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
-            let qkv_buf = arena.alloc_f16(bsz * CORE_TOKENS * 3 * d)?;
-            let gate_buf = arena.alloc_f16(bsz * CORE_TOKENS * h)?;
-            let attn_out = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
-            let ff_buf1 = arena.alloc_f16(bsz * CORE_TOKENS * ff_buf1_cols)?;
-            let ff_buf2 = arena.alloc_f16(bsz * CORE_TOKENS * d_ff_max)?;
-
-            let ctx_in = arena.alloc_f16(bsz * 3 * d)?;
-            let ctx_a = arena.alloc_f16(bsz * d)?;
-            let ctx_b = arena.alloc_f16(bsz * d)?;
-            let h3_tmp = arena.alloc_f16(bsz * 2 * d)?;
-            let head_tmp1 = arena.alloc_f16(bsz * d)?;
-            let head_tmp2 = arena.alloc_f16(bsz * d)?;
-            let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
-            let critic_in = arena.alloc_f16(bsz * (d + priv_dim))?;
-
-            let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
-            let k_banks = arena.alloc_f16(bsz * 20 * PTR_DIM)?;
-            let sel_q = arena.alloc_f16(bsz * PTR_DIM)?;
-            let sel_k = arena.alloc_f16(bsz * 5 * PTR_DIM)?;
-            let play_5bank = arena.alloc_f16(bsz * MY_HANDS_LEN * 5)?;
-
-            let out_lp = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
-            let out_pwin = arena.alloc_f32(bsz)?;
-            let out_belief = (mode == ForwardMode::SearchWithBelief)
-                .then(|| arena.alloc_f32(bsz * priv_dim))
-                .transpose()?;
-            let out_owin = (mode == ForwardMode::SearchWithOracle)
-                .then(|| arena.alloc_f32(bsz))
-                .transpose()?;
-
-            (
+            let priv_dim = self.metadata.privileged_dim();
+            let (
                 in_obs,
                 in_tok,
                 in_eq,
@@ -2291,949 +2245,1121 @@ impl MetalRetaimV9 {
                 out_pwin,
                 out_belief,
                 out_owin,
-            )
-        };
+            ) = {
+                let arena = self.engine.arena_mut();
+                arena.reset();
 
-        let arena = self.engine.arena();
-        let w = &self.weights;
-        let ptr_scale = (PTR_DIM as f32).sqrt().recip();
-        let d_bytes = d * 2;
-        let core_rows = b * CORE_TOKENS as u32;
-        let slot_stride_bytes = bsz * CORE_TOKENS * d * 2;
+                let in_obs = arena.alloc_f32(bsz * ACTOR_OBS_DIM)?;
+                let in_tok = arena.alloc_i32(bsz * NUM_ENTITY_TOKENS)?;
+                let in_eq = arena.alloc_i32(bsz * CHAR_EQUIP_SLOTS)?;
+                let in_mask = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
+                let in_priv = if mode == ForwardMode::SearchWithOracle {
+                    Some(arena.alloc_f32(bsz * priv_dim)?)
+                } else {
+                    None
+                };
+                arena.write_f32(in_obs, actor_obs)?;
+                arena.write_i32(in_tok, token_ids)?;
+                arena.write_i32(in_eq, char_equip_ids)?;
+                arena.write_f32(in_mask, action_mask)?;
+                if let (Some(sl), Some(pv)) = (in_priv, critic_priv) {
+                    arena.write_f32(sl, pv)?;
+                }
 
-        let timing = self.engine.encode_batch_timed(|batch| {
-            // Stage 1: Input packing using baked `gts_sem`
-            batch.pack_tokens_f16(
-                arena.view(in_obs),
-                arena.view(in_tok),
-                w.dense_to_vocab.view(),
-                w.id_emb_w.view(),
-                w.gts_sem.view(),
-                arena.view(t_in),
-                arena.view(core_live),
-                arena.view(ctx_bias),
-                arena.view(hand_bank_oh),
-                b,
-                DENSE_VOCAB_SIZE as u32,
-                vocab_clamped,
-                TOKEN_IN_PADDED_DIM as u32,
-            )?;
-            batch.pack_global_and_equip_v7_f16(
-                arena.view(in_obs),
-                arena.view(in_eq),
-                w.dense_to_vocab.view(),
-                w.id_emb_w.view(),
-                w.equip_slot_emb_w.view(),
-                w.gts_sem.view(),
-                arena.view(g_feat),
-                arena.view(eq_in_v7),
-                arena.view(eq_present_v7),
-                b,
-                DENSE_VOCAB_SIZE as u32,
-                vocab_clamped,
-            )?;
+                let g_feat = arena.alloc_f16(bsz * GLOBAL_FEAT_DIM)?;
+                let t_in = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * TOKEN_IN_PADDED_DIM)?;
+                let eq_in_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * CHAR_EQUIP_IN_DIM)?;
+                let eq_present_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS)?;
+                let h_chars = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
+                let sheaf_r_h = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
+                let sheaf_ev = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * 2 * d)?;
 
-            // Stage 2: Global + Token projections + SheafEquipRestriction
-            batch.gemm_f16(
-                arena.view(g_feat),
-                w.global_fc_w.view(),
-                Some(w.global_fc_b.view()),
-                None,
-                arena.view(g_lin),
-                GemmConfig {
-                    m: b,
-                    n: d_u32,
-                    k: GLOBAL_FEAT_DIM as u32,
-                    has_bias: true,
-                    has_residual: false,
-                    apply_relu_sq: false,
-                },
-            )?;
-            batch.rmsnorm_f16(
-                arena.view(g_lin),
-                None,
-                None,
-                arena.view(g_proj),
-                None,
-                RmsNormConfig {
-                    apply_silu: true,
-                    ..RmsNormConfig::new(b, d_u32)
-                },
-            )?;
-            batch.gemm_f16(
-                arena.view(t_in),
-                w.token_fc_w_padded.view(),
-                None,
-                None,
-                arena.view(tok_lin),
-                GemmConfig::new(
-                    b * NUM_ENTITY_TOKENS as u32,
-                    d_u32,
+                let core_live = arena.alloc_f16(bsz * REGISTER_TOK_IDX)?;
+                let ctx_bias = arena.alloc_f16(bsz * CONTEXT_TOKENS)?;
+                let hand_bank_oh = arena.alloc_f16(bsz * MY_HANDS_LEN * 5)?;
+
+                let g_lin = arena.alloc_f16(bsz * d)?;
+                let g_proj = arena.alloc_f16(bsz * d)?;
+                let tok_lin = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * d)?;
+                let e_tok_raw = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * d)?;
+                let char_eq_proj = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
+
+                let r0_gathered = if let R0ExecPlan::GatheredCache(ref row_slots) = r0_plan {
+                    let zc_rb = TOTAL_CHARS_LEN * d * 2;
+                    let zm_rb = d * 2;
+                    let zd_rb = d * 2;
+                    let zs_rb = R0_SPEED_DIM * 2;
+                    let g_zc = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
+                    let g_zm = arena.alloc_f16(bsz * d)?;
+                    let g_zd = arena.alloc_f16(bsz * d)?;
+                    let g_zs = arena.alloc_f16(bsz * R0_SPEED_DIM)?;
+                    let slab = self.r0_slab.as_ref().expect("r0_slab allocated");
+                    let l = slab.layout;
+                    let sbytes = slab.buffer.as_bytes();
+                    let abytes = arena.buffer_mut().as_bytes_mut();
+                    for (row, &slot) in row_slots.iter().enumerate() {
+                        let (s, e) = l.field_range(slot, l.zc_off, l.zc_bytes);
+                        abytes[g_zc.offset_bytes + row * zc_rb
+                            ..g_zc.offset_bytes + (row + 1) * zc_rb]
+                            .copy_from_slice(&sbytes[s..e]);
+                        let (s, e) = l.field_range(slot, l.zm_off, l.zm_bytes);
+                        abytes[g_zm.offset_bytes + row * zm_rb
+                            ..g_zm.offset_bytes + (row + 1) * zm_rb]
+                            .copy_from_slice(&sbytes[s..e]);
+                        let (s, e) = l.field_range(slot, l.zd_off, l.zd_bytes);
+                        abytes[g_zd.offset_bytes + row * zd_rb
+                            ..g_zd.offset_bytes + (row + 1) * zd_rb]
+                            .copy_from_slice(&sbytes[s..e]);
+                        let (s, e) = l.field_range(slot, l.zs_off, l.zs_bytes);
+                        abytes[g_zs.offset_bytes + row * zs_rb
+                            ..g_zs.offset_bytes + (row + 1) * zs_rb]
+                            .copy_from_slice(&sbytes[s..e]);
+                    }
+                    Some((g_zc, g_zm, g_zd, g_zs))
+                } else {
+                    None
+                };
+
+                let r0_scratch = if let Some(ref r0_w) = self.weights.r0_compiler {
+                    match &r0_plan {
+                        R0ExecPlan::CacheMiss { .. } => {
+                            let sc = Self::alloc_r0_scratch(arena, r0_w, 1, d, false)?;
+                            let row0 =
+                                my_deck_ids.map_or(&zero_deck_row[..], |md| &md[..MY_DECK_SLOTS]);
+                            arena.write_i32(sc.in_deck, row0)?;
+                            Some(sc)
+                        }
+                        R0ExecPlan::BatchArena => {
+                            let sc = Self::alloc_r0_scratch(arena, r0_w, bsz, d, true)?;
+                            if let Some(md) = my_deck_ids {
+                                arena.write_i32(sc.in_deck, md)?;
+                            } else {
+                                let zeros = vec![0i32; bsz * MY_DECK_SLOTS];
+                                arena.write_i32(sc.in_deck, &zeros)?;
+                            }
+                            Some(sc)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+
+                let bus_scratch = if d_bus > 0 {
+                    let v_core = arena.alloc_f16(bsz * CORE_TOKENS * d_bus)?;
+                    let v_ctx = arena.alloc_f16(bsz * CONTEXT_TOKENS * d_bus)?;
+                    let gate_l = arena.alloc_f16(bsz * CORE_TOKENS * GTS_BUS_DIM)?;
+                    let read = arena.alloc_f16(bsz * CORE_TOKENS * d_bus)?;
+                    Some((v_core, v_ctx, gate_l, read))
+                } else {
+                    None
+                };
+
+                let ffn_mods_slice = has_adt
+                    .then(|| arena.alloc_f16(n_layers * bsz * d))
+                    .transpose()?;
+                let attnres_bank = attnres_meta
+                    .map(|(_, max_slots)| arena.alloc_f16(max_slots * bsz * CORE_TOKENS * d))
+                    .transpose()?;
+
+                let core_a = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
+                let core_b = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
+                let ctx_tok = arena.alloc_f16(bsz * CONTEXT_TOKENS * d)?;
+                let ctx_norm = arena.alloc_f16(bsz * CONTEXT_TOKENS * d)?;
+                let ptr_ctx_raw = arena.alloc_f16(bsz * PTR_CTX_LEN * d)?;
+                let ptr_ctx = arena.alloc_f16(bsz * PTR_CTX_LEN * d)?;
+                let cross_kv_out = arena.alloc_f16(bsz * CONTEXT_TOKENS * 2 * d)?;
+
+                let h_norm = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
+                let qkv_buf = arena.alloc_f16(bsz * CORE_TOKENS * 3 * d)?;
+                let gate_buf = arena.alloc_f16(bsz * CORE_TOKENS * h)?;
+                let attn_out = arena.alloc_f16(bsz * CORE_TOKENS * d)?;
+                let ff_buf1 = arena.alloc_f16(bsz * CORE_TOKENS * ff_buf1_cols)?;
+                let ff_buf2 = arena.alloc_f16(bsz * CORE_TOKENS * d_ff_max)?;
+
+                let ctx_in = arena.alloc_f16(bsz * 3 * d)?;
+                let ctx_a = arena.alloc_f16(bsz * d)?;
+                let ctx_b = arena.alloc_f16(bsz * d)?;
+                let h3_tmp = arena.alloc_f16(bsz * 2 * d)?;
+                let head_tmp1 = arena.alloc_f16(bsz * d)?;
+                let head_tmp2 = arena.alloc_f16(bsz * d)?;
+                let ctx_h3_alt = arena.alloc_f16(bsz * d)?;
+                let critic_in = arena.alloc_f16(bsz * (d + priv_dim))?;
+
+                let q_card = arena.alloc_f16(bsz * MY_HANDS_LEN * PTR_DIM)?;
+                let k_banks = arena.alloc_f16(bsz * 20 * PTR_DIM)?;
+                let sel_q = arena.alloc_f16(bsz * PTR_DIM)?;
+                let sel_k = arena.alloc_f16(bsz * 5 * PTR_DIM)?;
+                let play_5bank = arena.alloc_f16(bsz * MY_HANDS_LEN * 5)?;
+
+                let out_lp = arena.alloc_f32(bsz * ACTION_SPACE_SIZE)?;
+                let out_pwin = arena.alloc_f32(bsz)?;
+                let out_belief = (mode == ForwardMode::SearchWithBelief)
+                    .then(|| arena.alloc_f32(bsz * priv_dim))
+                    .transpose()?;
+                let out_owin = (mode == ForwardMode::SearchWithOracle)
+                    .then(|| arena.alloc_f32(bsz))
+                    .transpose()?;
+
+                (
+                    in_obs,
+                    in_tok,
+                    in_eq,
+                    in_mask,
+                    in_priv,
+                    g_feat,
+                    t_in,
+                    eq_in_v7,
+                    eq_present_v7,
+                    h_chars,
+                    sheaf_r_h,
+                    sheaf_ev,
+                    core_live,
+                    ctx_bias,
+                    hand_bank_oh,
+                    g_lin,
+                    g_proj,
+                    tok_lin,
+                    e_tok_raw,
+                    char_eq_proj,
+                    r0_gathered,
+                    r0_scratch,
+                    bus_scratch,
+                    ffn_mods_slice,
+                    attnres_bank,
+                    core_a,
+                    core_b,
+                    ctx_tok,
+                    ctx_norm,
+                    ptr_ctx_raw,
+                    ptr_ctx,
+                    cross_kv_out,
+                    h_norm,
+                    qkv_buf,
+                    gate_buf,
+                    attn_out,
+                    ff_buf1,
+                    ff_buf2,
+                    ctx_in,
+                    ctx_a,
+                    ctx_b,
+                    h3_tmp,
+                    head_tmp1,
+                    head_tmp2,
+                    ctx_h3_alt,
+                    critic_in,
+                    q_card,
+                    k_banks,
+                    sel_q,
+                    sel_k,
+                    play_5bank,
+                    out_lp,
+                    out_pwin,
+                    out_belief,
+                    out_owin,
+                )
+            };
+
+            let arena = self.engine.arena();
+            let w = &self.weights;
+            let ptr_scale = (PTR_DIM as f32).sqrt().recip();
+            let d_bytes = d * 2;
+            let core_rows = b * CORE_TOKENS as u32;
+            let slot_stride_bytes = bsz * CORE_TOKENS * d * 2;
+
+            let timing = self.engine.encode_batch_timed(|batch| {
+                // Stage 1: Input packing using baked `gts_sem`
+                batch.pack_tokens_f16(
+                    arena.view(in_obs),
+                    arena.view(in_tok),
+                    w.dense_to_vocab.view(),
+                    w.id_emb_w.view(),
+                    w.gts_sem.view(),
+                    arena.view(t_in),
+                    arena.view(core_live),
+                    arena.view(ctx_bias),
+                    arena.view(hand_bank_oh),
+                    b,
+                    DENSE_VOCAB_SIZE as u32,
+                    vocab_clamped,
                     TOKEN_IN_PADDED_DIM as u32,
-                ),
-            )?;
-            batch.rmsnorm_f16(
-                arena.view(tok_lin),
-                None,
-                None,
-                arena.view(e_tok_raw),
-                None,
-                RmsNormConfig {
-                    apply_silu: true,
-                    ..RmsNormConfig::new(b * NUM_ENTITY_TOKENS as u32, d_u32)
-                },
-            )?;
-
-            batch.gather_chars_f16(arena.view(e_tok_raw), arena.view(h_chars), b, d_u32)?;
-            batch.gemm_f16(
-                arena.view(h_chars),
-                w.sheaf_equip.w_r_h.view(),
-                None,
-                None,
-                arena.view(sheaf_r_h),
-                GemmConfig::new(b * TOTAL_CHARS_LEN as u32, d_u32, d_u32),
-            )?;
-            batch.gemm_f16(
-                arena.view(eq_in_v7),
-                w.sheaf_equip.w_ev.view(),
-                None,
-                None,
-                arena.view(sheaf_ev),
-                GemmConfig::new(
-                    b * CHAR_EQUIP_SLOTS as u32,
-                    2 * d_u32,
-                    CHAR_EQUIP_IN_DIM as u32,
-                ),
-            )?;
-            batch.sheaf_equip_reduce_f16(
-                arena.view(sheaf_r_h),
-                arena.view(sheaf_ev),
-                arena.view(eq_present_v7),
-                arena.view(char_eq_proj),
-                b,
-                d_u32,
-            )?;
-
-            // Stage 3: R0-DeckCompiler (0 dispatches on cache hit / gathered cache!)
-            let (r0_zc_v, r0_zm_v, r0_zd_v, r0_zs_v, r0_bcast) = match (&w.r0_compiler, &r0_plan) {
-                (Some(_), R0ExecPlan::CacheHit(key)) => {
-                    let c = self.r0_cache.get(key).expect("verified cache hit");
-                    (
-                        Some(c.z_char.view()),
-                        Some(c.z_matchup.view()),
-                        Some(c.z_deck.view()),
-                        Some(c.z_speed.view()),
-                        true,
-                    )
-                }
-                (Some(_), R0ExecPlan::GatheredCache(_)) => {
-                    let (zc, zm, zd, zs) = r0_gathered.expect("allocated");
-                    (
-                        Some(arena.view(zc)),
-                        Some(arena.view(zm)),
-                        Some(arena.view(zd)),
-                        Some(arena.view(zs)),
-                        false,
-                    )
-                }
-                (Some(r0_w), R0ExecPlan::CacheMiss { entry, .. }) => {
-                    let sc = r0_scratch.expect("allocated");
-                    Self::encode_r0_deck_compiler(
-                        batch,
-                        arena,
-                        w,
-                        r0_w,
-                        in_tok,
-                        NUM_ENTITY_TOKENS as u32,
-                        sc,
-                        d_u32,
-                        vocab_clamped,
-                        entry.z_char.view(),
-                        entry.z_matchup.view(),
-                        entry.z_deck.view(),
-                        entry.z_speed.view(),
-                    )?;
-                    (
-                        Some(entry.z_char.view()),
-                        Some(entry.z_matchup.view()),
-                        Some(entry.z_deck.view()),
-                        Some(entry.z_speed.view()),
-                        true,
-                    )
-                }
-                (Some(r0_w), R0ExecPlan::BatchArena) => {
-                    let sc = r0_scratch.expect("allocated");
-                    let zc = sc.r0_zc_arena.expect("allocated");
-                    let zm = sc.r0_zm_arena.expect("allocated");
-                    let zd = sc.r0_zd_arena.expect("allocated");
-                    let zs = sc.r0_zs_arena.expect("allocated");
-                    Self::encode_r0_deck_compiler(
-                        batch,
-                        arena,
-                        w,
-                        r0_w,
-                        in_tok,
-                        NUM_ENTITY_TOKENS as u32,
-                        sc,
-                        d_u32,
-                        vocab_clamped,
-                        arena.view(zc),
-                        arena.view(zm),
-                        arena.view(zd),
-                        arena.view(zs),
-                    )?;
-                    (
-                        Some(arena.view(zc)),
-                        Some(arena.view(zm)),
-                        Some(arena.view(zd)),
-                        Some(arena.view(zs)),
-                        false,
-                    )
-                }
-                _ => (None, None, None, None, false),
-            };
-
-            // Stage 4: Split Core 32 + Ctx 64 + R0 injection (0..6, 30, 31)
-            let split_core_dst = match (attnres_bank, w.full_bus96.is_some()) {
-                (Some(bank), false) => arena.subview(bank, 0),
-                _ => arena.view(core_a),
-            };
-            batch.split_fuse_core_ctx_v9_f16(
-                arena.view(e_tok_raw),
-                arena.view(char_eq_proj),
-                arena.view(g_proj),
-                w.core_pos_emb_w.view(),
-                w.ctx_pos_emb_w.view(),
-                r0_zc_v,
-                r0_zm_v,
-                r0_zd_v,
-                split_core_dst,
-                arena.view(ctx_tok),
-                arena.view(ptr_ctx_raw),
-                b,
-                d_u32,
-                r0_bcast,
-            )?;
-
-            // Shared Context 64 RMSNorm (reused by both FullBus96Pass and cross_kv!)
-            batch.rmsnorm_f16(
-                arena.view(ctx_tok),
-                None,
-                None,
-                arena.view(ctx_norm),
-                None,
-                RmsNormConfig::new(b * CONTEXT_TOKENS as u32, d_u32),
-            )?;
-
-            // Stage 5: FullBus96 (`96 -> 32-ch -> Core 32`)
-            let core_init_view = if let Some(ref bus) = w.full_bus96 {
-                let (v_core, v_ctx, gate_l, read) = bus_scratch.expect("allocated");
-                let d_bus_u32 = bus.d_bus as u32;
-                let bus_prod = w.bus_prod.as_ref().expect("loaded");
-                let bus_cons = w.bus_cons.as_ref().expect("loaded");
-                let bus_dst =
-                    attnres_bank.map_or_else(|| arena.view(core_b), |bank| arena.subview(bank, 0));
-                batch.rmsnorm_f16(
-                    arena.view(core_a),
-                    None,
-                    None,
-                    arena.view(h_norm),
-                    None,
-                    RmsNormConfig::new(core_rows, d_u32),
                 )?;
-                batch.gemm_f16(
-                    arena.view(h_norm),
-                    bus.bus_in_w.view(),
-                    None,
-                    None,
-                    arena.view(v_core),
-                    GemmConfig::new(core_rows, d_bus_u32, d_u32),
+                batch.pack_global_and_equip_v7_f16(
+                    arena.view(in_obs),
+                    arena.view(in_eq),
+                    w.dense_to_vocab.view(),
+                    w.id_emb_w.view(),
+                    w.equip_slot_emb_w.view(),
+                    w.gts_sem.view(),
+                    arena.view(g_feat),
+                    arena.view(eq_in_v7),
+                    arena.view(eq_present_v7),
+                    b,
+                    DENSE_VOCAB_SIZE as u32,
+                    vocab_clamped,
                 )?;
+
+                // Stage 2: Global + Token projections + SheafEquipRestriction
                 batch.gemm_f16(
-                    arena.view(ctx_norm),
-                    bus.bus_in_w.view(),
+                    arena.view(g_feat),
+                    w.global_fc_w.view(),
+                    Some(w.global_fc_b.view()),
                     None,
-                    None,
-                    arena.view(v_ctx),
-                    GemmConfig::new(b * CONTEXT_TOKENS as u32, d_bus_u32, d_u32),
-                )?;
-                batch.gemm_f16(
-                    arena.view(h_norm),
-                    bus.bus_gate_w.view(),
-                    Some(bus.bus_gate_b.view()),
-                    None,
-                    arena.view(gate_l),
+                    arena.view(g_lin),
                     GemmConfig {
-                        m: core_rows,
-                        n: GTS_BUS_DIM as u32,
-                        k: d_u32,
+                        m: b,
+                        n: d_u32,
+                        k: GLOBAL_FEAT_DIM as u32,
                         has_bias: true,
                         has_residual: false,
                         apply_relu_sq: false,
                     },
                 )?;
-                batch.full_bus96_incidence_pass_f16(
-                    arena.view(in_obs),
-                    arena.view(in_tok),
-                    w.dense_to_vocab.view(),
-                    bus_prod.view(),
-                    bus_cons.view(),
-                    arena.view(v_core),
-                    arena.view(v_ctx),
-                    bus.prio_96.view(),
-                    arena.view(gate_l),
-                    arena.view(read),
-                    b,
-                    d_bus_u32,
-                    DENSE_VOCAB_SIZE as u32,
-                    vocab_clamped,
+                batch.rmsnorm_f16(
+                    arena.view(g_lin),
+                    None,
+                    None,
+                    arena.view(g_proj),
+                    None,
+                    RmsNormConfig {
+                        apply_silu: true,
+                        ..RmsNormConfig::new(b, d_u32)
+                    },
                 )?;
                 batch.gemm_f16(
-                    arena.view(read),
-                    bus.bus_out_w.view(),
+                    arena.view(t_in),
+                    w.token_fc_w_padded.view(),
                     None,
-                    Some(arena.view(core_a)),
-                    bus_dst,
+                    None,
+                    arena.view(tok_lin),
+                    GemmConfig::new(
+                        b * NUM_ENTITY_TOKENS as u32,
+                        d_u32,
+                        TOKEN_IN_PADDED_DIM as u32,
+                    ),
+                )?;
+                batch.rmsnorm_f16(
+                    arena.view(tok_lin),
+                    None,
+                    None,
+                    arena.view(e_tok_raw),
+                    None,
+                    RmsNormConfig {
+                        apply_silu: true,
+                        ..RmsNormConfig::new(b * NUM_ENTITY_TOKENS as u32, d_u32)
+                    },
+                )?;
+
+                batch.gather_chars_f16(arena.view(e_tok_raw), arena.view(h_chars), b, d_u32)?;
+                batch.gemm_f16(
+                    arena.view(h_chars),
+                    w.sheaf_equip.w_r_h.view(),
+                    None,
+                    None,
+                    arena.view(sheaf_r_h),
+                    GemmConfig::new(b * TOTAL_CHARS_LEN as u32, d_u32, d_u32),
+                )?;
+                batch.gemm_f16(
+                    arena.view(eq_in_v7),
+                    w.sheaf_equip.w_ev.view(),
+                    None,
+                    None,
+                    arena.view(sheaf_ev),
+                    GemmConfig::new(
+                        b * CHAR_EQUIP_SLOTS as u32,
+                        2 * d_u32,
+                        CHAR_EQUIP_IN_DIM as u32,
+                    ),
+                )?;
+                batch.sheaf_equip_reduce_f16(
+                    arena.view(sheaf_r_h),
+                    arena.view(sheaf_ev),
+                    arena.view(eq_present_v7),
+                    arena.view(char_eq_proj),
+                    b,
+                    d_u32,
+                )?;
+
+                // Stage 3: R0-DeckCompiler (0 dispatches on cache hit / gathered cache!)
+                let (r0_zc_v, r0_zm_v, r0_zd_v, r0_zs_v, r0_bcast) =
+                    match (&w.r0_compiler, &r0_plan) {
+                        (Some(_), R0ExecPlan::CacheHit(slot)) => {
+                            let (zc, zm, zd, zs) = self
+                                .r0_slab
+                                .as_ref()
+                                .expect("r0_slab allocated")
+                                .views(*slot)?;
+                            (Some(zc), Some(zm), Some(zd), Some(zs), true)
+                        }
+                        (Some(_), R0ExecPlan::GatheredCache(_)) => {
+                            let (zc, zm, zd, zs) = r0_gathered.expect("allocated");
+                            (
+                                Some(arena.view(zc)),
+                                Some(arena.view(zm)),
+                                Some(arena.view(zd)),
+                                Some(arena.view(zs)),
+                                false,
+                            )
+                        }
+                        (Some(r0_w), R0ExecPlan::CacheMiss { slot, .. }) => {
+                            let sc = r0_scratch.expect("allocated");
+                            let (zc, zm, zd, zs) = self
+                                .r0_slab
+                                .as_ref()
+                                .expect("r0_slab allocated")
+                                .views(*slot)?;
+                            Self::encode_r0_deck_compiler(
+                                batch,
+                                arena,
+                                w,
+                                r0_w,
+                                in_tok,
+                                NUM_ENTITY_TOKENS as u32,
+                                sc,
+                                d_u32,
+                                vocab_clamped,
+                                zc,
+                                zm,
+                                zd,
+                                zs,
+                            )?;
+                            (Some(zc), Some(zm), Some(zd), Some(zs), true)
+                        }
+                        (Some(r0_w), R0ExecPlan::BatchArena) => {
+                            let sc = r0_scratch.expect("allocated");
+                            let zc = sc.r0_zc_arena.expect("allocated");
+                            let zm = sc.r0_zm_arena.expect("allocated");
+                            let zd = sc.r0_zd_arena.expect("allocated");
+                            let zs = sc.r0_zs_arena.expect("allocated");
+                            Self::encode_r0_deck_compiler(
+                                batch,
+                                arena,
+                                w,
+                                r0_w,
+                                in_tok,
+                                NUM_ENTITY_TOKENS as u32,
+                                sc,
+                                d_u32,
+                                vocab_clamped,
+                                arena.view(zc),
+                                arena.view(zm),
+                                arena.view(zd),
+                                arena.view(zs),
+                            )?;
+                            (
+                                Some(arena.view(zc)),
+                                Some(arena.view(zm)),
+                                Some(arena.view(zd)),
+                                Some(arena.view(zs)),
+                                false,
+                            )
+                        }
+                        _ => (None, None, None, None, false),
+                    };
+
+                // Stage 4: Split Core 32 + Ctx 64 + R0 injection (0..6, 30, 31)
+                let split_core_dst = match (attnres_bank, w.full_bus96.is_some()) {
+                    (Some(bank), false) => arena.subview(bank, 0),
+                    _ => arena.view(core_a),
+                };
+                batch.split_fuse_core_ctx_v9_f16(
+                    arena.view(e_tok_raw),
+                    arena.view(char_eq_proj),
+                    arena.view(g_proj),
+                    w.core_pos_emb_w.view(),
+                    w.ctx_pos_emb_w.view(),
+                    r0_zc_v,
+                    r0_zm_v,
+                    r0_zd_v,
+                    split_core_dst,
+                    arena.view(ctx_tok),
+                    arena.view(ptr_ctx_raw),
+                    b,
+                    d_u32,
+                    r0_bcast,
+                )?;
+
+                // Shared Context 64 RMSNorm (reused by both FullBus96Pass and cross_kv!)
+                batch.rmsnorm_f16(
+                    arena.view(ctx_tok),
+                    None,
+                    None,
+                    arena.view(ctx_norm),
+                    None,
+                    RmsNormConfig::new(b * CONTEXT_TOKENS as u32, d_u32),
+                )?;
+
+                // Stage 5: FullBus96 (`96 -> 32-ch -> Core 32`)
+                let core_init_view = if let Some(ref bus) = w.full_bus96 {
+                    let (v_core, v_ctx, gate_l, read) = bus_scratch.expect("allocated");
+                    let d_bus_u32 = bus.d_bus as u32;
+                    let bus_prod = w.bus_prod.as_ref().expect("loaded");
+                    let bus_cons = w.bus_cons.as_ref().expect("loaded");
+                    let bus_dst = attnres_bank
+                        .map_or_else(|| arena.view(core_b), |bank| arena.subview(bank, 0));
+                    batch.rmsnorm_f16(
+                        arena.view(core_a),
+                        None,
+                        None,
+                        arena.view(h_norm),
+                        None,
+                        RmsNormConfig::new(core_rows, d_u32),
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(h_norm),
+                        bus.bus_in_w.view(),
+                        None,
+                        None,
+                        arena.view(v_core),
+                        GemmConfig::new(core_rows, d_bus_u32, d_u32),
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(ctx_norm),
+                        bus.bus_in_w.view(),
+                        None,
+                        None,
+                        arena.view(v_ctx),
+                        GemmConfig::new(b * CONTEXT_TOKENS as u32, d_bus_u32, d_u32),
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(h_norm),
+                        bus.bus_gate_w.view(),
+                        Some(bus.bus_gate_b.view()),
+                        None,
+                        arena.view(gate_l),
+                        GemmConfig {
+                            m: core_rows,
+                            n: GTS_BUS_DIM as u32,
+                            k: d_u32,
+                            has_bias: true,
+                            has_residual: false,
+                            apply_relu_sq: false,
+                        },
+                    )?;
+                    batch.full_bus96_incidence_pass_f16(
+                        arena.view(in_obs),
+                        arena.view(in_tok),
+                        w.dense_to_vocab.view(),
+                        bus_prod.view(),
+                        bus_cons.view(),
+                        arena.view(v_core),
+                        arena.view(v_ctx),
+                        bus.prio_96.view(),
+                        arena.view(gate_l),
+                        arena.view(read),
+                        b,
+                        d_bus_u32,
+                        DENSE_VOCAB_SIZE as u32,
+                        vocab_clamped,
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(read),
+                        bus.bus_out_w.view(),
+                        None,
+                        Some(arena.view(core_a)),
+                        bus_dst,
+                        GemmConfig {
+                            m: core_rows,
+                            n: d_u32,
+                            k: d_bus_u32,
+                            has_bias: false,
+                            has_residual: true,
+                            apply_relu_sq: false,
+                        },
+                    )?;
+                    bus_dst
+                } else {
+                    split_core_dst
+                };
+
+                // Stage 6: ADT([GLOBAL_CLS, z_speed]) -> per-layer FFN modulations
+                if let (Some(adt_w), Some(mods_sl)) = (&w.adt, ffn_mods_slice) {
+                    batch.adt_compute_mods_v9_f16(
+                        core_init_view,
+                        r0_zs_v,
+                        adt_w.router_w.view(),
+                        adt_w.router_b.view(),
+                        adt_w.mod_fused_w.view(),
+                        arena.view(mods_sl),
+                        b,
+                        d_u32,
+                        adt_w.n_modes as u32,
+                        n_layers as u32,
+                        r0_bcast,
+                    )?;
+                }
+
+                // Shared Context 64 K/V projection
+                batch.gemm_f16(
+                    arena.view(ctx_norm),
+                    w.cross_kv_w.view(),
+                    None,
+                    None,
+                    arena.view(cross_kv_out),
+                    GemmConfig::new(b * CONTEXT_TOKENS as u32, 2 * d_u32, d_u32),
+                )?;
+                let k_ctx_view = arena.subview(cross_kv_out, 0);
+                let v_ctx_view = arena.subview(cross_kv_out, d_bytes);
+
+                // Stage 7: L HybridBlocks (`layer_schedule_v9` + optional Kimi Block-Delta AttnRes)
+                let final_core_view =
+                    if let (Some(bank), Some(ar_w)) = (attnres_bank, &w.block_attnres) {
+                        let mut completed_count = 1usize;
+                        let mut has_cur = false;
+                        for (layer_idx, blk) in w.blocks.iter().enumerate() {
+                            let h_in_view = if layer_idx == 0 {
+                                arena.subview(bank, 0)
+                            } else {
+                                if layer_idx % ar_w.group_size == 0 && has_cur {
+                                    completed_count += 1;
+                                    has_cur = false;
+                                }
+                                let num_sources = completed_count + usize::from(has_cur);
+                                batch.block_attnres_aggregate_f16(
+                                    arena.view(bank),
+                                    ar_w.depth_queries.view(),
+                                    arena.view(core_a),
+                                    core_rows,
+                                    d_u32,
+                                    num_sources as u32,
+                                    (layer_idx - 1) as u32,
+                                )?;
+                                arena.view(core_a)
+                            };
+
+                            let mut cur_v = h_in_view;
+                            let mut use_b = true;
+                            if let Some(ref ca) = blk.cross {
+                                let dst_slice = if use_b { core_b } else { core_a };
+                                use_b = !use_b;
+                                batch.rmsnorm_f16(
+                                    cur_v,
+                                    None,
+                                    None,
+                                    arena.view(h_norm),
+                                    None,
+                                    RmsNormConfig::new(core_rows, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    ca.cross_q.view(),
+                                    None,
+                                    None,
+                                    arena.view(qkv_buf),
+                                    GemmConfig::new(core_rows, d_u32, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    ca.cross_gate.view(),
+                                    None,
+                                    None,
+                                    arena.view(gate_buf),
+                                    GemmConfig::new(core_rows, h_u32, d_u32),
+                                )?;
+                                batch.sdpa_qknorm_f16(
+                                    arena.view(qkv_buf),
+                                    k_ctx_view,
+                                    v_ctx_view,
+                                    Some(arena.view(ctx_bias)),
+                                    Some(arena.view(gate_buf)),
+                                    arena.view(attn_out),
+                                    SdpaConfig {
+                                        batch: b,
+                                        seq_q: CORE_TOKENS as u32,
+                                        seq_k: CONTEXT_TOKENS as u32,
+                                        n_heads: h_u32,
+                                        d_head,
+                                        q_row_stride: d_u32,
+                                        k_row_stride: 2 * d_u32,
+                                        v_row_stride: 2 * d_u32,
+                                        o_row_stride: d_u32,
+                                        scale: (d_head as f32).sqrt().recip(),
+                                        eps: 1e-5,
+                                        apply_qk_norm: true,
+                                        mask_mode: SdpaMaskMode::Mask1D,
+                                        apply_qwen_gate: true,
+                                    },
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(attn_out),
+                                    ca.cross_o.view(),
+                                    None,
+                                    Some(cur_v),
+                                    arena.view(dst_slice),
+                                    GemmConfig {
+                                        m: core_rows,
+                                        n: d_u32,
+                                        k: d_u32,
+                                        has_bias: false,
+                                        has_residual: true,
+                                        apply_relu_sq: false,
+                                    },
+                                )?;
+                                cur_v = arena.view(dst_slice);
+                            }
+                            if let Some(ref sa) = blk.self_attn {
+                                let dst_slice = if use_b { core_b } else { core_a };
+                                batch.rmsnorm_f16(
+                                    cur_v,
+                                    None,
+                                    None,
+                                    arena.view(h_norm),
+                                    None,
+                                    RmsNormConfig::new(core_rows, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    sa.qkv.view(),
+                                    None,
+                                    None,
+                                    arena.view(qkv_buf),
+                                    GemmConfig::new(core_rows, 3 * d_u32, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    sa.self_gate.view(),
+                                    None,
+                                    None,
+                                    arena.view(gate_buf),
+                                    GemmConfig::new(core_rows, h_u32, d_u32),
+                                )?;
+                                batch.sdpa_qknorm_f16(
+                                    arena.subview(qkv_buf, 0),
+                                    arena.subview(qkv_buf, d_bytes),
+                                    arena.subview(qkv_buf, 2 * d_bytes),
+                                    None,
+                                    Some(arena.view(gate_buf)),
+                                    arena.view(attn_out),
+                                    SdpaConfig {
+                                        batch: b,
+                                        seq_q: CORE_TOKENS as u32,
+                                        seq_k: CORE_TOKENS as u32,
+                                        n_heads: h_u32,
+                                        d_head,
+                                        q_row_stride: 3 * d_u32,
+                                        k_row_stride: 3 * d_u32,
+                                        v_row_stride: 3 * d_u32,
+                                        o_row_stride: d_u32,
+                                        scale: (d_head as f32).sqrt().recip(),
+                                        eps: 1e-5,
+                                        apply_qk_norm: true,
+                                        mask_mode: SdpaMaskMode::None,
+                                        apply_qwen_gate: true,
+                                    },
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(attn_out),
+                                    sa.o_proj.view(),
+                                    None,
+                                    Some(cur_v),
+                                    arena.view(dst_slice),
+                                    GemmConfig {
+                                        m: core_rows,
+                                        n: d_u32,
+                                        k: d_u32,
+                                        has_bias: false,
+                                        has_residual: true,
+                                        apply_relu_sq: false,
+                                    },
+                                )?;
+                                cur_v = arena.view(dst_slice);
+                            }
+
+                            let ffn_dst = arena.subview(bank, completed_count * slot_stride_bytes);
+                            Self::encode_block_ffn(
+                                batch,
+                                arena,
+                                &blk.ffn,
+                                cur_v,
+                                ffn_dst,
+                                h_norm,
+                                ff_buf1,
+                                ff_buf2,
+                                attn_out,
+                                ffn_mods_slice,
+                                b,
+                                core_rows,
+                                d_u32,
+                                layer_idx as u32,
+                            )?;
+                            has_cur = true;
+                        }
+                        let final_sources = completed_count + usize::from(has_cur);
+                        batch.block_attnres_aggregate_f16(
+                            arena.view(bank),
+                            ar_w.out_query.view(),
+                            arena.view(core_a),
+                            core_rows,
+                            d_u32,
+                            final_sources as u32,
+                            0,
+                        )?;
+                        arena.view(core_a)
+                    } else {
+                        let (mut cur_core, mut nxt_core) = if w.full_bus96.is_some() {
+                            (core_b, core_a)
+                        } else {
+                            (core_a, core_b)
+                        };
+                        for (layer_idx, blk) in w.blocks.iter().enumerate() {
+                            if let Some(ref ca) = blk.cross {
+                                batch.rmsnorm_f16(
+                                    arena.view(cur_core),
+                                    None,
+                                    None,
+                                    arena.view(h_norm),
+                                    None,
+                                    RmsNormConfig::new(core_rows, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    ca.cross_q.view(),
+                                    None,
+                                    None,
+                                    arena.view(qkv_buf),
+                                    GemmConfig::new(core_rows, d_u32, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    ca.cross_gate.view(),
+                                    None,
+                                    None,
+                                    arena.view(gate_buf),
+                                    GemmConfig::new(core_rows, h_u32, d_u32),
+                                )?;
+                                batch.sdpa_qknorm_f16(
+                                    arena.view(qkv_buf),
+                                    k_ctx_view,
+                                    v_ctx_view,
+                                    Some(arena.view(ctx_bias)),
+                                    Some(arena.view(gate_buf)),
+                                    arena.view(attn_out),
+                                    SdpaConfig {
+                                        batch: b,
+                                        seq_q: CORE_TOKENS as u32,
+                                        seq_k: CONTEXT_TOKENS as u32,
+                                        n_heads: h_u32,
+                                        d_head,
+                                        q_row_stride: d_u32,
+                                        k_row_stride: 2 * d_u32,
+                                        v_row_stride: 2 * d_u32,
+                                        o_row_stride: d_u32,
+                                        scale: (d_head as f32).sqrt().recip(),
+                                        eps: 1e-5,
+                                        apply_qk_norm: true,
+                                        mask_mode: SdpaMaskMode::Mask1D,
+                                        apply_qwen_gate: true,
+                                    },
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(attn_out),
+                                    ca.cross_o.view(),
+                                    None,
+                                    Some(arena.view(cur_core)),
+                                    arena.view(nxt_core),
+                                    GemmConfig {
+                                        m: core_rows,
+                                        n: d_u32,
+                                        k: d_u32,
+                                        has_bias: false,
+                                        has_residual: true,
+                                        apply_relu_sq: false,
+                                    },
+                                )?;
+                                std::mem::swap(&mut cur_core, &mut nxt_core);
+                            }
+                            if let Some(ref sa) = blk.self_attn {
+                                batch.rmsnorm_f16(
+                                    arena.view(cur_core),
+                                    None,
+                                    None,
+                                    arena.view(h_norm),
+                                    None,
+                                    RmsNormConfig::new(core_rows, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    sa.qkv.view(),
+                                    None,
+                                    None,
+                                    arena.view(qkv_buf),
+                                    GemmConfig::new(core_rows, 3 * d_u32, d_u32),
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(h_norm),
+                                    sa.self_gate.view(),
+                                    None,
+                                    None,
+                                    arena.view(gate_buf),
+                                    GemmConfig::new(core_rows, h_u32, d_u32),
+                                )?;
+                                batch.sdpa_qknorm_f16(
+                                    arena.subview(qkv_buf, 0),
+                                    arena.subview(qkv_buf, d_bytes),
+                                    arena.subview(qkv_buf, 2 * d_bytes),
+                                    None,
+                                    Some(arena.view(gate_buf)),
+                                    arena.view(attn_out),
+                                    SdpaConfig {
+                                        batch: b,
+                                        seq_q: CORE_TOKENS as u32,
+                                        seq_k: CORE_TOKENS as u32,
+                                        n_heads: h_u32,
+                                        d_head,
+                                        q_row_stride: 3 * d_u32,
+                                        k_row_stride: 3 * d_u32,
+                                        v_row_stride: 3 * d_u32,
+                                        o_row_stride: d_u32,
+                                        scale: (d_head as f32).sqrt().recip(),
+                                        eps: 1e-5,
+                                        apply_qk_norm: true,
+                                        mask_mode: SdpaMaskMode::None,
+                                        apply_qwen_gate: true,
+                                    },
+                                )?;
+                                batch.gemm_f16(
+                                    arena.view(attn_out),
+                                    sa.o_proj.view(),
+                                    None,
+                                    Some(arena.view(cur_core)),
+                                    arena.view(nxt_core),
+                                    GemmConfig {
+                                        m: core_rows,
+                                        n: d_u32,
+                                        k: d_u32,
+                                        has_bias: false,
+                                        has_residual: true,
+                                        apply_relu_sq: false,
+                                    },
+                                )?;
+                                std::mem::swap(&mut cur_core, &mut nxt_core);
+                            }
+                            Self::encode_block_ffn(
+                                batch,
+                                arena,
+                                &blk.ffn,
+                                arena.view(cur_core),
+                                arena.view(nxt_core),
+                                h_norm,
+                                ff_buf1,
+                                ff_buf2,
+                                attn_out,
+                                ffn_mods_slice,
+                                b,
+                                core_rows,
+                                d_u32,
+                                layer_idx as u32,
+                            )?;
+                            std::mem::swap(&mut cur_core, &mut nxt_core);
+                        }
+                        arena.view(cur_core)
+                    };
+
+                // Stage 8: Reused-KV [9]x32 pointer cross-attention
+                let ptr_rows = b * PTR_CTX_LEN as u32;
+                batch.rmsnorm_f16(
+                    arena.view(ptr_ctx_raw),
+                    None,
+                    None,
+                    arena.view(h_norm),
+                    None,
+                    RmsNormConfig::new(ptr_rows, d_u32),
+                )?;
+                batch.gemm_f16(
+                    arena.view(h_norm),
+                    w.ptr_ctx_q_w.view(),
+                    None,
+                    None,
+                    arena.view(ff_buf1),
+                    GemmConfig::new(ptr_rows, d_u32, d_u32),
+                )?;
+                batch.gemm_f16(
+                    arena.view(h_norm),
+                    w.ptr_ctx_gate_w.view(),
+                    None,
+                    None,
+                    arena.view(gate_buf),
+                    GemmConfig::new(ptr_rows, h_u32, d_u32),
+                )?;
+                batch.sdpa_qknorm_f16(
+                    arena.view(ff_buf1),
+                    arena.subview(qkv_buf, d_bytes),
+                    arena.subview(qkv_buf, 2 * d_bytes),
+                    None,
+                    Some(arena.view(gate_buf)),
+                    arena.view(attn_out),
+                    SdpaConfig {
+                        batch: b,
+                        seq_q: PTR_CTX_LEN as u32,
+                        seq_k: CORE_TOKENS as u32,
+                        n_heads: h_u32,
+                        d_head,
+                        q_row_stride: d_u32,
+                        k_row_stride: 3 * d_u32,
+                        v_row_stride: 3 * d_u32,
+                        o_row_stride: d_u32,
+                        scale: (d_head as f32).sqrt().recip(),
+                        eps: 1e-5,
+                        apply_qk_norm: true,
+                        mask_mode: SdpaMaskMode::None,
+                        apply_qwen_gate: true,
+                    },
+                )?;
+                batch.gemm_f16(
+                    arena.view(attn_out),
+                    w.ptr_ctx_o_w.view(),
+                    None,
+                    Some(arena.view(ptr_ctx_raw)),
+                    arena.view(ptr_ctx),
                     GemmConfig {
-                        m: core_rows,
+                        m: ptr_rows,
                         n: d_u32,
-                        k: d_bus_u32,
+                        k: d_u32,
                         has_bias: false,
                         has_residual: true,
                         apply_relu_sq: false,
                     },
                 )?;
-                bus_dst
-            } else {
-                split_core_dst
-            };
 
-            // Stage 6: ADT([GLOBAL_CLS, z_speed]) -> per-layer FFN modulations
-            if let (Some(adt_w), Some(mods_sl)) = (&w.adt, ffn_mods_slice) {
-                batch.adt_compute_mods_v9_f16(
-                    core_init_view,
-                    r0_zs_v,
-                    adt_w.router_w.view(),
-                    adt_w.router_b.view(),
-                    adt_w.mod_fused_w.view(),
-                    arena.view(mods_sl),
+                // Stage 9: Context pooling + optional actor_h3
+                batch.pool_ctx_cat_f16(
+                    final_core_view,
+                    arena.view(core_live),
+                    arena.view(g_proj),
+                    arena.view(ctx_in),
                     b,
                     d_u32,
-                    adt_w.n_modes as u32,
-                    n_layers as u32,
-                    r0_bcast,
                 )?;
-            }
-
-            // Shared Context 64 K/V projection
-            batch.gemm_f16(
-                arena.view(ctx_norm),
-                w.cross_kv_w.view(),
-                None,
-                None,
-                arena.view(cross_kv_out),
-                GemmConfig::new(b * CONTEXT_TOKENS as u32, 2 * d_u32, d_u32),
-            )?;
-            let k_ctx_view = arena.subview(cross_kv_out, 0);
-            let v_ctx_view = arena.subview(cross_kv_out, d_bytes);
-
-            // Stage 7: L HybridBlocks (`layer_schedule_v9` + optional Kimi Block-Delta AttnRes)
-            let final_core_view = if let (Some(bank), Some(ar_w)) = (attnres_bank, &w.block_attnres)
-            {
-                let mut completed_count = 1usize;
-                let mut has_cur = false;
-                for (layer_idx, blk) in w.blocks.iter().enumerate() {
-                    let h_in_view = if layer_idx == 0 {
-                        arena.subview(bank, 0)
-                    } else {
-                        if layer_idx % ar_w.group_size == 0 && has_cur {
-                            completed_count += 1;
-                            has_cur = false;
-                        }
-                        let num_sources = completed_count + usize::from(has_cur);
-                        batch.block_attnres_aggregate_f16(
-                            arena.view(bank),
-                            ar_w.depth_queries.view(),
-                            arena.view(core_a),
-                            core_rows,
-                            d_u32,
-                            num_sources as u32,
-                            (layer_idx - 1) as u32,
-                        )?;
-                        arena.view(core_a)
-                    };
-
-                    let mut cur_v = h_in_view;
-                    let mut use_b = true;
-                    if let Some(ref ca) = blk.cross {
-                        let dst_slice = if use_b { core_b } else { core_a };
-                        use_b = !use_b;
-                        batch.rmsnorm_f16(
-                            cur_v,
-                            None,
-                            None,
-                            arena.view(h_norm),
-                            None,
-                            RmsNormConfig::new(core_rows, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            ca.cross_q.view(),
-                            None,
-                            None,
-                            arena.view(qkv_buf),
-                            GemmConfig::new(core_rows, d_u32, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            ca.cross_gate.view(),
-                            None,
-                            None,
-                            arena.view(gate_buf),
-                            GemmConfig::new(core_rows, h_u32, d_u32),
-                        )?;
-                        batch.sdpa_qknorm_f16(
-                            arena.view(qkv_buf),
-                            k_ctx_view,
-                            v_ctx_view,
-                            Some(arena.view(ctx_bias)),
-                            Some(arena.view(gate_buf)),
-                            arena.view(attn_out),
-                            SdpaConfig {
-                                batch: b,
-                                seq_q: CORE_TOKENS as u32,
-                                seq_k: CONTEXT_TOKENS as u32,
-                                n_heads: h_u32,
-                                d_head,
-                                q_row_stride: d_u32,
-                                k_row_stride: 2 * d_u32,
-                                v_row_stride: 2 * d_u32,
-                                o_row_stride: d_u32,
-                                scale: (d_head as f32).sqrt().recip(),
-                                eps: 1e-5,
-                                apply_qk_norm: true,
-                                mask_mode: SdpaMaskMode::Mask1D,
-                                apply_qwen_gate: true,
-                            },
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(attn_out),
-                            ca.cross_o.view(),
-                            None,
-                            Some(cur_v),
-                            arena.view(dst_slice),
-                            GemmConfig {
-                                m: core_rows,
-                                n: d_u32,
-                                k: d_u32,
-                                has_bias: false,
-                                has_residual: true,
-                                apply_relu_sq: false,
-                            },
-                        )?;
-                        cur_v = arena.view(dst_slice);
-                    }
-                    if let Some(ref sa) = blk.self_attn {
-                        let dst_slice = if use_b { core_b } else { core_a };
-                        batch.rmsnorm_f16(
-                            cur_v,
-                            None,
-                            None,
-                            arena.view(h_norm),
-                            None,
-                            RmsNormConfig::new(core_rows, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            sa.qkv.view(),
-                            None,
-                            None,
-                            arena.view(qkv_buf),
-                            GemmConfig::new(core_rows, 3 * d_u32, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            sa.self_gate.view(),
-                            None,
-                            None,
-                            arena.view(gate_buf),
-                            GemmConfig::new(core_rows, h_u32, d_u32),
-                        )?;
-                        batch.sdpa_qknorm_f16(
-                            arena.subview(qkv_buf, 0),
-                            arena.subview(qkv_buf, d_bytes),
-                            arena.subview(qkv_buf, 2 * d_bytes),
-                            None,
-                            Some(arena.view(gate_buf)),
-                            arena.view(attn_out),
-                            SdpaConfig {
-                                batch: b,
-                                seq_q: CORE_TOKENS as u32,
-                                seq_k: CORE_TOKENS as u32,
-                                n_heads: h_u32,
-                                d_head,
-                                q_row_stride: 3 * d_u32,
-                                k_row_stride: 3 * d_u32,
-                                v_row_stride: 3 * d_u32,
-                                o_row_stride: d_u32,
-                                scale: (d_head as f32).sqrt().recip(),
-                                eps: 1e-5,
-                                apply_qk_norm: true,
-                                mask_mode: SdpaMaskMode::None,
-                                apply_qwen_gate: true,
-                            },
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(attn_out),
-                            sa.o_proj.view(),
-                            None,
-                            Some(cur_v),
-                            arena.view(dst_slice),
-                            GemmConfig {
-                                m: core_rows,
-                                n: d_u32,
-                                k: d_u32,
-                                has_bias: false,
-                                has_residual: true,
-                                apply_relu_sq: false,
-                            },
-                        )?;
-                        cur_v = arena.view(dst_slice);
-                    }
-
-                    let ffn_dst = arena.subview(bank, completed_count * slot_stride_bytes);
-                    Self::encode_block_ffn(
-                        batch,
-                        arena,
-                        &blk.ffn,
-                        cur_v,
-                        ffn_dst,
-                        h_norm,
-                        ff_buf1,
-                        ff_buf2,
-                        attn_out,
-                        ffn_mods_slice,
-                        b,
-                        core_rows,
-                        d_u32,
-                        layer_idx as u32,
-                    )?;
-                    has_cur = true;
-                }
-                let final_sources = completed_count + usize::from(has_cur);
-                batch.block_attnres_aggregate_f16(
-                    arena.view(bank),
-                    ar_w.out_query.view(),
-                    arena.view(core_a),
-                    core_rows,
-                    d_u32,
-                    final_sources as u32,
-                    0,
-                )?;
-                arena.view(core_a)
-            } else {
-                let (mut cur_core, mut nxt_core) = if w.full_bus96.is_some() {
-                    (core_b, core_a)
-                } else {
-                    (core_a, core_b)
-                };
-                for (layer_idx, blk) in w.blocks.iter().enumerate() {
-                    if let Some(ref ca) = blk.cross {
-                        batch.rmsnorm_f16(
-                            arena.view(cur_core),
-                            None,
-                            None,
-                            arena.view(h_norm),
-                            None,
-                            RmsNormConfig::new(core_rows, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            ca.cross_q.view(),
-                            None,
-                            None,
-                            arena.view(qkv_buf),
-                            GemmConfig::new(core_rows, d_u32, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            ca.cross_gate.view(),
-                            None,
-                            None,
-                            arena.view(gate_buf),
-                            GemmConfig::new(core_rows, h_u32, d_u32),
-                        )?;
-                        batch.sdpa_qknorm_f16(
-                            arena.view(qkv_buf),
-                            k_ctx_view,
-                            v_ctx_view,
-                            Some(arena.view(ctx_bias)),
-                            Some(arena.view(gate_buf)),
-                            arena.view(attn_out),
-                            SdpaConfig {
-                                batch: b,
-                                seq_q: CORE_TOKENS as u32,
-                                seq_k: CONTEXT_TOKENS as u32,
-                                n_heads: h_u32,
-                                d_head,
-                                q_row_stride: d_u32,
-                                k_row_stride: 2 * d_u32,
-                                v_row_stride: 2 * d_u32,
-                                o_row_stride: d_u32,
-                                scale: (d_head as f32).sqrt().recip(),
-                                eps: 1e-5,
-                                apply_qk_norm: true,
-                                mask_mode: SdpaMaskMode::Mask1D,
-                                apply_qwen_gate: true,
-                            },
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(attn_out),
-                            ca.cross_o.view(),
-                            None,
-                            Some(arena.view(cur_core)),
-                            arena.view(nxt_core),
-                            GemmConfig {
-                                m: core_rows,
-                                n: d_u32,
-                                k: d_u32,
-                                has_bias: false,
-                                has_residual: true,
-                                apply_relu_sq: false,
-                            },
-                        )?;
-                        std::mem::swap(&mut cur_core, &mut nxt_core);
-                    }
-                    if let Some(ref sa) = blk.self_attn {
-                        batch.rmsnorm_f16(
-                            arena.view(cur_core),
-                            None,
-                            None,
-                            arena.view(h_norm),
-                            None,
-                            RmsNormConfig::new(core_rows, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            sa.qkv.view(),
-                            None,
-                            None,
-                            arena.view(qkv_buf),
-                            GemmConfig::new(core_rows, 3 * d_u32, d_u32),
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(h_norm),
-                            sa.self_gate.view(),
-                            None,
-                            None,
-                            arena.view(gate_buf),
-                            GemmConfig::new(core_rows, h_u32, d_u32),
-                        )?;
-                        batch.sdpa_qknorm_f16(
-                            arena.subview(qkv_buf, 0),
-                            arena.subview(qkv_buf, d_bytes),
-                            arena.subview(qkv_buf, 2 * d_bytes),
-                            None,
-                            Some(arena.view(gate_buf)),
-                            arena.view(attn_out),
-                            SdpaConfig {
-                                batch: b,
-                                seq_q: CORE_TOKENS as u32,
-                                seq_k: CORE_TOKENS as u32,
-                                n_heads: h_u32,
-                                d_head,
-                                q_row_stride: 3 * d_u32,
-                                k_row_stride: 3 * d_u32,
-                                v_row_stride: 3 * d_u32,
-                                o_row_stride: d_u32,
-                                scale: (d_head as f32).sqrt().recip(),
-                                eps: 1e-5,
-                                apply_qk_norm: true,
-                                mask_mode: SdpaMaskMode::None,
-                                apply_qwen_gate: true,
-                            },
-                        )?;
-                        batch.gemm_f16(
-                            arena.view(attn_out),
-                            sa.o_proj.view(),
-                            None,
-                            Some(arena.view(cur_core)),
-                            arena.view(nxt_core),
-                            GemmConfig {
-                                m: core_rows,
-                                n: d_u32,
-                                k: d_u32,
-                                has_bias: false,
-                                has_residual: true,
-                                apply_relu_sq: false,
-                            },
-                        )?;
-                        std::mem::swap(&mut cur_core, &mut nxt_core);
-                    }
-                    Self::encode_block_ffn(
-                        batch,
-                        arena,
-                        &blk.ffn,
-                        arena.view(cur_core),
-                        arena.view(nxt_core),
-                        h_norm,
-                        ff_buf1,
-                        ff_buf2,
-                        attn_out,
-                        ffn_mods_slice,
-                        b,
-                        core_rows,
-                        d_u32,
-                        layer_idx as u32,
-                    )?;
-                    std::mem::swap(&mut cur_core, &mut nxt_core);
-                }
-                arena.view(cur_core)
-            };
-
-            // Stage 8: Reused-KV [9]x32 pointer cross-attention
-            let ptr_rows = b * PTR_CTX_LEN as u32;
-            batch.rmsnorm_f16(
-                arena.view(ptr_ctx_raw),
-                None,
-                None,
-                arena.view(h_norm),
-                None,
-                RmsNormConfig::new(ptr_rows, d_u32),
-            )?;
-            batch.gemm_f16(
-                arena.view(h_norm),
-                w.ptr_ctx_q_w.view(),
-                None,
-                None,
-                arena.view(ff_buf1),
-                GemmConfig::new(ptr_rows, d_u32, d_u32),
-            )?;
-            batch.gemm_f16(
-                arena.view(h_norm),
-                w.ptr_ctx_gate_w.view(),
-                None,
-                None,
-                arena.view(gate_buf),
-                GemmConfig::new(ptr_rows, h_u32, d_u32),
-            )?;
-            batch.sdpa_qknorm_f16(
-                arena.view(ff_buf1),
-                arena.subview(qkv_buf, d_bytes),
-                arena.subview(qkv_buf, 2 * d_bytes),
-                None,
-                Some(arena.view(gate_buf)),
-                arena.view(attn_out),
-                SdpaConfig {
-                    batch: b,
-                    seq_q: PTR_CTX_LEN as u32,
-                    seq_k: CORE_TOKENS as u32,
-                    n_heads: h_u32,
-                    d_head,
-                    q_row_stride: d_u32,
-                    k_row_stride: 3 * d_u32,
-                    v_row_stride: 3 * d_u32,
-                    o_row_stride: d_u32,
-                    scale: (d_head as f32).sqrt().recip(),
-                    eps: 1e-5,
-                    apply_qk_norm: true,
-                    mask_mode: SdpaMaskMode::None,
-                    apply_qwen_gate: true,
-                },
-            )?;
-            batch.gemm_f16(
-                arena.view(attn_out),
-                w.ptr_ctx_o_w.view(),
-                None,
-                Some(arena.view(ptr_ctx_raw)),
-                arena.view(ptr_ctx),
-                GemmConfig {
-                    m: ptr_rows,
-                    n: d_u32,
-                    k: d_u32,
-                    has_bias: false,
-                    has_residual: true,
-                    apply_relu_sq: false,
-                },
-            )?;
-
-            // Stage 9: Context pooling + optional actor_h3
-            batch.pool_ctx_cat_f16(
-                final_core_view,
-                arena.view(core_live),
-                arena.view(g_proj),
-                arena.view(ctx_in),
-                b,
-                d_u32,
-            )?;
-            batch.gemm_f16(
-                arena.view(ctx_in),
-                w.ctx_fc_w.view(),
-                Some(w.ctx_fc_b.view()),
-                None,
-                arena.view(head_tmp1),
-                GemmConfig {
-                    m: b,
-                    n: d_u32,
-                    k: 3 * d_u32,
-                    has_bias: true,
-                    has_residual: false,
-                    apply_relu_sq: false,
-                },
-            )?;
-            batch.rmsnorm_f16(
-                arena.view(head_tmp1),
-                None,
-                None,
-                arena.view(ctx_a),
-                None,
-                RmsNormConfig {
-                    apply_silu: true,
-                    ..RmsNormConfig::new(b, d_u32)
-                },
-            )?;
-
-            let ctx_raw_slice = ctx_a;
-            let mut ctx_h3_slice = ctx_a;
-            if !w.actor_h3.is_empty() {
-                let mut cur_h = ctx_a;
-                for (bi, blk) in w.actor_h3.iter().enumerate() {
-                    batch.rmsnorm_f16(
-                        arena.view(cur_h),
-                        None,
-                        None,
-                        arena.view(head_tmp1),
-                        None,
-                        RmsNormConfig::new(b, d_u32),
-                    )?;
-                    batch.gemm_f16(
-                        arena.view(head_tmp1),
-                        blk.fc1.view(),
-                        None,
-                        None,
-                        arena.view(h3_tmp),
-                        GemmConfig {
-                            m: b,
-                            n: 2 * d_u32,
-                            k: d_u32,
-                            has_bias: false,
-                            has_residual: false,
-                            apply_relu_sq: true,
-                        },
-                    )?;
-                    let dst = if bi == 0 {
-                        ctx_b
-                    } else if cur_h == ctx_b {
-                        ctx_h3_alt
-                    } else {
-                        ctx_b
-                    };
-                    batch.gemm_f16(
-                        arena.view(h3_tmp),
-                        blk.fc2.view(),
-                        None,
-                        Some(arena.view(cur_h)),
-                        arena.view(dst),
-                        GemmConfig {
-                            m: b,
-                            n: d_u32,
-                            k: 2 * d_u32,
-                            has_bias: false,
-                            has_residual: true,
-                            apply_relu_sq: false,
-                        },
-                    )?;
-                    cur_h = dst;
-                }
-                ctx_h3_slice = cur_h;
-            }
-
-            // Stage 10: Policy + p_win + optional belief + optional oracle
-            batch.policy_ptr_proj32_f16(
-                final_core_view,
-                arena.view(ptr_ctx),
-                arena.view(ctx_h3_slice),
-                w.ptr32_w.view(),
-                arena.view(q_card),
-                arena.view(k_banks),
-                arena.view(sel_q),
-                arena.view(sel_k),
-                b,
-                d_u32,
-            )?;
-            batch.pointer_5bank_f16(
-                arena.view(q_card),
-                arena.view(k_banks),
-                arena.view(hand_bank_oh),
-                None,
-                arena.view(play_5bank),
-                Pointer5BankConfig {
-                    has_notarget: false,
-                    ..Pointer5BankConfig::new(b)
-                },
-            )?;
-            batch.policy_assemble_log_softmax_f32(
-                final_core_view,
-                arena.view(ctx_h3_slice),
-                w.policy_scalar_w.view(),
-                w.head_meta_b.view(),
-                arena.view(play_5bank),
-                arena.view(sel_q),
-                arena.view(sel_k),
-                arena.view(in_mask),
-                arena.view(out_lp),
-                b,
-                d_u32,
-                ptr_scale,
-            )?;
-
-            batch.gemm_f16(
-                arena.view(ctx_h3_slice),
-                w.pwin_fc1_w.view(),
-                Some(w.pwin_fc1_b.view()),
-                None,
-                arena.view(head_tmp1),
-                GemmConfig {
-                    m: b,
-                    n: d_pwin as u32,
-                    k: d_u32,
-                    has_bias: true,
-                    has_residual: false,
-                    apply_relu_sq: false,
-                },
-            )?;
-            batch.rmsnorm_f16(
-                arena.view(head_tmp1),
-                None,
-                None,
-                arena.view(head_tmp2),
-                None,
-                RmsNormConfig {
-                    apply_silu: true,
-                    ..RmsNormConfig::new(b, d_pwin as u32)
-                },
-            )?;
-            batch.linear_f16_to_f32_head(
-                arena.view(head_tmp2),
-                w.pwin_fc2_w.view(),
-                Some(w.pwin_fc2_b.view()),
-                arena.view(out_pwin),
-                b,
-                1,
-                d_pwin as u32,
-                true,
-            )?;
-
-            if let Some(bel_out) = out_belief {
                 batch.gemm_f16(
-                    arena.view(ctx_h3_slice),
-                    w.belief_fc1_w.view(),
-                    Some(w.belief_fc1_b.view()),
+                    arena.view(ctx_in),
+                    w.ctx_fc_w.view(),
+                    Some(w.ctx_fc_b.view()),
                     None,
                     arena.view(head_tmp1),
                     GemmConfig {
                         m: b,
                         n: d_u32,
+                        k: 3 * d_u32,
+                        has_bias: true,
+                        has_residual: false,
+                        apply_relu_sq: false,
+                    },
+                )?;
+                batch.rmsnorm_f16(
+                    arena.view(head_tmp1),
+                    None,
+                    None,
+                    arena.view(ctx_a),
+                    None,
+                    RmsNormConfig {
+                        apply_silu: true,
+                        ..RmsNormConfig::new(b, d_u32)
+                    },
+                )?;
+
+                let ctx_raw_slice = ctx_a;
+                let mut ctx_h3_slice = ctx_a;
+                if !w.actor_h3.is_empty() {
+                    let mut cur_h = ctx_a;
+                    for (bi, blk) in w.actor_h3.iter().enumerate() {
+                        batch.rmsnorm_f16(
+                            arena.view(cur_h),
+                            None,
+                            None,
+                            arena.view(head_tmp1),
+                            None,
+                            RmsNormConfig::new(b, d_u32),
+                        )?;
+                        batch.gemm_f16(
+                            arena.view(head_tmp1),
+                            blk.fc1.view(),
+                            None,
+                            None,
+                            arena.view(h3_tmp),
+                            GemmConfig {
+                                m: b,
+                                n: 2 * d_u32,
+                                k: d_u32,
+                                has_bias: false,
+                                has_residual: false,
+                                apply_relu_sq: true,
+                            },
+                        )?;
+                        let dst = if bi == 0 {
+                            ctx_b
+                        } else if cur_h == ctx_b {
+                            ctx_h3_alt
+                        } else {
+                            ctx_b
+                        };
+                        batch.gemm_f16(
+                            arena.view(h3_tmp),
+                            blk.fc2.view(),
+                            None,
+                            Some(arena.view(cur_h)),
+                            arena.view(dst),
+                            GemmConfig {
+                                m: b,
+                                n: d_u32,
+                                k: 2 * d_u32,
+                                has_bias: false,
+                                has_residual: true,
+                                apply_relu_sq: false,
+                            },
+                        )?;
+                        cur_h = dst;
+                    }
+                    ctx_h3_slice = cur_h;
+                }
+
+                // Stage 10: Policy + p_win + optional belief + optional oracle
+                batch.policy_ptr_proj32_f16(
+                    final_core_view,
+                    arena.view(ptr_ctx),
+                    arena.view(ctx_h3_slice),
+                    w.ptr32_w.view(),
+                    arena.view(q_card),
+                    arena.view(k_banks),
+                    arena.view(sel_q),
+                    arena.view(sel_k),
+                    b,
+                    d_u32,
+                )?;
+                batch.pointer_5bank_f16(
+                    arena.view(q_card),
+                    arena.view(k_banks),
+                    arena.view(hand_bank_oh),
+                    None,
+                    arena.view(play_5bank),
+                    Pointer5BankConfig {
+                        has_notarget: false,
+                        ..Pointer5BankConfig::new(b)
+                    },
+                )?;
+                batch.policy_assemble_log_softmax_f32(
+                    final_core_view,
+                    arena.view(ctx_h3_slice),
+                    w.policy_scalar_w.view(),
+                    w.head_meta_b.view(),
+                    arena.view(play_5bank),
+                    arena.view(sel_q),
+                    arena.view(sel_k),
+                    arena.view(in_mask),
+                    arena.view(out_lp),
+                    b,
+                    d_u32,
+                    ptr_scale,
+                )?;
+
+                batch.gemm_f16(
+                    arena.view(ctx_h3_slice),
+                    w.pwin_fc1_w.view(),
+                    Some(w.pwin_fc1_b.view()),
+                    None,
+                    arena.view(head_tmp1),
+                    GemmConfig {
+                        m: b,
+                        n: d_pwin as u32,
                         k: d_u32,
                         has_bias: true,
                         has_residual: false,
@@ -3248,138 +3374,187 @@ impl MetalRetaimV9 {
                     None,
                     RmsNormConfig {
                         apply_silu: true,
-                        ..RmsNormConfig::new(b, d_u32)
+                        ..RmsNormConfig::new(b, d_pwin as u32)
                     },
                 )?;
                 batch.linear_f16_to_f32_head(
                     arena.view(head_tmp2),
-                    w.belief_fc2_w.view(),
-                    Some(w.belief_fc2_b.view()),
-                    arena.view(bel_out),
+                    w.pwin_fc2_w.view(),
+                    Some(w.pwin_fc2_b.view()),
+                    arena.view(out_pwin),
                     b,
-                    priv_dim as u32,
-                    d_u32,
-                    false,
+                    1,
+                    d_pwin as u32,
+                    true,
                 )?;
-            }
 
-            if let (Some(priv_sl), Some(owin_out), Some(oracle_w)) =
-                (in_priv, out_owin, w.oracle.as_ref())
-            {
-                batch.concat_ctx_priv_f16(
-                    arena.view(ctx_raw_slice),
-                    arena.view(priv_sl),
-                    arena.view(critic_in),
-                    b,
-                    d_u32,
-                    priv_dim as u32,
-                )?;
-                batch.gemm_f16(
-                    arena.view(critic_in),
-                    oracle_w.critic_fc1_w.view(),
-                    Some(oracle_w.critic_fc1_b.view()),
-                    None,
-                    arena.view(head_tmp1),
-                    GemmConfig {
-                        m: b,
-                        n: d_u32,
-                        k: (d + priv_dim) as u32,
-                        has_bias: true,
-                        has_residual: false,
-                        apply_relu_sq: false,
-                    },
-                )?;
-                batch.rmsnorm_f16(
-                    arena.view(head_tmp1),
-                    None,
-                    None,
-                    arena.view(head_tmp2),
-                    None,
-                    RmsNormConfig {
-                        apply_silu: true,
-                        ..RmsNormConfig::new(b, d_u32)
-                    },
-                )?;
-                let mut v_cur = head_tmp2;
-                let mut v_nxt = ctx_b;
-                for blk in &oracle_w.critic_h3 {
-                    batch.rmsnorm_f16(
-                        arena.view(v_cur),
-                        None,
+                if let Some(bel_out) = out_belief {
+                    batch.gemm_f16(
+                        arena.view(ctx_h3_slice),
+                        w.belief_fc1_w.view(),
+                        Some(w.belief_fc1_b.view()),
                         None,
                         arena.view(head_tmp1),
-                        None,
-                        RmsNormConfig::new(b, d_u32),
-                    )?;
-                    batch.gemm_f16(
-                        arena.view(head_tmp1),
-                        blk.fc1.view(),
-                        None,
-                        None,
-                        arena.view(h3_tmp),
-                        GemmConfig {
-                            m: b,
-                            n: 2 * d_u32,
-                            k: d_u32,
-                            has_bias: false,
-                            has_residual: false,
-                            apply_relu_sq: true,
-                        },
-                    )?;
-                    batch.gemm_f16(
-                        arena.view(h3_tmp),
-                        blk.fc2.view(),
-                        None,
-                        Some(arena.view(v_cur)),
-                        arena.view(v_nxt),
                         GemmConfig {
                             m: b,
                             n: d_u32,
-                            k: 2 * d_u32,
-                            has_bias: false,
-                            has_residual: true,
+                            k: d_u32,
+                            has_bias: true,
+                            has_residual: false,
                             apply_relu_sq: false,
                         },
                     )?;
-                    std::mem::swap(&mut v_cur, &mut v_nxt);
+                    batch.rmsnorm_f16(
+                        arena.view(head_tmp1),
+                        None,
+                        None,
+                        arena.view(head_tmp2),
+                        None,
+                        RmsNormConfig {
+                            apply_silu: true,
+                            ..RmsNormConfig::new(b, d_u32)
+                        },
+                    )?;
+                    batch.linear_f16_to_f32_head(
+                        arena.view(head_tmp2),
+                        w.belief_fc2_w.view(),
+                        Some(w.belief_fc2_b.view()),
+                        arena.view(bel_out),
+                        b,
+                        priv_dim as u32,
+                        d_u32,
+                        false,
+                    )?;
                 }
-                batch.linear_f16_to_f32_head(
-                    arena.view(v_cur),
-                    oracle_w.critic_win_w.view(),
-                    Some(oracle_w.critic_win_b.view()),
-                    arena.view(owin_out),
-                    b,
-                    1,
-                    d_u32,
-                    true,
-                )?;
-            }
 
-            Ok(())
-        })?;
+                if let (Some(priv_sl), Some(owin_out), Some(oracle_w)) =
+                    (in_priv, out_owin, w.oracle.as_ref())
+                {
+                    batch.concat_ctx_priv_f16(
+                        arena.view(ctx_raw_slice),
+                        arena.view(priv_sl),
+                        arena.view(critic_in),
+                        b,
+                        d_u32,
+                        priv_dim as u32,
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(critic_in),
+                        oracle_w.critic_fc1_w.view(),
+                        Some(oracle_w.critic_fc1_b.view()),
+                        None,
+                        arena.view(head_tmp1),
+                        GemmConfig {
+                            m: b,
+                            n: d_u32,
+                            k: (d + priv_dim) as u32,
+                            has_bias: true,
+                            has_residual: false,
+                            apply_relu_sq: false,
+                        },
+                    )?;
+                    batch.rmsnorm_f16(
+                        arena.view(head_tmp1),
+                        None,
+                        None,
+                        arena.view(head_tmp2),
+                        None,
+                        RmsNormConfig {
+                            apply_silu: true,
+                            ..RmsNormConfig::new(b, d_u32)
+                        },
+                    )?;
+                    let mut v_cur = head_tmp2;
+                    let mut v_nxt = ctx_b;
+                    for blk in &oracle_w.critic_h3 {
+                        batch.rmsnorm_f16(
+                            arena.view(v_cur),
+                            None,
+                            None,
+                            arena.view(head_tmp1),
+                            None,
+                            RmsNormConfig::new(b, d_u32),
+                        )?;
+                        batch.gemm_f16(
+                            arena.view(head_tmp1),
+                            blk.fc1.view(),
+                            None,
+                            None,
+                            arena.view(h3_tmp),
+                            GemmConfig {
+                                m: b,
+                                n: 2 * d_u32,
+                                k: d_u32,
+                                has_bias: false,
+                                has_residual: false,
+                                apply_relu_sq: true,
+                            },
+                        )?;
+                        batch.gemm_f16(
+                            arena.view(h3_tmp),
+                            blk.fc2.view(),
+                            None,
+                            Some(arena.view(v_cur)),
+                            arena.view(v_nxt),
+                            GemmConfig {
+                                m: b,
+                                n: d_u32,
+                                k: 2 * d_u32,
+                                has_bias: false,
+                                has_residual: true,
+                                apply_relu_sq: false,
+                            },
+                        )?;
+                        std::mem::swap(&mut v_cur, &mut v_nxt);
+                    }
+                    batch.linear_f16_to_f32_head(
+                        arena.view(v_cur),
+                        oracle_w.critic_win_w.view(),
+                        Some(oracle_w.critic_win_b.view()),
+                        arena.view(owin_out),
+                        b,
+                        1,
+                        d_u32,
+                        true,
+                    )?;
+                }
 
-        let (log_probs, p_win, belief, oracle_win) = {
-            let arena = self.engine.arena();
-            let log_probs = arena.read_f32(out_lp, bsz * ACTION_SPACE_SIZE)?;
-            let p_win = arena.read_f32(out_pwin, bsz)?;
-            let belief = out_belief
-                .map(|sl| arena.read_f32(sl, bsz * priv_dim))
-                .transpose()?;
-            let oracle_win = out_owin.map(|sl| arena.read_f32(sl, bsz)).transpose()?;
-            (log_probs, p_win, belief, oracle_win)
+                Ok(())
+            })?;
+
+            let (log_probs, p_win, belief, oracle_win) = {
+                let arena = self.engine.arena();
+                let log_probs = arena.read_f32(out_lp, bsz * ACTION_SPACE_SIZE)?;
+                let p_win = arena.read_f32(out_pwin, bsz)?;
+                let belief = out_belief
+                    .map(|sl| arena.read_f32(sl, bsz * priv_dim))
+                    .transpose()?;
+                let oracle_win = out_owin.map(|sl| arena.read_f32(sl, bsz)).transpose()?;
+                (log_probs, p_win, belief, oracle_win)
+            };
+
+            Ok(MetalForwardResult {
+                log_probs,
+                p_win,
+                belief,
+                oracle_win,
+                timing,
+            })
         };
-
-        if let R0ExecPlan::CacheMiss { key, entry } = r0_plan {
-            self.insert_r0_cache_pinned(key, entry, None);
+        let exec_res = exec();
+        match (exec_res, r0_plan) {
+            (Ok(out), R0ExecPlan::CacheMiss { key, slot }) => {
+                self.commit_r0_slot(key, slot);
+                Ok(out)
+            }
+            (Err(e), R0ExecPlan::CacheMiss { slot, .. }) => {
+                if let Some(slab) = self.r0_slab.as_mut() {
+                    slab.release_slot(slot);
+                }
+                Err(e)
+            }
+            (res, _) => res,
         }
-
-        Ok(MetalForwardResult {
-            log_probs,
-            p_win,
-            belief,
-            oracle_win,
-            timing,
-        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3584,7 +3759,25 @@ pub(crate) fn is_v9_metal_allowed_unused_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod metal_v9_meta_tests {
-    use super::is_v9_metal_allowed_unused_key;
+    use super::{R0V9SlabLayout, is_v9_metal_allowed_unused_key};
+
+    #[test]
+    fn r0_v9_slab_layout_is_256b_aligned_and_disjoint() {
+        let l = R0V9SlabLayout::new(2048, 384);
+        assert_eq!(l.zc_off % 256, 0);
+        assert_eq!(l.zm_off % 256, 0);
+        assert_eq!(l.zd_off % 256, 0);
+        assert_eq!(l.zs_off % 256, 0);
+        assert_eq!(l.slot_stride % 256, 0);
+        assert!(l.zc_off + l.zc_bytes <= l.zm_off);
+        assert!(l.zm_off + l.zm_bytes <= l.zd_off);
+        assert!(l.zd_off + l.zd_bytes <= l.zs_off);
+        assert!(l.zs_off + l.zs_bytes <= l.slot_stride);
+        // ~12.5 MiB total at D=384, vs ~128 MiB across 8,192 separate page-aligned MTLBuffers.
+        assert_eq!(l.slot_stride, 6400);
+        assert_eq!(l.total_bytes(), 2048 * 6400);
+        assert!(l.total_bytes() < 14 * 1024 * 1024);
+    }
 
     #[test]
     fn metal_v9_allowed_unused_prefix_contract() {
