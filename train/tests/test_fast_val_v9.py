@@ -115,6 +115,159 @@ class TestFastValV9(unittest.TestCase):
             self.assertIn("G1_unseen_30", rep["gates"])
             self.assertIn("M3.2", out_md.read_text(encoding="utf-8"))
 
+    def test_exp113b_narrow_splits_leak_checker_and_eval_breadth(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="retaim_fv9_113b_") as td:
+            td_p = Path(td)
+            splits_dir = td_p / "splits"
+            man = fast_val_v9.prepare_splits(splits_dir, seed=13, unseen_count=30, min_eval_decks=16, suite3_max_decks=32)
+            man_path = splits_dir / "splits_manifest.json"
+            seen = set(man["seen_chars"])
+            narrow = set(man["narrow_40_chars"])
+            unseen = set(man["unseen_chars"])
+            self.assertEqual(len(narrow), 40)
+            self.assertTrue(narrow.issubset(seen))
+            self.assertTrue(narrow.isdisjoint(unseen))
+            self.assertGreaterEqual(man["counts"]["train_40"], 512)
+            self.assertGreaterEqual(man["counts"]["sharp_119"], 32)
+            self.assertGreaterEqual(man["counts"]["sharp_40"], 32)
+            # Frequency-based top-40 yields 100% real community decks (0% random-synth confound).
+            self.assertEqual(man["split_quality"]["train_40"]["synth_count"], 0)
+            self.assertEqual(man["split_quality"]["sharp_40"]["synth_count"], 0)
+            self.assertAlmostEqual(man["split_quality"]["train_40"]["real_weight_frac"], 1.0, places=6)
+            self.assertAlmostEqual(man["split_quality"]["sharp_40"]["real_weight_frac"], 1.0, places=6)
+            # Derived 6-digit entity/status/summon vocab IDs included (>> 286 base).
+            self.assertGreater(len(man["unseen_vocab_ids"]), 500)
+
+            # Exact 50/25/25 mass check on adapt_mix (no dupes, every weight >= 0.01).
+            adapt = tomllib.loads(Path(man["files"]["adapt_mix"]).read_text(encoding="utf-8"))["deck"]
+            codes_seen = [str(d["share_code"]) for d in adapt]
+            self.assertEqual(len(codes_seen), len(set(codes_seen)))
+            total_w = sum(float(d["weight"]) for d in adapt)
+            mass_seen = mass_unseen = mass_2s1u = 0.0
+            for d in adapt:
+                w = float(d["weight"])
+                self.assertGreaterEqual(w, 0.01)
+                chars, _ = native.decode_share_code_full(str(d["share_code"]))
+                nu = len(set(chars) & unseen)
+                if nu == 0:
+                    mass_seen += w
+                elif nu == 3:
+                    mass_unseen += w
+                elif nu == 1:
+                    mass_2s1u += w
+            self.assertAlmostEqual(mass_seen / total_w, 0.50, places=3)
+            self.assertAlmostEqual(mass_unseen / total_w, 0.25, places=3)
+            self.assertAlmostEqual(mass_2s1u / total_w, 0.25, places=3)
+
+            # Leak checker passes on clean splits.
+            r119 = fast_val_v9.verify_split_leak_free(
+                man_path, [man["files"]["train_119"], man["files"]["sharp_119"]], allowed_subset="train_119"
+            )
+            self.assertEqual(r119["unseen_char_leaks"], 0)
+            r40 = fast_val_v9.verify_split_leak_free(
+                man_path, [man["files"]["train_40"], man["files"]["sharp_40"]], allowed_subset="train_40"
+            )
+            self.assertEqual(r40["subset_leaks"], 0)
+
+            # Error paths: unseen deck, non-narrow deck, empty TOML, malformed manifest, bad allowed_subset.
+            with self.assertRaises(ValueError):
+                fast_val_v9.verify_split_leak_free(
+                    man_path, [man["files"]["unseen_30"]], allowed_subset="train_119"
+                )
+            with self.assertRaises(ValueError):
+                fast_val_v9.verify_split_leak_free(
+                    man_path, [man["files"]["train_119"]], allowed_subset="train_40"
+                )
+            empty_toml = td_p / "empty.toml"
+            empty_toml.write_text("# empty\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                fast_val_v9.verify_split_leak_free(man_path, [empty_toml], allowed_subset="train_119")
+            bad_man = dict(man)
+            bad_man["seen_chars"] = list(man["seen_chars"]) + [man["unseen_chars"][0]]
+            bad_man_path = td_p / "bad_manifest.json"
+            bad_man_path.write_text(json.dumps(bad_man), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                fast_val_v9.verify_split_leak_free(bad_man_path, [man["files"]["train_119"]])
+            with self.assertRaises(ValueError):
+                fast_val_v9.verify_split_leak_free(man_path, [man["files"]["train_119"]], allowed_subset="bad")
+
+            # _parse_kv_ckpts validation error paths.
+            for bad_spec in ("u100", "=foo", "u100=", f"u100={td_p / 'missing.safetensors'}"):
+                with self.assertRaises(ValueError):
+                    fast_val_v9._parse_kv_ckpts(bad_spec)
+
+            # End-to-end eval-breadth CPU smoke on locked Arm B (Plain Core-32/Ctx-64).
+            cfg_b = RetaimNetV9Config(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                ffn_mult=2,
+                actor_h3_blocks=1,
+                critic_h3_blocks=1,
+                attn_backend="math",
+                use_gts_ir_net=False,
+                use_block_attnres=False,
+                use_full_bus96=False,
+                use_r0_deck_compiler=False,
+                use_adt_modes=False,
+                use_sheaf_equip=False,
+                use_simple_deck_pool=True,
+                use_critic_opp_hand=False,
+            )
+            torch.manual_seed(10)
+            net_b0 = RetaimNetV9(cfg_b).eval()
+            torch.manual_seed(20)
+            net_n0 = RetaimNetV9(cfg_b).eval()
+            torch.manual_seed(30)
+            net_b100 = RetaimNetV9(cfg_b).eval()
+            torch.manual_seed(40)
+            net_n100 = RetaimNetV9(cfg_b).eval()
+            pb0, pn0 = td_p / "b0.safetensors", td_p / "n0.safetensors"
+            pb100, pn100 = td_p / "b100.safetensors", td_p / "n100.safetensors"
+            for net, path in ((net_b0, pb0), (net_n0, pn0), (net_b100, pb100), (net_n100, pn100)):
+                export_safetensors_v9(net, path, cfg_b, bake_serving=True)
+
+            with self.assertRaises(ValueError):
+                fast_val_v9._parse_kv_ckpts(f"u100={pb100},u100={pn100}")
+            with self.assertRaisesRegex(ValueError, "mismatched"):
+                fast_val_v9.eval_breadth(
+                    man_path, pb0, pn0, broad_adapt={"u100": str(pb100)}, narrow_adapt={}, device_str="cpu", out_json=td_p / "x.json"
+                )
+            with self.assertRaisesRegex(ValueError, "u0"):
+                fast_val_v9.eval_breadth(
+                    man_path, pb0, pn0, broad_adapt={"u0": str(pb0)}, narrow_adapt={"u0": str(pn0)}, device_str="cpu", out_json=td_p / "x.json"
+                )
+
+            out_json = td_p / "breadth.json"
+            out_md = td_p / "breadth.md"
+            rep = fast_val_v9.eval_breadth(
+                man_path,
+                pb0,
+                pn0,
+                broad_adapt={"u100": str(pb100)},
+                narrow_adapt={"u100": str(pn100)},
+                games=4,
+                seed=23,
+                device_str="cpu",
+                amp="fp32",
+                out_json=out_json,
+                out_md=out_md,
+            )
+            self.assertTrue(out_json.exists())
+            self.assertTrue(out_md.exists())
+            self.assertEqual(set(rep["steps"].keys()), {"u0", "u100"})
+            self.assertEqual(set(rep["steps"]["u0"].keys()), {"seen_meta_119", "unseen_30", "patch_day0_2s1u"})
+            self.assertIn("u100", rep["forgetting_seen_meta_119"])
+            self.assertIsNotNone(rep["gates"]["u100_unseen_ge_15_sig"]["pass"])
+            self.assertIn("Exp 11.3-B", out_md.read_text(encoding="utf-8"))
+
+            # Omitting adapt maps leaves adapted gates PENDING (None).
+            rep_u0 = fast_val_v9.eval_breadth(
+                man_path, pb0, pn0, games=4, seed=23, device_str="cpu", amp="fp32", out_json=td_p / "b_u0.json"
+            )
+            self.assertIsNone(rep_u0["gates"]["u100_unseen_ge_15_sig"]["pass"])
+            self.assertIsNone(rep_u0["gates"]["seen_meta_forgetting_lt_5"]["pass"])
+
 
 if __name__ == "__main__":
     unittest.main()

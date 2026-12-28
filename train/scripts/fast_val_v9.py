@@ -58,7 +58,7 @@ def _write_deck_toml(path: Path, decks: list[dict[str, Any]], header: str) -> No
         lines.append("[[deck]]")
         lines.append(f"name = {_toml_quote(str(d.get('name', 'deck')))}")
         lines.append(f"share_code = {_toml_quote(str(d['share_code']))}")
-        lines.append(f"weight = {float(d.get('weight', 1.0)):.4f}")
+        lines.append(f"weight = {float(d.get('weight', 1.0)):.6f}")
         tags = [str(t) for t in d.get("tags", [])]
         if tags:
             tag_items = ", ".join(_toml_quote(t) for t in tags)
@@ -188,8 +188,11 @@ def prepare_splits(
     min_eval_decks: int = 128,
     num_mock_patches: int = 15,
     suite3_max_decks: int = 256,
+    narrow_count: int = 40,
+    min_narrow_decks: int = 512,
 ) -> dict[str, Any]:
-    """Generate strictly disjoint `train_119`, `seen_meta_119`, `unseen_30`, `patch_day0_2s1u`, and `suite3_patched`."""
+    """Generate strictly disjoint `train_119`, `train_40`, `sharp_{119,40}`, `adapt_mix`,
+    `seen_meta_119`, `unseen_30`, `patch_day0_2s1u`, and `suite3_patched`."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
@@ -215,11 +218,25 @@ def prepare_splits(
 
     seen_owner_ids: set[int] = set(seen_chars)
     seen_talent_ids: set[int] = set()
-    for cid, _elem, _cvid, _sk_ids, t_ids in seen_rows:
+    seen_vocab_ids: set[int] = set()
+    for cid, _elem, cvid, sk_ids, t_ids in seen_rows:
         seen_owner_ids.add(int(cid))
+        seen_vocab_ids.add(int(cvid))
+        seen_vocab_ids.update(oid_to_vids.get(int(cid), []))
+        for sid in sk_ids:
+            seen_vocab_ids.update(oid_to_vids.get(int(sid), []))
         for tid in t_ids:
             seen_talent_ids.add(int(tid))
             seen_owner_ids.add(int(tid))
+            seen_vocab_ids.update(oid_to_vids.get(int(tid), []))
+
+    # Include 6-digit derived entity/status/summon vocab IDs (`1<cid>*` / `2<cid>*`) for unseen chars.
+    unseen_prefixes = {str(c) for c in unseen_chars}
+    for oid, vids in oid_to_vids.items():
+        s = str(oid)
+        if len(s) == 6 and s[0] in ("1", "2") and s[1:5] in unseen_prefixes:
+            unseen_vocab_ids.update(vids)
+    assert unseen_vocab_ids.isdisjoint(seen_vocab_ids), "unseen_vocab_ids overlapped seen_vocab_ids"
 
     universal_decks = _load_toml_decks(Path(universal_path))
     meta_decks = _load_toml_decks(Path(meta_path))
@@ -386,7 +403,143 @@ def prepare_splits(
     if not suite3_decks:
         raise RuntimeError("No decks in train_119 reference any selected mock-patch owner_id")
 
+    # Select nested `narrow_count` subset strictly inside `seen_chars` by `train_119`
+    # character frequency (deterministic, outcome-blind) so `train_40` & `sharp_40` match
+    # `train_119`'s real community deck distribution (avoiding random-synth quality confounds).
+    if narrow_count <= 0 or narrow_count >= len(seen_chars):
+        raise ValueError(f"narrow_count ({narrow_count}) must be in 1..{len(seen_chars) - 1}")
+    ranked_seen = sorted(seen_chars, key=lambda c: (-train_119_char_freq.get(c, 0), c))
+    narrow_chars = set(ranked_seen[:narrow_count])
+    assert narrow_chars.issubset(seen_chars) and narrow_chars.isdisjoint(unseen_chars)
+    narrow_list = sorted(narrow_chars)
+
+    train_40: list[dict[str, Any]] = []
+    train_40_codes: set[str] = set()
+    train_40_real_count = 0
+    train_40_synth_count = 0
+    for d, c_set, card_set in train_119_decoded:
+        if c_set.issubset(narrow_chars) and card_set.isdisjoint(unseen_talent_ids):
+            code = str(d["share_code"])
+            if code not in train_40_codes:
+                train_40.append(d)
+                train_40_codes.add(code)
+                train_40_real_count += 1
+    attempts = 0
+    while len(train_40) < min_narrow_decks and attempts < min_narrow_decks * 20:
+        attempts += 1
+        trio = sorted(rng.sample(narrow_list, 3))
+        syn = _synthesize_legal_deck(trio, rng, legend_ids, blessing_ids)
+        if syn is None:
+            continue
+        _cards, code = syn
+        if code not in train_40_codes:
+            train_40_codes.add(code)
+            train_40.append(
+                {
+                    "name": f"synth-train40-{len(train_40)}",
+                    "share_code": code,
+                    "weight": 1.0,
+                    "tags": ["exp11.3b", "train_40", "synth"],
+                }
+            )
+            train_40_synth_count += 1
+    if len(train_40) < min_narrow_decks:
+        raise RuntimeError(f"train_40 could only reach {len(train_40)} (< {min_narrow_decks}) decks")
+
+    # Build non-leaking sharp pools (`sharp_119`, `sharp_40`) with >= 32 decks each when available.
+    def _supplement_sharp(
+        base: list[dict[str, Any]],
+        fallback_pool: list[dict[str, Any]],
+        target_min: int = 32,
+    ) -> list[dict[str, Any]]:
+        out_sharp: list[dict[str, Any]] = []
+        used: set[str] = set()
+        for d in base:
+            code = str(d["share_code"])
+            if code not in used:
+                out_sharp.append(d)
+                used.add(code)
+        ranked = sorted(fallback_pool, key=lambda d: (-float(d.get("weight", 1.0)), str(d["share_code"])))
+        for d in ranked:
+            if len(out_sharp) >= target_min:
+                break
+            code = str(d["share_code"])
+            if code not in used:
+                out_sharp.append(d)
+                used.add(code)
+        return out_sharp
+
+    def _deck_quality(pool_decks: list[dict[str, Any]]) -> dict[str, float | int]:
+        real_c = 0
+        synth_c = 0
+        real_w = 0.0
+        total_w = 0.0
+        for d in pool_decks:
+            w = float(d.get("weight", 1.0))
+            total_w += w
+            if "synth" in [str(t) for t in d.get("tags", [])]:
+                synth_c += 1
+            else:
+                real_c += 1
+                real_w += w
+        return {
+            "real_count": real_c,
+            "synth_count": synth_c,
+            "real_weight_frac": (real_w / total_w) if total_w > 0.0 else 0.0,
+        }
+
+    sharp_119 = _supplement_sharp(seen_meta_119, train_119, target_min=min(32, len(train_119)))
+    seen_meta_40 = [
+        d
+        for d in seen_meta_119
+        if {int(c) for c in native.decode_share_code_full(str(d["share_code"]))[0]}.issubset(narrow_chars)
+    ]
+    sharp_40 = _supplement_sharp(seen_meta_40, train_40, target_min=min(32, len(train_40)))
+
+    # Hard disjointness assertions across all training & sharp pools.
+    for pool_name, pool_decks, req_sub in (
+        ("train_119", train_119, seen_chars),
+        ("sharp_119", sharp_119, seen_chars),
+        ("train_40", train_40, narrow_chars),
+        ("sharp_40", sharp_40, narrow_chars),
+    ):
+        for d in pool_decks:
+            chars, cards = native.decode_share_code_full(str(d["share_code"]))
+            c_set = {int(c) for c in chars}
+            card_set = {int(c) for c in cards}
+            assert c_set.isdisjoint(unseen_chars), f"unseen char leaked into {pool_name}"
+            assert card_set.isdisjoint(unseen_talent_ids), f"unseen talent leaked into {pool_name}"
+            assert c_set.issubset(req_sub), f"out-of-subset char leaked into {pool_name}"
+
+    # Build exact 50/25/25 `adapt_mix.toml` (uniform intra-group weights) scaled so every
+    # deck weight >= 0.05 (above `DeckPool`'s 0.01 clamp). Fail closed if any group is empty.
+    adapt_groups = [
+        ("seen_meta_119", seen_meta_119, 0.50),
+        ("unseen_30", unseen_30, 0.25),
+        ("patch_day0_2s1u", patch_2s1u, 0.25),
+    ]
+    for gname, gdecks, _ in adapt_groups:
+        if not gdecks:
+            raise RuntimeError(f"adapt_mix group {gname!r} is empty")
+    scale = max([1.0] + [0.05 * len(g) / m for _, g, m in adapt_groups])
+    adapt_mix: list[dict[str, Any]] = []
+    adapt_seen_codes: set[str] = set()
+    for gname, grp_decks, grp_mass in adapt_groups:
+        per_w = (grp_mass * scale) / len(grp_decks)
+        for d in grp_decks:
+            code = str(d["share_code"])
+            if code in adapt_seen_codes:
+                raise RuntimeError(f"duplicate share_code across adapt_mix in group {gname!r}")
+            adapt_seen_codes.add(code)
+            copied = dict(d)
+            copied["weight"] = per_w
+            adapt_mix.append(copied)
+
     _write_deck_toml(out / "train_119.toml", train_119, "M3.2 disjoint training pool (119 seen chars, 0 unseen talents)")
+    _write_deck_toml(out / "train_40.toml", train_40, f"Exp 11.3-B narrow training pool ({narrow_count} chars ⊂ seen_119, 0 unseen talents)")
+    _write_deck_toml(out / "sharp_119.toml", sharp_119, "Exp 11.3-B leak-free sharp pool for train_119")
+    _write_deck_toml(out / "sharp_40.toml", sharp_40, f"Exp 11.3-B leak-free sharp pool for train_{narrow_count}")
+    _write_deck_toml(out / "adapt_mix.toml", adapt_mix, "Exp 11.3-B 50/25/25 adaptation mix (seen_meta_119/unseen_30/2s1u)")
     _write_deck_toml(out / "seen_meta_119.toml", seen_meta_119, "M3.2 Suite 0 seen meta guard pool")
     _write_deck_toml(out / "unseen_30.toml", unseen_30, "M3.2 Suite 1 held-out 30-unseen-char pool")
     _write_deck_toml(out / "patch_day0_2s1u.toml", patch_2s1u, "M3.2 Suite 2 Day-0 2-seen + 1-unseen pool")
@@ -395,20 +548,39 @@ def prepare_splits(
     manifest: dict[str, Any] = {
         "seed": seed,
         "total_playable_chars": len(catalog),
+        "narrow_count": narrow_count,
         "seen_chars": sorted(seen_chars),
+        "narrow_40_chars": sorted(narrow_chars),
         "unseen_chars": sorted(unseen_chars),
         "unseen_talent_ids": sorted(unseen_talent_ids),
         "unseen_vocab_ids": sorted(unseen_vocab_ids),
         "counts": {
             "train_119": len(train_119),
+            "train_40": len(train_40),
+            "train_40_real": train_40_real_count,
+            "train_40_synth": train_40_synth_count,
+            "sharp_119": len(sharp_119),
+            "sharp_40": len(sharp_40),
+            "seen_meta_40": len(seen_meta_40),
+            "adapt_mix": len(adapt_mix),
             "seen_meta_119": len(seen_meta_119),
             "unseen_30": len(unseen_30),
             "patch_day0_2s1u": len(patch_2s1u),
             "suite3_patched": len(suite3_decks),
         },
+        "split_quality": {
+            "train_119": _deck_quality(train_119),
+            "train_40": _deck_quality(train_40),
+            "sharp_119": _deck_quality(sharp_119),
+            "sharp_40": _deck_quality(sharp_40),
+        },
         "mock_patches": mock_patches,
         "files": {
             "train_119": str(out / "train_119.toml"),
+            "train_40": str(out / "train_40.toml"),
+            "sharp_119": str(out / "sharp_119.toml"),
+            "sharp_40": str(out / "sharp_40.toml"),
+            "adapt_mix": str(out / "adapt_mix.toml"),
             "seen_meta_119": str(out / "seen_meta_119.toml"),
             "unseen_30": str(out / "unseen_30.toml"),
             "patch_day0_2s1u": str(out / "patch_day0_2s1u.toml"),
@@ -750,18 +922,316 @@ def eval_suites(
     return report
 
 
+def verify_split_leak_free(
+    manifest_path: str | Path,
+    deck_paths: list[str | Path],
+    *,
+    allowed_subset: str = "train_119",
+    allow_empty: bool = False,
+) -> dict[str, int]:
+    """Fail-closed check ensuring zero unseen-char, unseen-talent, or out-of-subset leaks."""
+    if allowed_subset not in {"train_119", "train_40"}:
+        raise ValueError(f"allowed_subset must be 'train_119' or 'train_40', got {allowed_subset!r}")
+    man = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    seen_chars = {int(x) for x in man["seen_chars"]}
+    narrow_chars = {int(x) for x in man["narrow_40_chars"]}
+    unseen_chars = {int(x) for x in man["unseen_chars"]}
+    unseen_talents = {int(x) for x in man["unseen_talent_ids"]}
+    if not seen_chars or not unseen_chars or not narrow_chars:
+        raise ValueError("manifest char sets must be non-empty")
+    if seen_chars & unseen_chars:
+        raise ValueError(f"malformed manifest: seen_chars overlaps unseen_chars {sorted(seen_chars & unseen_chars)}")
+    if not narrow_chars.issubset(seen_chars):
+        raise ValueError("malformed manifest: narrow_40_chars is not a subset of seen_chars")
+    allowed_chars = narrow_chars if allowed_subset == "train_40" else seen_chars
+    decks_checked = 0
+    for dp in deck_paths:
+        decks = _load_toml_decks(Path(dp))
+        if not decks and not allow_empty:
+            raise ValueError(f"deck pool {dp} is empty")
+        for idx, d in enumerate(decks):
+            chars, cards = native.decode_share_code_full(str(d["share_code"]))
+            c_set = {int(c) for c in chars}
+            card_set = {int(c) for c in cards}
+            bad_unseen = c_set & unseen_chars
+            if bad_unseen:
+                raise ValueError(f"unseen char leak {sorted(bad_unseen)} in {dp} deck[{idx}]")
+            bad_talents = card_set & unseen_talents
+            if bad_talents:
+                raise ValueError(f"unseen talent leak {sorted(bad_talents)} in {dp} deck[{idx}]")
+            bad_sub = c_set - allowed_chars
+            if bad_sub:
+                raise ValueError(f"out-of-{allowed_subset} char leak {sorted(bad_sub)} in {dp} deck[{idx}]")
+            decks_checked += 1
+    return {
+        "decks_checked": decks_checked,
+        "unseen_char_leaks": 0,
+        "unseen_talent_leaks": 0,
+        "subset_leaks": 0,
+    }
+
+
+def _parse_kv_ckpts(spec: str | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not spec:
+        return out
+    for item in spec.split(","):
+        raw = item.strip()
+        if not raw:
+            continue
+        if "=" not in raw:
+            raise ValueError(f"expected step=path entry, got {raw!r}")
+        k, v = raw.split("=", 1)
+        key = k.strip()
+        val = v.strip()
+        if not key or not val:
+            raise ValueError(f"empty step or path in {raw!r}")
+        if key in out:
+            raise ValueError(f"duplicate step key {key!r} in adapt checkpoints")
+        if not Path(val).is_file():
+            raise ValueError(f"checkpoint file not found for {key!r}: {val!r}")
+        out[key] = val
+    return out
+
+
+def _render_breadth_md(report: dict[str, Any]) -> str:
+    lines = [
+        "# Exp 11.3-B Breadth Transfer Report",
+        "",
+        f"- Broad u0: `{report['broad_u0']}`",
+        f"- Narrow u0: `{report['narrow_u0']}`",
+        f"- Games/match: `{report['games_per_match']}` | Seed: `{report['seed']}` | AMP: `{report['amp']}`",
+        "",
+        "## Broad vs Narrow (ΔElo [95% CI], Brier/ECE)",
+        "",
+        "| Step | Pool | ΔElo [95% CI] | W-L-D | Brier (B/N) | ECE (B/N) |",
+        "| --- | --- | ---: | :---: | :---: | :---: |",
+    ]
+    for step_lbl, pools in report["steps"].items():
+        for pool_name, r in pools.items():
+            lo, hi = r["paired_elo_ci_95"]
+            ba = f"{r['brier_a']:.4f}" if r["brier_a"] is not None else "n/a"
+            bb = f"{r['brier_b']:.4f}" if r["brier_b"] is not None else "n/a"
+            ea = f"{r['ece_a']:.4f}" if r["ece_a"] is not None else "n/a"
+            eb = f"{r['ece_b']:.4f}" if r["ece_b"] is not None else "n/a"
+            lines.append(
+                f"| `{step_lbl}` | `{pool_name}` | `{r['elo_delta']:+.1f} [{lo:+.1f}, {hi:+.1f}]` | "
+                f"`{r['a_wins']}-{r['a_losses']}-{r['draws']}` | `{ba}/{bb}` | `{ea}/{eb}` |"
+            )
+    if report["forgetting_seen_meta_119"]:
+        lines.extend(
+            [
+                "",
+                "## Adaptation Retention vs u0 (`seen_meta_119`)",
+                "",
+                "| Step | Side | ΔElo vs u0 [95% CI] | W-L-D |",
+                "| --- | --- | ---: | :---: |",
+            ]
+        )
+        for step_lbl, sides in report["forgetting_seen_meta_119"].items():
+            for side_name, r in sides.items():
+                lo, hi = r["paired_elo_ci_95"]
+                lines.append(
+                    f"| `{step_lbl}` | `{side_name}` | `{r['elo_delta']:+.1f} [{lo:+.1f}, {hi:+.1f}]` | "
+                    f"`{r['a_wins']}-{r['a_losses']}-{r['draws']}` |"
+                )
+    lines.extend(["", "## Gates", ""])
+    for gk, gv in report["gates"].items():
+        status = "PENDING" if gv["pass"] is None else ("PASS" if gv["pass"] else "FAIL")
+        lines.append(f"- **{gk}**: `{status}` — {gv['detail']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def eval_breadth(
+    manifest_path: str | Path,
+    broad_u0_ckpt: str | Path,
+    narrow_u0_ckpt: str | Path,
+    *,
+    broad_adapt: dict[str, str] | None = None,
+    narrow_adapt: dict[str, str] | None = None,
+    games: int = 256,
+    seed: int = 42,
+    device_str: str = "cuda",
+    amp: str = "bf16",
+    out_json: str | Path,
+    out_md: str | Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate `Base-Broad (119c)` vs `Base-Narrow (40c)` at `u0` (zeroed unseen `id_emb`)
+    and optional adapted checkpoints (`u50/u100/u200`)."""
+    man = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    unseen_vids = [int(v) for v in man["unseen_vocab_ids"]]
+    device = torch.device(device_str)
+    amp_dtype = torch.bfloat16 if (device.type == "cuda" and amp == "bf16") else None
+    attn_backend = "hybrid" if device.type == "cuda" else "math"
+
+    b_u0_raw, _ = load_eval_net(broad_u0_ckpt, device, attn_backend=attn_backend)
+    n_u0_raw, _ = load_eval_net(narrow_u0_ckpt, device, attn_backend=attn_backend)
+    if not isinstance(b_u0_raw, RetaimNetV9) or not isinstance(n_u0_raw, RetaimNetV9):
+        raise TypeError("eval-breadth expects v9 checkpoints")
+    b_u0_z = _zero_id_emb_copy(b_u0_raw, unseen_vids)
+    n_u0_z = _zero_id_emb_copy(n_u0_raw, unseen_vids)
+
+    eval_pools = [
+        ("seen_meta_119", str(man["files"]["seen_meta_119"])),
+        ("unseen_30", str(man["files"]["unseen_30"])),
+        ("patch_day0_2s1u", str(man["files"]["patch_day0_2s1u"])),
+    ]
+
+    steps_out: dict[str, dict[str, Any]] = {"u0": {}}
+    for p_idx, (p_name, p_path) in enumerate(eval_pools):
+        res = run_cuda_arena_pool(
+            b_u0_z,
+            n_u0_z,
+            device,
+            p_path,
+            p_name,
+            num_games=games,
+            seed=seed + 101 * p_idx,
+            amp_dtype=amp_dtype,
+        )
+        steps_out["u0"][p_name] = _res_dict(res)
+
+    b_map = broad_adapt or {}
+    n_map = narrow_adapt or {}
+    if set(b_map) != set(n_map):
+        raise ValueError(f"mismatched adapt step keys: broad={sorted(b_map)} vs narrow={sorted(n_map)}")
+    if "u0" in b_map:
+        raise ValueError("adapt checkpoints must not include 'u0' (reserved for --broad-u0/--narrow-u0)")
+    shared_steps = list(b_map.keys())
+    forgetting_out: dict[str, dict[str, Any]] = {}
+    for s_idx, step_lbl in enumerate(shared_steps):
+        b_net, _ = load_eval_net(b_map[step_lbl], device, attn_backend=attn_backend)
+        n_net, _ = load_eval_net(n_map[step_lbl], device, attn_backend=attn_backend)
+        if not isinstance(b_net, RetaimNetV9) or not isinstance(n_net, RetaimNetV9):
+            raise TypeError(f"eval-breadth expects v9 checkpoints at step {step_lbl!r}")
+        steps_out[step_lbl] = {}
+        for p_idx, (p_name, p_path) in enumerate(eval_pools):
+            res = run_cuda_arena_pool(
+                b_net,
+                n_net,
+                device,
+                p_path,
+                p_name,
+                num_games=games,
+                seed=seed + 1000 * (s_idx + 1) + 101 * p_idx,
+                amp_dtype=amp_dtype,
+            )
+            steps_out[step_lbl][p_name] = _res_dict(res)
+        seen_path = str(man["files"]["seen_meta_119"])
+        forget_seed = seed + 5000 + 101 * s_idx
+        fb = run_cuda_arena_pool(
+            b_net,
+            b_u0_raw,
+            device,
+            seen_path,
+            "seen_meta_119",
+            num_games=games,
+            seed=forget_seed,
+            amp_dtype=amp_dtype,
+        )
+        fn = run_cuda_arena_pool(
+            n_net,
+            n_u0_raw,
+            device,
+            seen_path,
+            "seen_meta_119",
+            num_games=games,
+            seed=forget_seed,
+            amp_dtype=amp_dtype,
+        )
+        forgetting_out[step_lbl] = {"broad": _res_dict(fb), "narrow": _res_dict(fn)}
+
+    actual_games = int(steps_out["u0"]["seen_meta_119"]["total_games"])
+    u0_unseen = steps_out["u0"]["unseen_30"]
+    u100_unseen = steps_out.get("u100", {}).get("unseen_30")
+    min_retention: float | None = None
+    for sides in forgetting_out.values():
+        for r in sides.values():
+            val = float(r["elo_delta"])
+            min_retention = val if min_retention is None else min(min_retention, val)
+
+    gates: dict[str, dict[str, Any]] = {
+        "u0_unseen_ge_25": {
+            "pass": float(u0_unseen["elo_delta"]) >= 25.0,
+            "detail": f"u0 unseen_30 broad-vs-narrow={u0_unseen['elo_delta']:+.1f} (>=+25.0)",
+        },
+        "u100_unseen_ge_15_sig": {
+            "pass": (
+                None
+                if u100_unseen is None
+                else (float(u100_unseen["elo_delta"]) >= 15.0 and float(u100_unseen["paired_elo_ci_95"][0]) > 0.0)
+            ),
+            "detail": (
+                "u100 checkpoints not provided"
+                if u100_unseen is None
+                else f"u100 unseen_30={u100_unseen['elo_delta']:+.1f} CI_lo={u100_unseen['paired_elo_ci_95'][0]:+.1f} (>=+15, CI_lo>0)"
+            ),
+        },
+        "seen_meta_forgetting_lt_5": {
+            "pass": None if min_retention is None else (min_retention > -5.0),
+            "detail": (
+                "no adapted checkpoints provided"
+                if min_retention is None
+                else f"min seen_meta_119 delta vs u0={min_retention:+.1f} (>-5.0)"
+            ),
+        },
+    }
+
+    report: dict[str, Any] = {
+        "broad_u0": str(broad_u0_ckpt),
+        "narrow_u0": str(narrow_u0_ckpt),
+        "broad_adapt": b_map,
+        "narrow_adapt": n_map,
+        "games_requested": games,
+        "games_per_match": actual_games,
+        "seed": seed,
+        "device": device_str,
+        "amp": amp if device.type == "cuda" else "fp32",
+        "steps": steps_out,
+        "forgetting_seen_meta_119": forgetting_out,
+        "gates": gates,
+    }
+    out_p = Path(out_json)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    md_p = Path(out_md) if out_md is not None else out_p.with_suffix(".md")
+    md_p.write_text(_render_breadth_md(report), encoding="utf-8")
+    return report
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="M3.2 GTS-IR-Net 3-Arm Fast Validation Harness")
+    parser = argparse.ArgumentParser(description="M3.2 / Exp 11.3-B Fast Validation & Breadth Transfer Harness")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_prep = sub.add_parser("prepare-splits", help="Build strictly disjoint 119/30 splits and 15 mock patches")
+    p_prep = sub.add_parser("prepare-splits", help="Build strictly disjoint 119/40/30 splits and 15 mock patches")
     p_prep.add_argument("--out-dir", type=str, required=True)
     p_prep.add_argument("--seed", type=int, default=42)
     p_prep.add_argument("--unseen-count", type=int, default=30)
+    p_prep.add_argument("--narrow-count", type=int, default=40)
+    p_prep.add_argument("--min-narrow-decks", type=int, default=512)
     p_prep.add_argument("--universal", type=str, default=str(REPO_ROOT / "decks" / "universal_v6.toml"))
     p_prep.add_argument("--meta", type=str, default=str(REPO_ROOT / "decks" / "meta.toml"))
     p_prep.add_argument("--min-eval-decks", type=int, default=128)
     p_prep.add_argument("--num-mock-patches", type=int, default=15)
+
+    p_chk = sub.add_parser("check-leaks", help="Verify TOML deck pools are strictly leak-free against manifest")
+    p_chk.add_argument("--manifest", type=str, required=True)
+    p_chk.add_argument("--decks", nargs="+", required=True)
+    p_chk.add_argument("--allowed-subset", choices=["train_119", "train_40"], default="train_119")
+
+    p_br = sub.add_parser("eval-breadth", help="Evaluate Exp 11.3-B Base-Broad (119c) vs Base-Narrow (40c)")
+    p_br.add_argument("--manifest", type=str, required=True)
+    p_br.add_argument("--broad-u0", type=str, required=True)
+    p_br.add_argument("--narrow-u0", type=str, required=True)
+    p_br.add_argument("--broad-adapt", type=str, default=None, help="Comma-separated step=ckpt pairs (e.g. u50=...,u100=...)")
+    p_br.add_argument("--narrow-adapt", type=str, default=None, help="Comma-separated step=ckpt pairs (e.g. u50=...,u100=...)")
+    p_br.add_argument("--games", type=int, default=256)
+    p_br.add_argument("--seed", type=int, default=42)
+    p_br.add_argument("--device", type=str, default="cuda")
+    p_br.add_argument("--amp", choices=["bf16", "fp32"], default="bf16")
+    p_br.add_argument("--out-json", type=str, required=True)
+    p_br.add_argument("--out-md", type=str, default=None)
 
     p_eval = sub.add_parser("eval-suites", help="Evaluate Arms A/B/C on Suites 0..3")
     p_eval.add_argument("--arm-a", type=str, required=True)
@@ -781,6 +1251,8 @@ def main() -> None:
             args.out_dir,
             seed=args.seed,
             unseen_count=args.unseen_count,
+            narrow_count=args.narrow_count,
+            min_narrow_decks=args.min_narrow_decks,
             universal_path=args.universal,
             meta_path=args.meta,
             min_eval_decks=args.min_eval_decks,
@@ -788,9 +1260,30 @@ def main() -> None:
         )
         print(
             f"[fast-val-v9] splits ready in {args.out_dir}: "
-            f"seen={len(man['seen_chars'])} unseen={len(man['unseen_chars'])} "
+            f"seen={len(man['seen_chars'])} narrow={len(man['narrow_40_chars'])} unseen={len(man['unseen_chars'])} "
             f"counts={man['counts']} patches={len(man['mock_patches'])}"
         )
+    elif args.cmd == "check-leaks":
+        res = verify_split_leak_free(args.manifest, args.decks, allowed_subset=args.allowed_subset)
+        print(f"[fast-val-v9] leak check PASS ({args.allowed_subset}): {res}")
+    elif args.cmd == "eval-breadth":
+        rep = eval_breadth(
+            args.manifest,
+            args.broad_u0,
+            args.narrow_u0,
+            broad_adapt=_parse_kv_ckpts(args.broad_adapt),
+            narrow_adapt=_parse_kv_ckpts(args.narrow_adapt),
+            games=args.games,
+            seed=args.seed,
+            device_str=args.device,
+            amp=args.amp,
+            out_json=args.out_json,
+            out_md=args.out_md,
+        )
+        print(f"[fast-val-v9] breadth report written to {args.out_json}")
+        for gk, gv in rep["gates"].items():
+            status = "PENDING" if gv["pass"] is None else ("PASS" if gv["pass"] else "FAIL")
+            print(f"  {gk}: {status} — {gv['detail']}")
     else:
         rep = eval_suites(
             args.arm_a,
