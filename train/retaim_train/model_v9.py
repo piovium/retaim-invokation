@@ -250,6 +250,9 @@ class RetaimNetV9Config:
     use_full_bus96: bool = True
     use_r0_deck_compiler: bool = True
     use_adt_modes: bool = True
+    use_sheaf_equip: bool = True
+    use_simple_deck_pool: bool = False
+    use_isotropic_96: bool = False
     deck_dropout: float = 0.10
     id_soft_cap_radius: float = 1.5
     bus_channels: int = BUS_CHANNELS
@@ -367,6 +370,12 @@ class RetaimNetV9Config:
         }
         if self.schema_version != 9:
             meta["schema_version"] = str(self.schema_version)
+        if not self.use_sheaf_equip:
+            meta["use_sheaf_equip"] = "false"
+        if self.use_simple_deck_pool:
+            meta["use_simple_deck_pool"] = "true"
+        if self.use_isotropic_96:
+            meta["use_isotropic_96"] = "true"
         return meta
 
 
@@ -607,15 +616,17 @@ class HybridBlockV9(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        k_ctx: torch.Tensor,
-        v_ctx: torch.Tensor,
-        ctx_bias: torch.Tensor,
+        k_ctx: torch.Tensor | None,
+        v_ctx: torch.Tensor | None,
+        ctx_bias: torch.Tensor | None,
         return_kv: bool = False,
         ffn_mod: torch.Tensor | None = None,
+        self_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         bsz, seq, d = x.shape
 
         if self.cross_q is not None and self.cross_gate is not None and self.cross_o is not None:
+            assert k_ctx is not None and v_ctx is not None and ctx_bias is not None
             h_c = rms_norm(x)
             q_c = rms_norm(self.cross_q(h_c).view(bsz, seq, self.n_heads, self.head_dim)).transpose(1, 2)
             cross_out = _cross_attention(q_c, k_ctx, v_ctx, ctx_bias, self.attn_backend).transpose(1, 2)
@@ -631,7 +642,10 @@ class HybridBlockV9(nn.Module):
             v = v_raw.view(bsz, seq, self.n_heads, self.head_dim).transpose(1, 2)
             if return_kv:
                 kv_out = (k, v)
-            self_out = _self_attention(q, k, v, self.attn_backend).transpose(1, 2)
+            if self_bias is None:
+                self_out = _self_attention(q, k, v, self.attn_backend).transpose(1, 2)
+            else:
+                self_out = _cross_attention(q, k, v, self_bias, self.attn_backend).transpose(1, 2)
             s_gate = torch.sigmoid(self.self_gate(h_s)).unsqueeze(-1)
             x = x + self.o_proj((self_out * s_gate).reshape(bsz, seq, d))
 
@@ -665,6 +679,10 @@ class RetaimNetV9(nn.Module):
         if cfg.privileged_dim != exp_priv:
             raise ValueError(
                 f"RetaimNetV9 schema_version={cfg.schema_version} requires privileged_dim={exp_priv}, got {cfg.privileged_dim}"
+            )
+        if cfg.use_r0_deck_compiler and cfg.use_simple_deck_pool:
+            raise ValueError(
+                "RetaimNetV9 cannot enable both `use_r0_deck_compiler` and `use_simple_deck_pool`"
             )
 
         self.cfg = cfg
@@ -743,7 +761,14 @@ class RetaimNetV9(nn.Module):
         with torch.no_grad():
             self.id_emb.weight[0].zero_()
 
-        self.sheaf_equip = SheafEquipRestriction(d, EMB_DIM + STATIC_SEM_DIM)
+        if cfg.use_sheaf_equip:
+            self.sheaf_equip: SheafEquipRestriction | None = SheafEquipRestriction(
+                d, EMB_DIM + STATIC_SEM_DIM
+            )
+            self.char_equip_fc: nn.Linear | None = None
+        else:
+            self.sheaf_equip = None
+            self.char_equip_fc = nn.Linear(EMB_DIM + STATIC_SEM_DIM, d, bias=False)
         self.full_bus96: FullBus96Pass | None = (
             FullBus96Pass(d, cfg.bus_channels) if cfg.use_full_bus96 else None
         )
@@ -760,12 +785,21 @@ class RetaimNetV9(nn.Module):
             if cfg.use_r0_deck_compiler
             else None
         )
+        if cfg.use_simple_deck_pool:
+            self.deck_simple_fc: nn.Linear | None = nn.Linear(
+                EMB_DIM + STATIC_SEM_DIM, d, bias=False
+            )
+            nn.init.normal_(self.deck_simple_fc.weight, mean=0.0, std=0.02)
+        else:
+            self.deck_simple_fc = None
 
         self.global_fc = nn.Linear(GLOBAL_FEAT_DIM, d, bias=True)
         self.token_fc = nn.Linear(TOKEN_IN_DIM, d, bias=False)
         self.core_pos_emb = nn.Embedding(CORE_TOKENS, d)
         self.ctx_pos_emb = nn.Embedding(CONTEXT_TOKENS, d)
-        self.cross_kv = nn.Linear(d, d * 2, bias=False)
+        self.cross_kv: nn.Linear | None = (
+            None if cfg.use_isotropic_96 else nn.Linear(d, d * 2, bias=False)
+        )
         nn.init.normal_(self.core_pos_emb.weight, mean=0.0, std=0.02)
         nn.init.normal_(self.ctx_pos_emb.weight, mean=0.0, std=0.02)
 
@@ -791,17 +825,22 @@ class RetaimNetV9(nn.Module):
                     n_heads=n_heads,
                     use_relu_sq=cfg.use_relu_sq,
                     ffn_mult=cfg.ffn_mult,
-                    has_cross=layer_schedule_v9(i, cfg.n_layers)[0],
-                    has_self=layer_schedule_v9(i, cfg.n_layers)[1],
+                    has_cross=False if cfg.use_isotropic_96 else layer_schedule_v9(i, cfg.n_layers)[0],
+                    has_self=True if cfg.use_isotropic_96 else layer_schedule_v9(i, cfg.n_layers)[1],
                     attn_backend=cfg.attn_backend,
                 )
                 for i in range(cfg.n_layers)
             ]
         )
 
-        self.ptr_ctx_q = nn.Linear(d, d, bias=False)
-        self.ptr_ctx_gate = nn.Linear(d, n_heads, bias=False)
-        self.ptr_ctx_o = nn.Linear(d, d, bias=False)
+        if cfg.use_isotropic_96:
+            self.ptr_ctx_q: nn.Linear | None = None
+            self.ptr_ctx_gate: nn.Linear | None = None
+            self.ptr_ctx_o: nn.Linear | None = None
+        else:
+            self.ptr_ctx_q = nn.Linear(d, d, bias=False)
+            self.ptr_ctx_gate = nn.Linear(d, n_heads, bias=False)
+            self.ptr_ctx_o = nn.Linear(d, d, bias=False)
         self.ctx_fc = nn.Linear(d * 3, d, bias=True)
 
         self.actor_h3 = nn.ModuleList([ResReLuSqBlock(d, d * 2) for _ in range(cfg.actor_h3_blocks)])
@@ -852,9 +891,14 @@ class RetaimNetV9(nn.Module):
         self.aux_eor_ko = nn.Linear(d, 2, bias=True)
         self.aux_char_surv = nn.Linear(d, 1, bias=True)
         self.nrs_head = nn.Linear(d, NRS_AUX_DIM, bias=True)
-        self.r0_speed_head = nn.Linear(R0_SPEED_DIM, 1, bias=True)
-        self.r0_first_ko_head = nn.Linear(d, 3, bias=True)
-        self.r0_duel_oracle_head = nn.Linear(d, 1, bias=True)
+        if cfg.use_r0_deck_compiler:
+            self.r0_speed_head: nn.Linear | None = nn.Linear(R0_SPEED_DIM, 1, bias=True)
+            self.r0_first_ko_head: nn.Linear | None = nn.Linear(d, 3, bias=True)
+            self.r0_duel_oracle_head: nn.Linear | None = nn.Linear(d, 1, bias=True)
+        else:
+            self.r0_speed_head = None
+            self.r0_first_ko_head = None
+            self.r0_duel_oracle_head = None
 
     @torch.no_grad()
     def refresh_baked_gts_sem_(self) -> None:
@@ -916,6 +960,37 @@ class RetaimNetV9(nn.Module):
             return torch.tensor(int(drop_seed) & 0xFFFF, device=device, dtype=torch.int64)
         return torch.randint(0, 65536, (), device=device, dtype=torch.int64)
 
+    def _pool_simple_deck(
+        self,
+        deck_v: torch.Tensor | None,
+        sem_table: torch.Tensor,
+        w_dtype: torch.dtype,
+        *,
+        bsz: int,
+        device: torch.device,
+        do_ppg_drop: bool = False,
+        salt: torch.Tensor | int = 0,
+        ppg_id_dropout: float = 0.0,
+        apply_deck_dropout: bool = False,
+    ) -> torch.Tensor:
+        if self.deck_simple_fc is None or deck_v is None:
+            return torch.zeros((bsz, self.cfg.d_model), device=device, dtype=w_dtype)
+        d_id = self._embed_ids(deck_v, w_dtype)
+        if do_ppg_drop and ppg_id_dropout > 0.0:
+            d_keep = _hash_id_keep(deck_v, salt, ppg_id_dropout).to(w_dtype).unsqueeze(-1)
+            d_id = d_id * d_keep
+        d_sem = self._lookup_sem(deck_v, sem_table, w_dtype)
+        d_pres = (deck_v > 0).to(w_dtype).unsqueeze(-1)
+        if self.training and apply_deck_dropout and self.cfg.deck_dropout > 0.0:
+            row_keep = (
+                torch.rand((bsz, 1, 1), device=deck_v.device) >= self.cfg.deck_dropout
+            ).to(w_dtype)
+            d_pres = d_pres * row_keep
+        has_deck = (d_pres.sum(dim=1) > 0.5).to(w_dtype)  # [B, 1]
+        d_cat = torch.cat((d_id, d_sem), dim=-1) * d_pres
+        d_mean = d_cat.sum(dim=1) / d_pres.sum(dim=1).clamp_min(1.0)
+        return self.deck_simple_fc(d_mean) * has_deck
+
     def compile_matchup(
         self,
         char_vocab_ids: torch.Tensor,
@@ -929,10 +1004,28 @@ class RetaimNetV9(nn.Module):
         w_dtype = _compute_dtype(self.token_fc.weight, self.token_fc.weight)
         d = self.cfg.d_model
         if self.r0_compiler is None:
+            if self.deck_simple_fc is not None:
+                if my_deck_vocab_ids is None and not allow_empty_deck:
+                    raise ValueError(
+                        "RetaimNetV9.compile_matchup requires `my_deck_vocab_ids` when `use_simple_deck_pool` is enabled "
+                        "(pass `allow_empty_deck=True` to explicitly run without deck context)"
+                    )
+                sem_table, _ = self._active_sem_table(
+                    use_live_encoder=use_live_encoder, ir_slot_dropout=ir_slot_dropout
+                )
+                z_deck = self._pool_simple_deck(
+                    my_deck_vocab_ids,
+                    sem_table,
+                    w_dtype,
+                    bsz=bsz,
+                    device=char_vocab_ids.device,
+                )
+            else:
+                z_deck = torch.zeros((bsz, d), device=char_vocab_ids.device, dtype=w_dtype)
             return MatchupCacheV9(
                 z_char=torch.zeros((bsz, TOTAL_CHARS_LEN, d), device=char_vocab_ids.device, dtype=w_dtype),
                 z_matchup=torch.zeros((bsz, d), device=char_vocab_ids.device, dtype=w_dtype),
-                z_deck=torch.zeros((bsz, d), device=char_vocab_ids.device, dtype=w_dtype),
+                z_deck=z_deck,
                 z_speed=torch.zeros((bsz, R0_SPEED_DIM), device=char_vocab_ids.device, dtype=w_dtype),
             )
         if my_deck_vocab_ids is None and not allow_empty_deck:
@@ -1081,11 +1174,17 @@ class RetaimNetV9(nn.Module):
         eq_vec_4d = eq_vec.view(bsz, TOTAL_CHARS_LEN, 4, EMB_DIM)
         eq_sem_4d = eq_sem.view(bsz, TOTAL_CHARS_LEN, 4, STATIC_SEM_DIM)
         slot_vec = self.equip_slot_emb.weight.to(w_dtype).view(1, 1, 4, EMB_DIM)
-        chars_fused = self.sheaf_equip(
-            e_tok_raw[:, :TOTAL_CHARS_LEN, :],
-            torch.cat((eq_vec_4d + slot_vec, eq_sem_4d), dim=-1),
-            eq_present_4d,
-        )
+        if self.sheaf_equip is not None:
+            chars_fused = self.sheaf_equip(
+                e_tok_raw[:, :TOTAL_CHARS_LEN, :],
+                torch.cat((eq_vec_4d + slot_vec, eq_sem_4d), dim=-1),
+                eq_present_4d,
+            )
+        else:
+            assert self.char_equip_fc is not None
+            eq_cat = torch.cat((eq_vec_4d + slot_vec, eq_sem_4d), dim=-1) * eq_present_4d
+            eq_mean = eq_cat.sum(dim=2) / eq_present_4d.sum(dim=2).clamp_min(1.0)
+            chars_fused = e_tok_raw[:, :TOTAL_CHARS_LEN, :] + self.char_equip_fc(eq_mean)
 
         core = torch.cat((chars_fused, e_tok_raw[:, TOTAL_CHARS_LEN:CORE_TOKENS, :]), dim=1)
         core = core + self.core_pos_emb.weight.to(w_dtype).unsqueeze(0) + g_proj.unsqueeze(1)
@@ -1153,6 +1252,39 @@ class RetaimNetV9(nn.Module):
                 dim=1,
             )
         else:
+            if self.deck_simple_fc is not None:
+                if matchup_cache is not None:
+                    z_deck = matchup_cache.z_deck
+                    if z_deck.dtype != w_dtype:
+                        z_deck = z_deck.to(w_dtype)
+                    if z_deck.shape[0] == 1 and bsz > 1:
+                        z_deck = z_deck.expand(bsz, -1)
+                else:
+                    if my_deck_ids is None and not allow_empty_deck:
+                        raise ValueError(
+                            "RetaimNetV9 requires `my_deck_ids` or `matchup_cache` when `use_simple_deck_pool` is enabled "
+                            "(pass `allow_empty_deck=True` to explicitly run without deck context)"
+                        )
+                    deck_v = self.remap_dense_ids(my_deck_ids) if my_deck_ids is not None else None
+                    z_deck = self._pool_simple_deck(
+                        deck_v,
+                        sem_table,
+                        w_dtype,
+                        bsz=bsz,
+                        device=core.device,
+                        do_ppg_drop=do_ppg_drop,
+                        salt=salt,
+                        ppg_id_dropout=ppg_id_dropout,
+                        apply_deck_dropout=apply_deck_dropout,
+                    )
+                core = torch.cat(
+                    (
+                        core[:, :MY_DECK_TOK_IDX],
+                        core[:, MY_DECK_TOK_IDX : MY_DECK_TOK_IDX + 1] + z_deck.unsqueeze(1),
+                        core[:, REGISTER_TOK_IDX : REGISTER_TOK_IDX + 1],
+                    ),
+                    dim=1,
+                )
             z_matchup = core.new_zeros((bsz, self.cfg.d_model))
             z_speed = core.new_zeros((bsz, R0_SPEED_DIM))
 
@@ -1179,63 +1311,116 @@ class RetaimNetV9(nn.Module):
                 bsz, len(self.blocks), self.cfg.d_model
             )
 
-        # Shared Context 64 K/V
-        kc_raw, vc_raw = self.cross_kv(rms_norm(ctx_tok)).chunk(2, dim=-1)
-        k_ctx = rms_norm(kc_raw.view(bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim)).transpose(1, 2)
-        v_ctx = vc_raw.view(bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim).transpose(1, 2)
-
         n_blocks = len(self.blocks)
-        last_self_kv: tuple[torch.Tensor, torch.Tensor] | None = None
-        if self.block_attnres is not None:
-            ar = self.block_attnres
-            completed: list[torch.Tensor] = [core]
-            cur: torch.Tensor | None = None
-            for i, blk in enumerate(self.blocks):
-                if i == 0:
-                    h_in = core
-                else:
-                    if i % ar.group_size == 0 and cur is not None:
-                        completed.append(cur)
-                        cur = None
-                    sources = completed if cur is None else [*completed, cur]
-                    h_in = ar.aggregate(sources, ar.depth_queries[i - 1])
-                h_out, kv_opt = blk(
-                    h_in,
-                    k_ctx,
-                    v_ctx,
-                    ctx_bias,
-                    return_kv=(need_policy_tensors and i + 1 == n_blocks),
-                    ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
-                )
-                cur = h_out
-                if kv_opt is not None:
-                    last_self_kv = kv_opt
-            final_sources = completed if cur is None else [*completed, cur]
-            core = ar.aggregate(final_sources, ar.out_query)
+        if self.cfg.use_isotropic_96:
+            x_all = torch.cat((core, ctx_tok), dim=1)
+            all_bias = torch.cat(
+                (ctx_bias.new_zeros((bsz, 1, 1, CORE_TOKENS)), ctx_bias),
+                dim=-1,
+            ).contiguous()
+            if self.block_attnres is not None:
+                ar = self.block_attnres
+                completed = [x_all]
+                cur: torch.Tensor | None = None
+                for i, blk in enumerate(self.blocks):
+                    if i == 0:
+                        h_in = x_all
+                    else:
+                        if i % ar.group_size == 0 and cur is not None:
+                            completed.append(cur)
+                            cur = None
+                        sources = completed if cur is None else [*completed, cur]
+                        h_in = ar.aggregate(sources, ar.depth_queries[i - 1])
+                    h_out, _ = blk(
+                        h_in,
+                        None,
+                        None,
+                        None,
+                        return_kv=False,
+                        ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
+                        self_bias=all_bias,
+                    )
+                    cur = h_out
+                final_sources = completed if cur is None else [*completed, cur]
+                x_all = ar.aggregate(final_sources, ar.out_query)
+            else:
+                for i, blk in enumerate(self.blocks):
+                    x_all, _ = blk(
+                        x_all,
+                        None,
+                        None,
+                        None,
+                        return_kv=False,
+                        ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
+                        self_bias=all_bias,
+                    )
+            core = x_all[:, :CORE_TOKENS, :]
+            ptr_ctx: torch.Tensor | None = (
+                x_all[:, CORE_TOKENS : CORE_TOKENS + PTR_CTX_LEN, :] if need_policy_tensors else None
+            )
         else:
-            for i, blk in enumerate(self.blocks):
-                core, kv_opt = blk(
-                    core,
-                    k_ctx,
-                    v_ctx,
-                    ctx_bias,
-                    return_kv=(need_policy_tensors and i + 1 == n_blocks),
-                    ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
-                )
-                if kv_opt is not None:
-                    last_self_kv = kv_opt
+            # Shared Context 64 K/V
+            assert self.cross_kv is not None
+            kc_raw, vc_raw = self.cross_kv(rms_norm(ctx_tok)).chunk(2, dim=-1)
+            k_ctx = rms_norm(kc_raw.view(bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim)).transpose(1, 2)
+            v_ctx = vc_raw.view(bsz, CONTEXT_TOKENS, self.n_heads, self.head_dim).transpose(1, 2)
 
-        ptr_ctx: torch.Tensor | None = None
-        if need_policy_tensors:
-            assert last_self_kv is not None
-            k_last, v_last = last_self_kv
-            d = core.shape[-1]
-            ptr_ctx_raw = ctx_tok[:, :PTR_CTX_LEN, :]
-            h_p = rms_norm(ptr_ctx_raw)
-            q_p = rms_norm(self.ptr_ctx_q(h_p).view(bsz, PTR_CTX_LEN, self.n_heads, self.head_dim)).transpose(1, 2)
-            p_out = _self_attention(q_p, k_last, v_last, self.cfg.attn_backend).transpose(1, 2)
-            p_gate = torch.sigmoid(self.ptr_ctx_gate(h_p)).unsqueeze(-1)
-            ptr_ctx = ptr_ctx_raw + self.ptr_ctx_o((p_out * p_gate).reshape(bsz, PTR_CTX_LEN, d))
+            last_self_kv: tuple[torch.Tensor, torch.Tensor] | None = None
+            if self.block_attnres is not None:
+                ar = self.block_attnres
+                completed = [core]
+                cur = None
+                for i, blk in enumerate(self.blocks):
+                    if i == 0:
+                        h_in = core
+                    else:
+                        if i % ar.group_size == 0 and cur is not None:
+                            completed.append(cur)
+                            cur = None
+                        sources = completed if cur is None else [*completed, cur]
+                        h_in = ar.aggregate(sources, ar.depth_queries[i - 1])
+                    h_out, kv_opt = blk(
+                        h_in,
+                        k_ctx,
+                        v_ctx,
+                        ctx_bias,
+                        return_kv=(need_policy_tensors and i + 1 == n_blocks),
+                        ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
+                    )
+                    cur = h_out
+                    if kv_opt is not None:
+                        last_self_kv = kv_opt
+                final_sources = completed if cur is None else [*completed, cur]
+                core = ar.aggregate(final_sources, ar.out_query)
+            else:
+                for i, blk in enumerate(self.blocks):
+                    core, kv_opt = blk(
+                        core,
+                        k_ctx,
+                        v_ctx,
+                        ctx_bias,
+                        return_kv=(need_policy_tensors and i + 1 == n_blocks),
+                        ffn_mod=(ffn_mods[:, i, :] if ffn_mods is not None else None),
+                    )
+                    if kv_opt is not None:
+                        last_self_kv = kv_opt
+
+            ptr_ctx = None
+            if need_policy_tensors:
+                assert last_self_kv is not None
+                assert (
+                    self.ptr_ctx_q is not None
+                    and self.ptr_ctx_gate is not None
+                    and self.ptr_ctx_o is not None
+                )
+                k_last, v_last = last_self_kv
+                d = core.shape[-1]
+                ptr_ctx_raw = ctx_tok[:, :PTR_CTX_LEN, :]
+                h_p = rms_norm(ptr_ctx_raw)
+                q_p = rms_norm(self.ptr_ctx_q(h_p).view(bsz, PTR_CTX_LEN, self.n_heads, self.head_dim)).transpose(1, 2)
+                p_out = _self_attention(q_p, k_last, v_last, self.cfg.attn_backend).transpose(1, 2)
+                p_gate = torch.sigmoid(self.ptr_ctx_gate(h_p)).unsqueeze(-1)
+                ptr_ctx = ptr_ctx_raw + self.ptr_ctx_o((p_out * p_gate).reshape(bsz, PTR_CTX_LEN, d))
 
         cls_tok = core[:, GLOBAL_CLS_TOK_IDX, :]
         core_mean = (core[:, :REGISTER_TOK_IDX, :] * core_live).sum(dim=1) / core_live.sum(dim=1).clamp_min(1.0)
@@ -1544,7 +1729,6 @@ class RetaimNetV9(nn.Module):
             use_live_encoder=use_live_encoder,
             ir_slot_dropout=ir_slot_dropout,
         )
-        bsz = token_ids.shape[0]
         w_dtype = _compute_dtype(self.static_sem, self.token_fc.weight)
         char_vocab_ids = self.remap_dense_ids(token_ids[:, :TOTAL_CHARS_LEN])
         if self.r0_compiler is not None and my_deck_ids is None and not allow_empty_deck:
@@ -1556,33 +1740,36 @@ class RetaimNetV9(nn.Module):
         do_drop = self.training and (ppg_id_dropout > 0.0 or ppg_char_id_dropout > 0.0)
         salt = self._make_drop_salt(drop_seed, char_vocab_ids.device) if do_drop else 0
 
-        if self.r0_compiler is None:
-            z_matchup = torch.zeros((bsz, self.cfg.d_model), device=token_ids.device, dtype=w_dtype)
-            z_speed = torch.zeros((bsz, R0_SPEED_DIM), device=token_ids.device, dtype=w_dtype)
+        if (
+            self.r0_compiler is None
+            or self.r0_speed_head is None
+            or self.r0_first_ko_head is None
+            or self.r0_duel_oracle_head is None
+        ):
+            raise ValueError("RetaimNetV9.forward_r0_aux requires `use_r0_deck_compiler=True`")
+        c_id = self._embed_ids(char_vocab_ids, w_dtype)
+        if do_drop and ppg_char_id_dropout > 0.0:
+            c_id = c_id * _hash_id_keep(char_vocab_ids, salt, ppg_char_id_dropout).to(w_dtype).unsqueeze(-1)
+        c_sem = self._lookup_sem(char_vocab_ids, sem_table, w_dtype)
+        if deck_v is not None:
+            d_id = self._embed_ids(deck_v, w_dtype)
+            if do_drop and ppg_id_dropout > 0.0:
+                d_id = d_id * _hash_id_keep(deck_v, salt, ppg_id_dropout).to(w_dtype).unsqueeze(-1)
+            d_sem = self._lookup_sem(deck_v, sem_table, w_dtype)
+            d_pres = (deck_v > 0).to(w_dtype).unsqueeze(-1)
         else:
-            c_id = self._embed_ids(char_vocab_ids, w_dtype)
-            if do_drop and ppg_char_id_dropout > 0.0:
-                c_id = c_id * _hash_id_keep(char_vocab_ids, salt, ppg_char_id_dropout).to(w_dtype).unsqueeze(-1)
-            c_sem = self._lookup_sem(char_vocab_ids, sem_table, w_dtype)
-            if deck_v is not None:
-                d_id = self._embed_ids(deck_v, w_dtype)
-                if do_drop and ppg_id_dropout > 0.0:
-                    d_id = d_id * _hash_id_keep(deck_v, salt, ppg_id_dropout).to(w_dtype).unsqueeze(-1)
-                d_sem = self._lookup_sem(deck_v, sem_table, w_dtype)
-                d_pres = (deck_v > 0).to(w_dtype).unsqueeze(-1)
-            else:
-                d_id = d_sem = d_pres = None
-            rc = self.r0_compiler(
-                c_id,
-                c_sem,
-                deck_id_vec=d_id,
-                deck_sem_vec=d_sem,
-                deck_vocab_ids=deck_v,
-                deck_present=d_pres,
-                bus_prod_table=self.bus_prod,
-                bus_cons_table=self.bus_cons,
-            )
-            z_matchup, z_speed = rc.z_matchup, rc.z_speed
+            d_id = d_sem = d_pres = None
+        rc = self.r0_compiler(
+            c_id,
+            c_sem,
+            deck_id_vec=d_id,
+            deck_sem_vec=d_sem,
+            deck_vocab_ids=deck_v,
+            deck_present=d_pres,
+            bus_prod_table=self.bus_prod,
+            bus_cons_table=self.bus_cons,
+        )
+        z_matchup, z_speed = rc.z_matchup, rc.z_speed
         return (
             self.r0_speed_head(z_speed).squeeze(-1).float(),
             self.r0_first_ko_head(z_matchup).float(),
@@ -1807,9 +1994,21 @@ class RetaimNetV9(nn.Module):
             aux_eor_ko=self.aux_eor_ko(ctx).float(),
             aux_char_surv=self.aux_char_surv(core[:, :TOTAL_CHARS_LEN, :]).squeeze(-1).float(),
             nrs_pred=self.nrs_head(ctx).float(),
-            r0_speed_pred=self.r0_speed_head(z_speed).squeeze(-1).float() if include_r0_heads else None,
-            r0_first_ko_logits=self.r0_first_ko_head(z_matchup).float() if include_r0_heads else None,
-            r0_duel_oracle_logit=self.r0_duel_oracle_head(z_matchup).squeeze(-1).float() if include_r0_heads else None,
+            r0_speed_pred=(
+                self.r0_speed_head(z_speed).squeeze(-1).float()
+                if (include_r0_heads and self.r0_speed_head is not None)
+                else None
+            ),
+            r0_first_ko_logits=(
+                self.r0_first_ko_head(z_matchup).float()
+                if (include_r0_heads and self.r0_first_ko_head is not None)
+                else None
+            ),
+            r0_duel_oracle_logit=(
+                self.r0_duel_oracle_head(z_matchup).squeeze(-1).float()
+                if (include_r0_heads and self.r0_duel_oracle_head is not None)
+                else None
+            ),
             ir_hidden=ir_hidden,
         )
 
@@ -1974,6 +2173,16 @@ def load_and_verify_safetensors_v9(
                 raise ValueError(
                     f"Safetensors v9 metadata mismatch for `schema_version` in {p}: got={got_sv!r} expected={exp_sv!r}"
                 )
+            for opt_key, opt_default, opt_val in (
+                ("use_sheaf_equip", "true", "true" if cfg.use_sheaf_equip else "false"),
+                ("use_simple_deck_pool", "false", "true" if cfg.use_simple_deck_pool else "false"),
+                ("use_isotropic_96", "false", "true" if cfg.use_isotropic_96 else "false"),
+            ):
+                got_opt = meta.get(opt_key, opt_default)
+                if got_opt != opt_val:
+                    raise ValueError(
+                        f"Safetensors v9 metadata mismatch for `{opt_key}` in {p}: got={got_opt!r} expected={opt_val!r}"
+                    )
         state_dict: dict[str, torch.Tensor] = {}
         for k in f.keys():  # noqa: SIM118
             t = f.get_tensor(k)

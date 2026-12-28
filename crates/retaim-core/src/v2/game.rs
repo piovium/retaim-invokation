@@ -2334,7 +2334,8 @@ impl GameV2 {
             for &dk in arg.fixed_dice.iter() {
                 pool.add(dk, 1);
             }
-            let rand_cnt = 8usize.saturating_sub(arg.fixed_dice.len());
+            let roll_total = usize::from(self.state.config.roll_dice_count.clamp(1, 16));
+            let rand_cnt = roll_total.saturating_sub(arg.fixed_dice.len());
             if self.always_omni_per_player[who as usize] {
                 pool.add(DiceKind::OmniOrAligned, rand_cnt as u8);
             } else {

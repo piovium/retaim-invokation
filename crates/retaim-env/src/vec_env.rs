@@ -427,6 +427,7 @@ impl EnvSlot {
             mutate_ratio,
             focus_pool,
             focus_ratio,
+            8,
         );
         let legal_bits = advance_forced_states(&mut game);
         Self {
@@ -484,11 +485,19 @@ impl EnvSlot {
         focus_pool: Option<&DeckPool>,
         focus_ratio: f32,
         v9_cfg: Option<&V9CurriculumConfig>,
+        roll_dice_count: u8,
     ) {
         self.seed_counter = self.seed_counter.wrapping_add(7919);
         self.matchup_idx = self.matchup_idx.wrapping_add(1);
-        let (game, focus_seat, slice_id) = if let Some(cfg) = v9_cfg {
-            spawn_match_v9(self.seed_counter, self.matchup_idx, pool, focus_pool, cfg)
+        let (mut game, focus_seat, slice_id) = if let Some(cfg) = v9_cfg {
+            spawn_match_v9(
+                self.seed_counter,
+                self.matchup_idx,
+                pool,
+                focus_pool,
+                cfg,
+                roll_dice_count,
+            )
         } else {
             let (g, fs) = spawn_match(
                 self.seed_counter,
@@ -498,9 +507,11 @@ impl EnvSlot {
                 mutate_ratio,
                 focus_pool,
                 focus_ratio,
+                roll_dice_count,
             );
             (g, fs, 255)
         };
+        game.state.config.roll_dice_count = roll_dice_count;
         self.game = game;
         self.focus_seat = focus_seat;
         self.slice_id = slice_id;
@@ -547,6 +558,7 @@ const fn clamp_minstd_seed(raw: u32) -> u32 {
     (raw % 2_147_483_646) + 1
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn spawn_match(
     seed: u32,
@@ -556,6 +568,7 @@ fn spawn_match(
     mutate_ratio: f32,
     focus_pool: Option<&DeckPool>,
     focus_ratio: f32,
+    roll_dice_count: u8,
 ) -> (GameV2, u8) {
     let mut rng = MinStdRng::new(clamp_minstd_seed(
         seed.wrapping_mul(1_664_525)
@@ -603,7 +616,10 @@ fn spawn_match(
         &k0,
         c1,
         &k1,
-        GameConfigV2::default(),
+        GameConfigV2 {
+            roll_dice_count,
+            ..GameConfigV2::default()
+        },
         clamp_minstd_seed(seed),
     )
     .expect("valid deck pool");
@@ -617,6 +633,7 @@ fn spawn_match_v9(
     pool: &DeckPool,
     focus_pool: Option<&DeckPool>,
     cfg: &V9CurriculumConfig,
+    roll_dice_count: u8,
 ) -> (GameV2, u8, u8) {
     let mut rng = MinStdRng::new(clamp_minstd_seed(
         seed.wrapping_mul(1_664_525)
@@ -710,7 +727,10 @@ fn spawn_match_v9(
         &k0,
         c1,
         &k1,
-        GameConfigV2::default(),
+        GameConfigV2 {
+            roll_dice_count,
+            ..GameConfigV2::default()
+        },
         clamp_minstd_seed(seed),
     )
     .expect("valid v9 curriculum deck");
@@ -1002,6 +1022,7 @@ pub struct RustBatchEnv {
     lethal_seen_total: u64,
     lethal_rng: MinStdRng,
     schema_version: u8,
+    roll_dice_count: u8,
 }
 
 impl RustBatchEnv {
@@ -1059,7 +1080,28 @@ impl RustBatchEnv {
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
             schema_version: 9,
+            roll_dice_count: 8,
         }
+    }
+
+    /// Set initial dice rolled per round (`1..=16`, default `8`).
+    /// Call before stepping (or outside `PhaseKind::Roll`) so already-rolled dice pools
+    /// stay consistent with the encoder and determinizer.
+    #[inline]
+    pub fn set_roll_dice_count(&mut self, count: u8) -> Result<(), String> {
+        if !(1..=16).contains(&count) {
+            return Err(format!("invalid roll_dice_count {count} (expected 1..=16)"));
+        }
+        self.roll_dice_count = count;
+        for slot in &mut self.envs {
+            slot.game.state.config.roll_dice_count = count;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn roll_dice_count(&self) -> u8 {
+        self.roll_dice_count
     }
 
     #[inline]
@@ -1141,6 +1183,7 @@ impl RustBatchEnv {
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
             schema_version: 9,
+            roll_dice_count: 8,
         }
     }
 
@@ -1212,6 +1255,7 @@ impl RustBatchEnv {
             lethal_seen_total: 0,
             lethal_rng: MinStdRng::new(seed.wrapping_add(0x51A7).max(1)),
             schema_version: 9,
+            roll_dice_count: 8,
         }
     }
 
@@ -1256,8 +1300,18 @@ impl RustBatchEnv {
         let focus_pool = self.focus_pool.as_ref();
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
+        let roll_dice = self.roll_dice_count;
         self.envs.par_iter_mut().for_each(|slot| {
-            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, Some(&cfg));
+            slot.reset(
+                nums,
+                pool,
+                mix,
+                mutate,
+                focus_pool,
+                focus_ratio,
+                Some(&cfg),
+                roll_dice,
+            );
         });
         self.v9_curriculum = Some(cfg);
     }
@@ -1438,6 +1492,7 @@ impl RustBatchEnv {
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
         let sv = self.schema_version;
+        let roll_dice = self.roll_dice_count;
         let priv_dim = self.priv_dim();
 
         let range_fin = range.clone();
@@ -1469,7 +1524,16 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
+                            slot.reset(
+                                nums,
+                                pool,
+                                mix,
+                                mutate,
+                                focus_pool,
+                                focus_ratio,
+                                v9_cfg,
+                                roll_dice,
+                            );
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -1504,7 +1568,16 @@ impl RustBatchEnv {
                             ),
                             cal,
                         )| {
-                            slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
+                            slot.reset(
+                                nums,
+                                pool,
+                                mix,
+                                mutate,
+                                focus_pool,
+                                focus_ratio,
+                                v9_cfg,
+                                roll_dice,
+                            );
                             *actor_out = slot.game.state.current_actor().unwrap_or(0);
                             *cr = slot.game.state.round;
                             *chp = calc_hp_diff(&slot.game.state)[0];
@@ -1602,6 +1675,7 @@ impl RustBatchEnv {
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
         let sv = self.schema_version;
+        let roll_dice = self.roll_dice_count;
         let priv_dim = self.priv_dim();
 
         let step_logic = |slot: &mut EnvSlot,
@@ -1668,7 +1742,16 @@ impl RustBatchEnv {
                     0.0
                 };
                 *rew = term_r - phi_t;
-                slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
+                slot.reset(
+                    nums,
+                    pool,
+                    mix,
+                    mutate,
+                    focus_pool,
+                    focus_ratio,
+                    v9_cfg,
+                    roll_dice,
+                );
             } else {
                 let f_t = if shaping != 0.0 {
                     let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -1951,6 +2034,7 @@ impl RustBatchEnv {
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
+        let roll_dice = self.roll_dice_count;
 
         self.envs[range]
             .par_iter_mut()
@@ -1975,7 +2059,16 @@ impl RustBatchEnv {
                     ),
                     md_out,
                 )| {
-                    slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
+                    slot.reset(
+                        nums,
+                        pool,
+                        mix,
+                        mutate,
+                        focus_pool,
+                        focus_ratio,
+                        v9_cfg,
+                        roll_dice,
+                    );
                     *actor_out = slot.game.state.current_actor().unwrap_or(0);
                     *cr = slot.game.state.round;
                     *chp = calc_hp_diff(&slot.game.state)[0];
@@ -2024,6 +2117,7 @@ impl RustBatchEnv {
         let focus_ratio = self.focus_ratio;
         let nums = &*self.fast_op_nums;
         let v9_cfg = self.v9_curriculum.as_ref();
+        let roll_dice = self.roll_dice_count;
 
         self.envs[range]
             .par_iter_mut()
@@ -2149,7 +2243,16 @@ impl RustBatchEnv {
                         };
                         // Phi(s_term) = 0 -> F_t = 0 - Phi(s_t)
                         *rew = term_r - phi_t;
-                        slot.reset(nums, pool, mix, mutate, focus_pool, focus_ratio, v9_cfg);
+                        slot.reset(
+                            nums,
+                            pool,
+                            mix,
+                            mutate,
+                            focus_pool,
+                            focus_ratio,
+                            v9_cfg,
+                            roll_dice,
+                        );
                     } else {
                         let f_t = if shaping != 0.0 {
                             let next_actor = slot.game.state.current_actor().unwrap_or(0);
@@ -3561,5 +3664,49 @@ mod tests {
         };
         env.encode_all_into_slices(&mut slices_bf16);
         assert!(priv_bf16.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn roll_dice_count_perturbation_and_validation() {
+        let mut env = RustBatchEnv::paired_eval(2, 42, DeckPool::builtin_v73());
+        assert_eq!(env.roll_dice_count(), 8);
+        assert!(env.set_roll_dice_count(0).is_err());
+        assert!(env.set_roll_dice_count(17).is_err());
+        assert!(env.set_roll_dice_count(6).is_ok());
+        assert_eq!(env.roll_dice_count(), 6);
+        assert_eq!(env.envs[0].game.state.config.roll_dice_count, 6);
+        assert_eq!(env.envs[1].game.state.config.roll_dice_count, 6);
+
+        // Advance past Mulligan (choose keep-all preset 68) into Roll phase so 6 dice are rolled.
+        let mut step_out = StepBatchOut::new(2);
+        let mut actions = [68usize, 68usize];
+        for _ in 0..8 {
+            if matches!(
+                env.envs[0].game.state.phase,
+                retaim_core::v2::types::PhaseKind::Roll
+            ) {
+                break;
+            }
+            for i in 0..2 {
+                let bits = env.envs[i].legal_bits;
+                actions[i] = bits.trailing_zeros() as usize;
+            }
+            env.step_range_into(0..2, &actions, &mut step_out);
+        }
+        let g0 = &env.envs[0].game;
+        assert_eq!(g0.state.phase, retaim_core::v2::types::PhaseKind::Roll);
+        let actor = g0.state.current_actor().unwrap_or(0) as usize;
+        assert_eq!(
+            g0.state.players[actor].dice.total(),
+            6,
+            "expected 6 rolled dice for active actor in Roll phase"
+        );
+        assert_eq!(
+            g0.state.players[actor ^ 1].dice.total(),
+            6,
+            "expected 6 rolled dice for opponent in Roll phase"
+        );
+        // Encoder reports opp_dice_total = roll_dice_count / 16 while opp is in RerollDice.
+        assert!((step_out.actor_obs[16] - (6.0 / 16.0)).abs() < 1e-6);
     }
 }

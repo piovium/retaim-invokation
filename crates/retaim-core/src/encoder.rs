@@ -1066,7 +1066,7 @@ pub(crate) fn encode_actor_features_impl<const V10: bool>(
     let opp_dice_total = if state.phase == PhaseKind::Roll
         && matches!(state.waiting, WaitingV2::RerollDice { .. })
     {
-        8u8
+        state.config.roll_dice_count.clamp(1, 16)
     } else {
         p_opp.dice.total()
     };

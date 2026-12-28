@@ -526,6 +526,19 @@ impl PyBatchEnv {
         self.inner.priv_dim()
     }
 
+    /// Set initial dice rolled per round (`1..=16`, default `8`).
+    /// Call before stepping (or outside `PhaseKind::Roll`) to avoid mid-roll skew.
+    fn set_roll_dice_count(&mut self, roll_dice_count: u8) -> PyResult<()> {
+        self.inner
+            .set_roll_dice_count(roll_dice_count)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[getter]
+    fn roll_dice_count(&self) -> u8 {
+        self.inner.roll_dice_count()
+    }
+
     fn set_hp_shaping(&mut self, hp_shaping: f32) {
         self.inner.set_hp_shaping(hp_shaping);
     }

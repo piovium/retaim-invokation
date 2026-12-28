@@ -615,6 +615,9 @@ class TrainConfig:
     use_full_bus96: bool = True
     use_r0_deck_compiler: bool = True
     use_adt_modes: bool = True
+    use_sheaf_equip: bool = True
+    use_simple_deck_pool: bool = False
+    use_isotropic_96: bool = False
     deck_dropout: float = 0.10
     id_soft_cap_radius: float = 1.5
     id_emb_wd: float = 0.08
@@ -670,6 +673,8 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
         raise ValueError(f"--schema-version={cfg.schema_version} requires --arch v9")
     if cfg.use_v10_bus_tables and cfg.arch != "v9":
         raise ValueError("--v10-bus-tables requires --arch v9")
+    if cfg.use_r0_deck_compiler and cfg.use_simple_deck_pool:
+        raise ValueError("--r0-deck-compiler and --simple-deck-pool are mutually exclusive")
     if cfg.resume_path is not None and cfg.init_from_path is not None:
         raise ValueError("--resume and --init-from are mutually exclusive")
     if cfg.keep_pfsp_from is not None and cfg.init_from_path is None:
@@ -1217,6 +1222,9 @@ def _build_net_cfg(cfg: TrainConfig) -> AnyNetCfg:
             use_full_bus96=cfg.use_full_bus96,
             use_r0_deck_compiler=cfg.use_r0_deck_compiler,
             use_adt_modes=cfg.use_adt_modes,
+            use_sheaf_equip=cfg.use_sheaf_equip,
+            use_simple_deck_pool=cfg.use_simple_deck_pool,
+            use_isotropic_96=cfg.use_isotropic_96,
             deck_dropout=cfg.deck_dropout,
             id_soft_cap_radius=cfg.id_soft_cap_radius,
             use_critic_opp_hand=cfg.use_critic_opp_hand,
@@ -2764,6 +2772,9 @@ def _save_full_checkpoint(
                 "use_full_bus96": net_cfg.use_full_bus96,
                 "use_r0_deck_compiler": net_cfg.use_r0_deck_compiler,
                 "use_adt_modes": net_cfg.use_adt_modes,
+                "use_sheaf_equip": net_cfg.use_sheaf_equip,
+                "use_simple_deck_pool": net_cfg.use_simple_deck_pool,
+                "use_isotropic_96": net_cfg.use_isotropic_96,
                 "deck_dropout": net_cfg.deck_dropout,
                 "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
                 "bus_channels": net_cfg.bus_channels,
@@ -2854,6 +2865,9 @@ def _save_full_checkpoint(
                 "use_full_bus96": net_cfg.use_full_bus96,
                 "use_r0_deck_compiler": net_cfg.use_r0_deck_compiler,
                 "use_adt_modes": net_cfg.use_adt_modes,
+                "use_sheaf_equip": net_cfg.use_sheaf_equip,
+                "use_simple_deck_pool": net_cfg.use_simple_deck_pool,
+                "use_isotropic_96": net_cfg.use_isotropic_96,
                 "deck_dropout": net_cfg.deck_dropout,
                 "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
                 "id_emb_wd": cfg.id_emb_wd,
@@ -2864,7 +2878,7 @@ def _save_full_checkpoint(
                 "v9_sharp_mirror_prob": cfg.v9_sharp_mirror_prob,
                 "lethal_mine_cap": cfg.lethal_mine_cap,
                 "nrs_aux_coef": cfg.nrs_aux_coef,
-                "r0_aux_coef": cfg.r0_aux_coef,
+                "r0_aux_coef": cfg.r0_aux_coef if net_cfg.use_r0_deck_compiler else 0.0,
                 "gts_ir_aux_coef": cfg.gts_ir_aux_coef,
                 "schema_version": net_cfg.schema_version,
                 "privileged_dim": net_cfg.privileged_dim,
@@ -3440,7 +3454,7 @@ def run_training(cfg: TrainConfig) -> None:
     gpu_nrs = torch.empty((t_steps, n), device=device, dtype=torch.int32) if is_v9 else None
     r0_buf = (
         (R0EpisodeBuffer(n, max_cap=8192, balance_seats=True) if cfg.r0_balance_seats else R0EpisodeBuffer(n, max_cap=8192))
-        if (is_v9 and cfg.r0_aux_coef > 0.0 and cfg.ppg_every > 0)
+        if (is_v9 and cfg.use_r0_deck_compiler and cfg.r0_aux_coef > 0.0 and cfg.ppg_every > 0)
         else None
     )
     gpu_old_lp = (
@@ -6028,6 +6042,12 @@ def main() -> None:
     parser.add_argument("--no-gts-ir-net", action="store_true")
     parser.add_argument("--use-gts-ir-net", action="store_true")
     parser.add_argument("--block-attnres", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--sheaf-equip", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--full-bus96", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--r0-deck-compiler", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--simple-deck-pool", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--adt-modes", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--isotropic-96", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--attnres-groups", type=int)
     parser.add_argument("--v9-curriculum", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--v9-slice-probs", type=str)
@@ -6178,6 +6198,17 @@ def main() -> None:
         cfg.use_gts_ir_net = True
     if args.block_attnres is not None:
         cfg.use_block_attnres = bool(args.block_attnres)
+    for field_name, arg_name in (
+        ("use_sheaf_equip", "sheaf_equip"),
+        ("use_full_bus96", "full_bus96"),
+        ("use_r0_deck_compiler", "r0_deck_compiler"),
+        ("use_simple_deck_pool", "simple_deck_pool"),
+        ("use_adt_modes", "adt_modes"),
+        ("use_isotropic_96", "isotropic_96"),
+    ):
+        val = getattr(args, arg_name)
+        if val is not None:
+            setattr(cfg, field_name, bool(val))
     if args.v9_curriculum is not None:
         cfg.v9_curriculum = bool(args.v9_curriculum)
     if args.v9_slice_probs is not None:

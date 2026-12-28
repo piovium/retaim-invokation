@@ -38,6 +38,7 @@ _EXCLUDED_NAME_SUBSTRS = (
     "token_fc",
     "global_fc",
     "char_equip_fc",
+    "deck_simple_fc",
     # Pointer / output heads
     "ptr_card_q",
     "ptr_my_char_k",

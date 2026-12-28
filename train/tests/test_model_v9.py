@@ -691,5 +691,213 @@ class TestModelV9(unittest.TestCase):
             self.assertEqual(float(en_ext[next_vid:].abs().max().item()), 0.0)
 
 
+class TestExp112StripDownToggles(unittest.TestCase):
+    def _arm_cfgs(self) -> dict[str, RetaimNetV9Config]:
+        base = {
+            "d_model": 64,
+            "n_heads": 4,
+            "n_layers": 4,
+            "r0_d_model": 32,
+            "r0_n_heads": 2,
+            "r0_n_layers": 1,
+            "attn_backend": "math",
+            "use_gts_ir_net": False,
+            "use_block_attnres": False,
+        }
+        return {
+            "A_full": RetaimNetV9Config(**base),
+            "B_stripped": RetaimNetV9Config(
+                **base,
+                use_sheaf_equip=False,
+                use_full_bus96=False,
+                use_r0_deck_compiler=False,
+                use_simple_deck_pool=True,
+                use_adt_modes=False,
+            ),
+            "C_iso96": RetaimNetV9Config(
+                **base,
+                use_sheaf_equip=False,
+                use_full_bus96=False,
+                use_r0_deck_compiler=False,
+                use_simple_deck_pool=True,
+                use_adt_modes=False,
+                use_isotropic_96=True,
+            ),
+        }
+
+    def test_default_v9_metadata_omits_exp112_keys(self) -> None:
+        meta = RetaimNetV9Config.v9_fast_val().metadata_dict()
+        for k in ("use_sheaf_equip", "use_simple_deck_pool", "use_isotropic_96"):
+            self.assertNotIn(k, meta)
+
+    def test_invalid_r0_and_simple_deck_pool_combo_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            RetaimNetV9(
+                RetaimNetV9Config.v9_fast_val(
+                    d_model=64,
+                    n_heads=4,
+                    n_layers=2,
+                    use_gts_ir_net=False,
+                    use_r0_deck_compiler=True,
+                    use_simple_deck_pool=True,
+                )
+            )
+
+    def test_three_arms_forward_backward_soap_and_roundtrip(self) -> None:
+        from retaim_train.cuda_arena import load_eval_net
+        from retaim_train.sliced_muon import build_sliced_muon_param_groups, sliced_muon_coverage
+        from retaim_train.sliced_soap import SlicedSOAP
+
+        batch = _sample_real_v9_batch(n=4)
+        for arm_name, cfg in self._arm_cfgs().items():
+            with self.subTest(arm=arm_name):
+                torch.manual_seed(17)
+                net = RetaimNetV9(cfg).train()
+                out = net.forward_all(
+                    batch["actor_obs"],
+                    batch["token_ids"],
+                    batch["char_equip_ids"],
+                    batch["critic_priv"],
+                    batch["action_mask_f32"],
+                    my_deck_ids=batch["my_deck_ids"],
+                    opp_hand_ids=batch["opp_hand_ids"],
+                    include_r0_heads=cfg.use_r0_deck_compiler,
+                )
+                loss = (
+                    out.log_probs.mean()
+                    + out.v_oracle_logits.mean()
+                    + out.oracle_win_logit.mean()
+                    + out.oracle_win_iaac_logit.mean()
+                    + out.p_win_logit.mean()
+                    + out.belief_pred.mean()
+                    + out.belief_static.mean()
+                    + out.aux_eor_hp.mean()
+                    + out.aux_eor_ko.mean()
+                    + out.aux_char_surv.mean()
+                    + out.nrs_pred.mean()
+                    + (out.mode_probs.mean() if out.mode_probs is not None else 0.0)
+                    + (out.r0_speed_pred.mean() if out.r0_speed_pred is not None else 0.0)
+                    + (out.r0_first_ko_logits.mean() if out.r0_first_ko_logits is not None else 0.0)
+                    + (out.r0_duel_oracle_logit.mean() if out.r0_duel_oracle_logit is not None else 0.0)
+                )
+                loss.backward()
+                self.assertTrue(torch.isfinite(loss))
+
+                # Every trainable param in Arm C must receive a finite gradient (zero unused trunk params)
+                for pname, p in net.named_parameters():
+                    if not p.requires_grad:
+                        continue
+                    if arm_name == "C_iso96" and pname.startswith(
+                        (
+                            "cross_kv",
+                            "ptr_ctx_",
+                            "sheaf_equip",
+                            "full_bus96",
+                            "r0_compiler",
+                            "r0_speed_head",
+                            "r0_first_ko_head",
+                            "r0_duel_oracle_head",
+                            "adt_",
+                        )
+                    ):
+                        self.fail(f"unexpected parameter {pname} present in {arm_name}")
+                    if arm_name in ("B_stripped", "C_iso96") and p.grad is None:
+                        self.fail(f"parameter {pname} received no gradient in {arm_name}")
+                    if p.grad is not None:
+                        self.assertTrue(torch.isfinite(p.grad).all(), f"non-finite grad in {pname}")
+
+                # SlicedSOAP routing & step parity
+                muon_grps, adamw_grps = build_sliced_muon_param_groups(net, lr=1e-3, weight_decay=0.0)
+                cov = sliced_muon_coverage(net, muon_grps)
+                self.assertGreater(cov["muon_params"], 0)
+                if arm_name == "C_iso96":
+                    self.assertEqual(cov["slice_tensor_counts"].get(3), cfg.n_layers)
+                    self.assertNotIn(2, cov["slice_tensor_counts"])
+                    muon_ids = {id(p) for g in muon_grps for p in g["params"]}
+                    self.assertNotIn(id(net.char_equip_fc.weight), muon_ids)  # type: ignore[union-attr]
+                    self.assertNotIn(id(net.deck_simple_fc.weight), muon_ids)  # type: ignore[union-attr]
+                    for blk in net.blocks:
+                        self.assertIn(id(blk.qkv.weight), muon_ids)  # type: ignore[union-attr]
+                        self.assertIn(id(blk.o_proj.weight), muon_ids)  # type: ignore[union-attr]
+                        self.assertIn(id(blk.relu_fc1.weight), muon_ids)  # type: ignore[union-attr]
+                        self.assertIn(id(blk.relu_fc2.weight), muon_ids)  # type: ignore[union-attr]
+                soap = SlicedSOAP(muon_grps, lr=1e-3, precondition_frequency=1)
+                soap.step()
+                if adamw_grps:
+                    adam = torch.optim.AdamW(adamw_grps, lr=1e-3)
+                    adam.step()
+
+                # Eval forward methods + compile_matchup cache equivalence
+                net.eval()
+                with torch.no_grad():
+                    lp_u, v_u = net.forward_search(
+                        batch["actor_obs"],
+                        batch["token_ids"],
+                        batch["char_equip_ids"],
+                        batch["action_mask_f32"],
+                        my_deck_ids=batch["my_deck_ids"],
+                    )
+                    cache = net.compile_matchup_from_dense(
+                        batch["token_ids"][:, :6], batch["my_deck_ids"]
+                    )
+                    lp_c, v_c = net.forward_search(
+                        batch["actor_obs"],
+                        batch["token_ids"],
+                        batch["char_equip_ids"],
+                        batch["action_mask_f32"],
+                        matchup_cache=cache,
+                    )
+                    self.assertTrue(torch.allclose(lp_u, lp_c, atol=1e-5))
+                    self.assertTrue(torch.allclose(v_u, v_c, atol=1e-5))
+                    net.forward_rollout(
+                        batch["actor_obs"],
+                        batch["token_ids"],
+                        batch["char_equip_ids"],
+                        batch["critic_priv"],
+                        batch["action_mask_f32"],
+                        my_deck_ids=batch["my_deck_ids"],
+                    )
+                    net.forward_bootstrap(
+                        batch["actor_obs"],
+                        batch["token_ids"],
+                        batch["char_equip_ids"],
+                        batch["critic_priv"],
+                        my_deck_ids=batch["my_deck_ids"],
+                    )
+
+                # Export + load_eval_net roundtrip + fail-closed mismatch checks
+                with tempfile.TemporaryDirectory(prefix=f"retaim_exp112_{arm_name}_") as td:
+                    ckpt = Path(td) / "model.safetensors"
+                    export_safetensors_v9(net, ckpt, cfg, bake_serving=True)
+                    reloaded, _ = load_eval_net(ckpt, torch.device("cpu"), attn_backend="math")
+                    self.assertIsInstance(reloaded, RetaimNetV9)
+                    assert isinstance(reloaded, RetaimNetV9)
+                    self.assertEqual(reloaded.cfg.use_sheaf_equip, cfg.use_sheaf_equip)
+                    self.assertEqual(reloaded.cfg.use_simple_deck_pool, cfg.use_simple_deck_pool)
+                    self.assertEqual(reloaded.cfg.use_isotropic_96, cfg.use_isotropic_96)
+                    with torch.no_grad():
+                        lp_r, v_r = reloaded.forward_search(
+                            batch["actor_obs"],
+                            batch["token_ids"],
+                            batch["char_equip_ids"],
+                            batch["action_mask_f32"],
+                            my_deck_ids=batch["my_deck_ids"],
+                        )
+                    self.assertTrue(torch.allclose(lp_u, lp_r, atol=1e-4))
+                    self.assertTrue(torch.allclose(v_u, v_r, atol=1e-4))
+
+                    # Flip each Exp 11.2 flag and verify fail-closed metadata rejection
+                    for bad_field, bad_val in (
+                        ("use_sheaf_equip", not cfg.use_sheaf_equip),
+                        ("use_simple_deck_pool", not cfg.use_simple_deck_pool),
+                        ("use_isotropic_96", not cfg.use_isotropic_96),
+                    ):
+                        bad_cfg = RetaimNetV9Config(
+                            **{**cfg.__dict__, bad_field: bad_val}
+                        )
+                        with self.assertRaises(ValueError):
+                            load_and_verify_safetensors_v9(ckpt, bad_cfg, strict_meta=True)
+
+
 if __name__ == "__main__":
     unittest.main()

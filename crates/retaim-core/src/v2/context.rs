@@ -4165,9 +4165,10 @@ impl<'a> EngineCtx<'a> {
         }
     }
     pub fn e_fix_dice(&mut self, kind: DiceKind, count: u8) {
+        let max_dice = usize::from(self.state.config.roll_dice_count.clamp(1, 16));
         if let CurrentEvent::ModifyRoll(r) = &mut self.event {
             for _ in 0..count {
-                if r.fixed_dice.len() < 8 {
+                if r.fixed_dice.len() < max_dice {
                     r.fixed_dice.push(kind);
                 }
             }

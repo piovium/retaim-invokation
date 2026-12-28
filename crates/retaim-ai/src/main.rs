@@ -3328,6 +3328,7 @@ fn main() {
                 "--games",
                 "--workers",
                 "--seed",
+                "--roll-dice-count",
                 "--precision",
                 "--c-puct",
                 "--deadline-ms",
@@ -3403,6 +3404,13 @@ fn main() {
             }
             let native_metal = args.iter().any(|a| a == "--native-metal");
             let workers: usize = parse_arg(&args, "--workers").unwrap_or(1).max(1);
+            let roll_dice_count: u8 = parse_arg(&args, "--roll-dice-count").unwrap_or(8);
+            if !(1..=16).contains(&roll_dice_count) {
+                eprintln!(
+                    "[RetaimAI arena] invalid --roll-dice-count {roll_dice_count} (expected 1..=16)"
+                );
+                std::process::exit(1);
+            }
             let arena_cfg = ArenaConfig {
                 ckpt_a: ckpt_a.clone(),
                 ckpt_b: ckpt_b.clone(),
@@ -3415,6 +3423,7 @@ fn main() {
                 no_ledger: args.iter().any(|a| a == "--no-ledger"),
                 native_metal,
                 workers,
+                roll_dice_count,
             };
             if native_metal {
                 let share_sides = ckpt_a == ckpt_b && fast_leaf_a == fast_leaf_b;

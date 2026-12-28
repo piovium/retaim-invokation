@@ -207,6 +207,7 @@ pub struct ArenaConfig {
     pub no_ledger: bool,
     pub native_metal: bool,
     pub workers: usize,
+    pub roll_dice_count: u8,
 }
 
 fn compile_time_backend() -> &'static str {
@@ -764,6 +765,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
     d1: &retaim_core::deck_pool::OwnedDeckSpec,
     game_seed: u32,
     a_seat: u8,
+    roll_dice_count: u8,
     scratch: &mut MoveScratch,
     preds_a: &mut Vec<f32>,
     preds_b: &mut Vec<f32>,
@@ -785,7 +787,10 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
         &d0.cards,
         d1.characters,
         &d1.cards,
-        GameConfigV2::default(),
+        GameConfigV2 {
+            roll_dice_count,
+            ..GameConfigV2::default()
+        },
         game_seed,
     )
     .expect("deck pool valid");
@@ -972,6 +977,7 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
         let total_pairs_mt = schedules.len();
         let raw_t_a = cfg.side_a.raw_tactical;
         let raw_t_b = cfg.side_b.raw_tactical;
+        let roll_dice_count = cfg.roll_dice_count;
         let mut sorted: Vec<_> = std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(effective_w);
             for _ in 0..effective_w {
@@ -1023,6 +1029,7 @@ pub fn run_arena_with_eval_mt<EA: SearchEvaluator + Sync, EB: SearchEvaluator + 
                                 d1,
                                 *game_seed,
                                 a_seat,
+                                roll_dice_count,
                                 &mut scratch,
                                 &mut preds_a,
                                 &mut preds_b,
@@ -1212,6 +1219,12 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
     }
     println!("[Arena] Side A: {} | {}", cfg.ckpt_a, cfg.side_a.label());
     println!("[Arena] Side B: {} | {}", cfg.ckpt_b, cfg.side_b.label());
+    if cfg.roll_dice_count != 8 {
+        println!(
+            "[Arena] Perturbed rule: roll_dice_count={}",
+            cfg.roll_dice_count
+        );
+    }
 
     let t_start = Instant::now();
     if let Some(runner) = mt_runner {
@@ -1291,6 +1304,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     d1,
                     *game_seed,
                     a_seat,
+                    cfg.roll_dice_count,
                     &mut scratch,
                     &mut preds_a,
                     &mut preds_b,
@@ -1518,6 +1532,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "total_games": total_games,
                 "num_pairs": num_pairs,
                 "seed": cfg.seed,
+                "roll_dice_count": cfg.roll_dice_count,
                 "side_a": {
                     "label": cfg.side_a.label(),
                     "num_worlds": cfg.side_a.num_worlds,
@@ -1648,6 +1663,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
     }
 
     let ledger_disabled = cfg.no_ledger
+        || cfg.roll_dice_count != 8
         || cfg!(test)
         || std::env::var("RETAIM_NO_LEDGER")
             .ok()
@@ -1657,6 +1673,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
         let ledger_entry = json!({
             "kind": "arena",
             "provenance": provenance,
+            "roll_dice_count": cfg.roll_dice_count,
             "side_a": cfg.side_a.label(),
             "side_b": cfg.side_b.label(),
             "a_wins": report.a_wins,

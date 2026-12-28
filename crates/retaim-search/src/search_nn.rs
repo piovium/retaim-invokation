@@ -2839,7 +2839,7 @@ fn sample_belief_determinization_with_prepped(
     if det.state.phase == PhaseKind::Roll
         && matches!(det.state.waiting, WaitingV2::RerollDice { .. })
     {
-        total_dice = 8;
+        total_dice = det.state.config.roll_dice_count.clamp(1, 16);
     }
     let (pinned_counts, pinned_total) = if blind_opp_deck && let Some(pool) = pool_opt {
         resolve_pinned_dice(pool.min_known_dice, total_dice)

@@ -256,6 +256,7 @@ fn hydrate_game(reg: &RegistryV2, trace: &Value) -> Result<GameV2, String> {
         no_shuffle: true,
         max_rounds: 15,
         initial_hands_count: trace["initial_hands_count"].as_u64().unwrap_or(5) as u8,
+        roll_dice_count: 8,
         insufficient_dice: parse_insufficient_dice(
             trace["unexpected_insufficient_dice"]
                 .as_str()
@@ -1462,6 +1463,7 @@ pub fn run_v2_fuzz(
             no_shuffle: true,
             max_rounds: 15,
             initial_hands_count: 5,
+            roll_dice_count: 8,
             insufficient_dice: InsufficientDiceBehavior::SkipConsume,
         };
         let mut game = match GameV2::new_game(

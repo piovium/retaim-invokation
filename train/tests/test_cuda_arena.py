@@ -120,6 +120,58 @@ class TestCudaArena(unittest.TestCase):
         self.assertGreaterEqual(qv, -2.0)
         self.assertLessEqual(qv, 2.0)
 
+    def test_smoke_roll_dice_count_six_cpu(self) -> None:
+        meta_path = Path(__file__).resolve().parents[2] / "decks" / "meta.toml"
+        device = torch.device("cpu")
+        net_a = RetaimNet(RetaimNetConfig(d_model=64, n_heads=4, n_layers=2)).eval()
+        net_b = RetaimNetV7(RetaimNetV7Config(d_model=64, n_heads=4, n_layers=2)).eval()
+        res = run_cuda_arena_pool(
+            net_a,
+            net_b,
+            device,
+            str(meta_path),
+            "meta_6dice",
+            num_games=4,
+            seed=11,
+            amp_dtype=None,
+            max_steps=32,
+            roll_dice_count=6,
+        )
+        self.assertEqual(res.total_games, 4)
+        self.assertEqual(res.a_2_0 + res.split_1_1 + res.a_0_2, 2)
+        from retaim_train import _retaim_native as native
+        from retaim_train.eval import _alloc_eval_host
+
+        env = native.PyBatchEnv.paired_eval(2, 11, str(meta_path))
+        self.assertEqual(env.roll_dice_count, 8)
+        with self.assertRaises(ValueError):
+            env.set_roll_dice_count(0)
+        with self.assertRaises(ValueError):
+            env.set_roll_dice_count(17)
+        env.set_roll_dice_count(6)
+        self.assertEqual(env.roll_dice_count, 6)
+        buf, ptrs = _alloc_eval_host(2)
+        env.encode_all_into_ptrs(ptrs)
+        for _ in range(8):
+            if env.phase_tag(0) == 2:  # Roll
+                break
+            acts = torch.tensor(
+                [int(buf["mask"][i].argmax().item()) for i in range(2)], dtype=torch.int64
+            )
+            env.step_range_into_ptrs(0, 2, acts.data_ptr(), True, ptrs)
+        self.assertEqual(env.phase_tag(0), 2)
+        self.assertAlmostEqual(float(buf["obs"][0, 16].item()), 6.0 / 16.0, places=5)
+        with self.assertRaises(ValueError):
+            run_cuda_arena_pool(
+                net_a,
+                net_b,
+                device,
+                str(meta_path),
+                "bad_dice",
+                num_games=2,
+                roll_dice_count=0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -164,6 +164,9 @@ def load_eval_net(
             use_full_bus96=_meta_bool(meta, "use_full_bus96", defaults9.use_full_bus96),
             use_r0_deck_compiler=_meta_bool(meta, "use_r0_deck_compiler", defaults9.use_r0_deck_compiler),
             use_adt_modes=_meta_bool(meta, "use_adt_modes", defaults9.use_adt_modes),
+            use_sheaf_equip=_meta_bool(meta, "use_sheaf_equip", defaults9.use_sheaf_equip),
+            use_simple_deck_pool=_meta_bool(meta, "use_simple_deck_pool", defaults9.use_simple_deck_pool),
+            use_isotropic_96=_meta_bool(meta, "use_isotropic_96", defaults9.use_isotropic_96),
             bus_channels=int(meta.get("bus_channels", defaults9.bus_channels)),
             r0_d_model=int(meta.get("r0_d_model", defaults9.r0_d_model)),
             r0_n_heads=int(meta.get("r0_n_heads", defaults9.r0_n_heads)),
@@ -520,8 +523,11 @@ def run_cuda_arena_pool(
     max_steps: int = 512,
     markout_sample: int = 0,
     fast_op_patches: list[tuple[int, int]] | None = None,
+    roll_dice_count: int = 8,
 ) -> ArenaPoolResult:
     """Run paired-mirror 0-sim evaluation of `net_a` vs `net_b` on one TOML deck pool."""
+    if not (1 <= roll_dice_count <= 16):
+        raise ValueError(f"invalid roll_dice_count={roll_dice_count} (expected 1..16)")
     num_pairs = max(1, (num_games + 1) // 2)
     total_games = num_pairs * 2
     sv_a = _net_schema_version(net_a)
@@ -529,6 +535,8 @@ def run_cuda_arena_pool(
     pdim_a = int(native.V10_PRIVILEGED_DIM) if sv_a == 10 else int(native.PRIVILEGED_DIM)
     pdim_b = int(native.V10_PRIVILEGED_DIM) if sv_b == 10 else int(native.PRIVILEGED_DIM)
     env = native.PyBatchEnv.paired_eval(total_games, seed, decks_path, schema_version=sv_a)
+    if roll_dice_count != 8:
+        env.set_roll_dice_count(roll_dice_count)
     if fast_op_patches:
         env.patch_fast_op_nums(fast_op_patches)
     buf, ptrs = _alloc_eval_host(total_games, priv_dim=pdim_a)
@@ -678,6 +686,12 @@ def main() -> None:
     )
     parser.add_argument("--games", type=int, default=1024, help="Games per pool")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--roll-dice-count",
+        type=int,
+        default=8,
+        help="Perturbed-rules initial roll dice count per round (1..16, default 8)",
+    )
     parser.add_argument("--markout-sample", type=int, default=-1, help="Prefix roots for 1-ply Q-V markout (-1=auto)")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--out", type=str, default="", help="Optional JSON output path")
@@ -717,6 +731,7 @@ def main() -> None:
             amp_dtype=amp_dtype,
             max_steps=max_steps,
             markout_sample=markout_sample,
+            roll_dice_count=args.roll_dice_count,
         )
         qv_str = f"{res.on_policy_q_minus_v:+.4f}" if res.on_policy_q_minus_v is not None else "None"
         print(

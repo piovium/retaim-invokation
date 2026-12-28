@@ -744,6 +744,7 @@ pub struct GameConfigV2 {
     pub no_shuffle: bool,
     pub max_rounds: u8,
     pub initial_hands_count: u8,
+    pub roll_dice_count: u8,
     pub insufficient_dice: InsufficientDiceBehavior,
 }
 
@@ -755,6 +756,7 @@ impl Default for GameConfigV2 {
             no_shuffle: false,
             max_rounds: 15,
             initial_hands_count: 5,
+            roll_dice_count: 8,
             insufficient_dice: InsufficientDiceBehavior::SkipConsume,
         }
     }
