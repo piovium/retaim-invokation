@@ -10,10 +10,10 @@ The `v11` research campaign tested a **Bitter Lesson** hypothesis for complex im
 
 Across a controlled `< $25` Blackwell crucible on **Genius Invokation TCG** (`piovium/retaim-invokation`, 2P alternating, hidden decks/hand, stochastic dice), a clean-room MIT extraction (`piovium/retaim-sdk`, `~$8.60`) tested across **Gen 9 Random Battle** (`poke-engine`, 2P simultaneous), **Liar's Dice** (2P alternating exact `NashConv`), and **Slay the Spire** (`sts_lightspeed` C++17 FFI, 1P stochastic deckbuilder POMDP), we conclude:
 
-1. **Simpler beats bespoke under fixed wall-clock and search budgets**: Removing GI's `SheafEquip`, `FullBus96`, `R0DeckCompiler`, and `ADT` modules (`Exp 11.2 Arm B: Plain Core-32/Ctx-64`) ran **`1.47×` faster in training**, **`1.74×` faster at `B=16` inference** (`2.190` vs `3.813 ms`), used **`-26.6%` fewer parameters**, and beat `v9-Full` by **`+10.4 Elo [+4.6, +16.3]` (`p=0.0004`) iso-wall-clock** (`+13.2 EMA`, `4/4` pools; `+13.6` at `16w×64s`).
+1. **Simpler beats bespoke under fixed wall-clock and search budgets**: Removing GI's `SheafEquip`, `FullBus96`, `R0DeckCompiler`, and `ADT` modules (`Exp 11.2 Arm B: Plain Core-32/Ctx-64`) ran **`1.47×` faster in training**, **`1.74×` faster at `B=16` inference** (`2.190` vs `3.813 ms`), used **`-26.6%` fewer parameters**, and beat `v9-Full` by **`+10.48 Elo [+4.66, +16.31]` (`p=0.00042`) iso-wall-clock** (`+13.2 EMA`, `4/4` pools; `+13.6` at `16w×64s`).
 2. **Calibration and search scaling survive strip-down**: Pure `SoTree` scaling slopes (`Exp 11.1`) were statistically indistinguishable between `Arm B` and `Arm A` (`p >= 0.48` across all 4 pools), with Value-Swap neutral (`4/4`, `p >= 0.13`). On `6-dice` OOD rule shift, converged `8-dice`-specialized weights capped search recovery at `S <= 128`, confirming value calibration — not missing domain layers — as the binding ceiling.
 3. **One clean-room architecture works across all three turn modes with zero hidden-info leaks**: `PlainCoreCtxNet` + `Peri-LN` + `SM-SO-ISMCTS` + pure-Rust zero-Python inference delivered `+176.7 Elo` vs 1-ply and `+80.1 Elo` (`p=0.000394`) vs `blind_mcts(4×1000)` on `poke-engine`, exact-NashConv verification on `liars-dice`, and `+0.407` mean-value lift over random (`+0.886` vs `+0.479`) on `sts-lightspeed` — with **`0` blind-invariance leaks** across every adapter.
-4. **Negative findings are first-class savings**: Falsifying `GTS-IR-Net v1`, `BlockAttnRes`, `v10 P3-clean` (`-7.9 Elo, p=0.0201`), `Isotropic-96` dense-bias (`-27.5/-51.0 Elo`), `Exp 11.3-A` Card-RMA (`R² <= 0.0061` at `$0`), and `Exp 11.3-B u100` RL adaptation gap avoided `> $150` in dead-end flagship training.
+4. **Negative findings are first-class savings**: Falsifying `GTS-IR-Net v1`, `BlockAttnRes`, `v10 P3-clean` (`-7.9 Elo, p=0.0201`), `Isotropic-96` dense-bias (`-27.58/-51.26 Elo`), `Exp 11.3-A` Card-RMA (`R² <= 0.0061` at `$0`), and `Exp 11.3-B u100` RL adaptation gap avoided `> $150` in dead-end flagship training.
 
 ---
 
@@ -27,7 +27,7 @@ All Phase 1 controlled runs used paired seat-mirroring, fixed seeds, and verifie
   - `Arm B` vs `Arm A`: **`+10.48 Elo [+4.66, +16.31]` (`p=0.00042`)** pooled (`4217W-3970L-5D`); EMA **`+13.2 [+5.0, +21.5]` (`p=0.0016`, `4/4` pools)** (`meta +25.2`, `live_meta +7.5`, `cold_96 +9.8`, `live_6d +10.2`; EMA Brier & ECE lower on `4/4` pools, e.g., `meta ECE 0.0159 vs 0.0286`).
   - `Arm B` vs `Arm A` iso-step (`u500`): `-12.8 [-18.6, -7.0]` (`p=0.0000`) — GI modules add modest sample efficiency, but their **`+47%` step cost** and **`+74%` inference latency** lose strictly on wall-clock and search throughput.
   - `Arm B` vs `Arm A` search gate (`16w×64s`, `512g`): pooled **`+13.6 Elo` (`265W-245L-2D`)** (`live_meta +65.9 p=0.077`, `meta 0.0`, `cold_96 -5.4`, `live_6d -5.4`) → **`Arm B` LOCKED**.
-  - `Arm C` (`Isotropic-96`): fastest `B=16` inference (`2.021 ms` BF16 / `1.924 ms` FP32), but dense-bias CUTLASS backward ran at `17.3k sps` (`54.9 GB` VRAM), scoring **`-27.5` vs `A`** and **`-51.0` vs `B`** (`0/8` pools) → **DROP** (revisit only with fused sparse/FlashAttention kernel).
+  - `Arm C` (`Isotropic-96`): fastest `B=16` inference (`2.021 ms` BF16 / `1.924 ms` FP32), but dense-bias CUTLASS backward ran at `17.3k sps` (`54.9 GB` VRAM), scoring **`-27.58` vs `A`** and **`-51.26` vs `B`** (`0/8` pools) → **DROP** (revisit only with fused sparse/FlashAttention kernel).
 
 ### 2.2 Pure `SoTree` Scaling & `6-Dice` OOD Rule-Shift (`Exp 11.1`)
 - Evaluated pure `SoTree` (`max_lethal=0, disable_def_guard=true, probe_voi=false`, `64` pairs/pt across `0, 4×2, 8×4, 16×8`) on `meta`, `live_meta`, `cold_96`, and `live_meta:6d`.
@@ -71,7 +71,7 @@ Extracted a clean-room MIT framework proving the `v11` design transfers unchange
 | --- | --- | --- |
 | `SlicedSOAP + Lean-PPG` (`ep=1, ppg=4`) | `+75.8 Elo [+32.4, +119.3]`, Brier `0.0891 vs 0.1027` | **KEEP** |
 | `v9-Deep L=8` Arm B (`m4_s2`) vs `v7_final` | `+149.8` `meta` mirror, `+49.2` `live_meta 4w×16s`, `0` drifts vs `19` | **KEEP** (live) |
-| `v11 Exp 11.2 Arm B` (`Plain Core-32/Ctx-64`) | `+10.4` iso-WC, `+13.6` `16w×64s`, `1.47×` train, `1.74×` `B=16` | **KEEP** (`v11` trunk) |
+| `v11 Exp 11.2 Arm B` (`Plain Core-32/Ctx-64`) | `+10.48` iso-WC, `+13.6` `16w×64s`, `1.47×` train, `1.74×` `B=16` | **KEEP** (`v11` trunk) |
 | `Peri-LN` in universal `PlainCoreCtxNet` | `trunk_rms 1.09×` vs `10.14×` Pre-LN | **KEEP** (SDK default) |
 | `retaim-sdk` `PokeEngine` + `sts-lightspeed` | `+176.7` vs 1-ply / `+80.1` vs `blind_mcts`; `+0.407` vs random STS; `0` leaks | **KEEP** |
 | `Exp 11.3-B` `u0` breadth + retention | `+35.8/+46.8` `unseen_30`, min `+25.8` `seen_meta_119` retention | **KEEP** (null at `u100`) |
@@ -81,7 +81,7 @@ Extracted a clean-room MIT framework proving the `v11` design transfers unchange
 | `v10 P0b FastLeaf-v9.1` (`965K`) | `-77.2` `live_meta` deadline, `-192.7..-258.7` raw | **DROP** |
 | `v10 P1` (`sp_val=False + iaac_pwin + stratify_adv`) | `-1.6 [-8.2, +5.0]` (`p=0.637`, `live_meta -20.7` EMA) | **DROP** |
 | `v10 P3-clean` (`sp_val=True`, no `iaac_pwin`/`stratify_adv`) | **`-7.9` (`p=0.0201`, `0/6` pools)** | **DROP** (saved `$75`) |
-| `v11 Exp 11.2 Arm C` (`Isotropic-96` dense-bias) | `-27.5` vs `A`, `-51.0` vs `B` (`0/8` pools) | **DROP** (revisit kernel) |
+| `v11 Exp 11.2 Arm C` (`Isotropic-96` dense-bias) | `-27.58` vs `A`, `-51.26` vs `B` (`0/8` pools) | **DROP** (revisit kernel) |
 | `v11 Exp 11.3-A` Card-RMA | Ridge `R² <= +0.0061`, GtsIrNet/MLP negative (`$0`) | **DROP** |
 
 ---

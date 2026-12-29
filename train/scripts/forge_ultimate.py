@@ -685,12 +685,48 @@ def run_stage2a_scout_pilot(
     if ema_path.is_file():
         print(f"[Stage 2A] Resuming existing Scout Pilot: {ema_path}", flush=True)
         return ema_path
+    from safetensors import safe_open
+
+    with safe_open(str(init_ckpt), framework="pt", device="cpu") as sf:
+        ckpt_meta = sf.metadata() or {}
+    is_v11_arm_b = (
+        ckpt_meta.get("use_sheaf_equip") == "false"
+        and ckpt_meta.get("use_full_bus96") == "false"
+        and ckpt_meta.get("use_r0_deck_compiler") == "false"
+        and ckpt_meta.get("use_adt_modes") == "false"
+        and ckpt_meta.get("use_simple_deck_pool") == "true"
+    )
+    arch_flags: list[str] = []
+    if is_v11_arm_b:
+        preset_name = "blackwell-v11-deep"
+    else:
+        preset_name = "blackwell-v9-deep"
+        if ckpt_meta.get("use_sheaf_equip") == "false":
+            arch_flags.append("--no-sheaf-equip")
+        if ckpt_meta.get("use_full_bus96") == "false":
+            arch_flags.append("--no-full-bus96")
+        if ckpt_meta.get("use_r0_deck_compiler") == "false":
+            arch_flags.append("--no-r0-deck-compiler")
+        if ckpt_meta.get("use_adt_modes") == "false":
+            arch_flags.append("--no-adt-modes")
+        if ckpt_meta.get("use_simple_deck_pool") == "true":
+            arch_flags.append("--simple-deck-pool")
+        if ckpt_meta.get("use_gts_ir_net") == "true":
+            arch_flags.append("--gts-ir-net")
+        if ckpt_meta.get("use_block_attnres") == "true":
+            arch_flags.append("--block-attnres")
+    if ckpt_meta.get("use_isotropic_96") == "true":
+        arch_flags.append("--isotropic-96")
+    if ckpt_meta.get("use_peri_ln") == "true":
+        arch_flags.append("--peri-ln")
+
     cmd = [
         sys.executable,
         "-m",
         "retaim_train.train",
         "--preset",
-        "blackwell-v9-deep",
+        preset_name,
+        *arch_flags,
         "--init-from",
         str(init_ckpt),
         "--decks",

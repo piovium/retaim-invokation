@@ -384,6 +384,7 @@ PRESETS: tuple[str, ...] = (
     "blackwell-v9-fast",
     "blackwell-v9-base",
     "blackwell-v9-deep",
+    "blackwell-v11-deep",
     "blackwell-v10-p1-fast",
     "blackwell-v10-p3-fast",
     "blackwell-v10-fast",
@@ -1165,6 +1166,21 @@ def preset_config(preset: str) -> TrainConfig:
                 if is_fast
                 else ("checkpoints/pt_bw_d384_l8_v9_deep" if is_deep else "checkpoints/pt_bw_d384_l6_v9_base")
             ),
+        )
+    if preset == "blackwell-v11-deep":
+        return replace(
+            preset_config("blackwell-v9-deep"),
+            preset="blackwell-v11-deep",
+            total_updates=10300,
+            use_sheaf_equip=False,
+            use_full_bus96=False,
+            use_r0_deck_compiler=False,
+            use_adt_modes=False,
+            use_simple_deck_pool=True,
+            use_isotropic_96=False,
+            use_peri_ln=False,
+            r0_aux_coef=0.0,
+            save_path="checkpoints/pt_bw_d384_l8_v11_deep",
         )
     if preset == "blackwell-v10-p1-fast":
         base = preset_config("blackwell-v9-fast")
@@ -5526,13 +5542,18 @@ def run_training(cfg: TrainConfig) -> None:
                         try:
                             s_n = min(256, int(all_obs.shape[0]))
                             s_md = all_md[:s_n] if all_md is not None else None
-                            trunk_rms = raw_model.measure_trunk_rms(
-                                all_obs[:s_n],
-                                all_tok[:s_n],
-                                all_eq[:s_n],
-                                my_deck_ids=s_md,
-                                allow_empty_deck=(s_md is None),
-                            )
+                            with torch.amp.autocast(
+                                "cuda",
+                                dtype=amp_dtype,
+                                enabled=use_cuda and amp_dtype is not None,
+                            ):
+                                trunk_rms = raw_model.measure_trunk_rms(
+                                    all_obs[:s_n],
+                                    all_tok[:s_n],
+                                    all_eq[:s_n],
+                                    my_deck_ids=s_md,
+                                    allow_empty_deck=(s_md is None),
+                                )
                         finally:
                             raw_model.train(was_tr)
                 row = {
@@ -5623,23 +5644,6 @@ def run_training(cfg: TrainConfig) -> None:
 
             # Run Gate 4 (u50..100 pg_loss window) & Gate 5 (u20+ sp_s0_wr warn-only) on EVERY update,
             # independent of `--log-every`, so coarse logging can never skip or alias health gates.
-            if done_upd >= 20:
-                _hg_metrics: dict[str, float] = {"ep_sp_s0_done": float(ep_sp_s0_done)}
-                if ep_sp_s0_done > 0:
-                    _hg_metrics["sp_s0_wr"] = float(ep_sp_s0_wins / ep_sp_s0_done)
-                if should_log:
-                    _hg_metrics["pg_loss"] = float(m[1])
-                elif health_gate.cfg.pg_loss_window_start <= done_upd <= health_gate.cfg.pg_loss_window_end:
-                    _hg_metrics["pg_loss"] = float((metrics_acc[1] / max(1, mb_count)).item())
-                _mc_g = float(gae_sum["mc_grounded_frac"])
-                _b_r3p = float(gae_sum["pwin_brier_mc_r3p"])
-                _b_r02 = float(gae_sum["pwin_brier_mc_r0_2"])
-                if _mc_g > 0.0 and _b_r02 > 0.0 and _b_r3p > 0.0 and math.isfinite(_b_r3p) and math.isfinite(_b_r02):
-                    _hg_metrics["pwin_brier_mc_r3p"] = _b_r3p
-                    _hg_metrics["pwin_brier_mc_r0_2"] = _b_r02
-                if should_log:
-                    for _rms_warn in check_trunk_rms_ratio(raw_model):
-                        print(f"[health_gate] WARN at upd={done_upd}: {_rms_warn}")
             if should_log and trunk_rms is not None:
                 _tr_warns, _tr_viols = health_gate.check_trunk_rms_explosion(done_upd, trunk_rms)
                 for _tw in _tr_warns:

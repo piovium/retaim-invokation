@@ -985,6 +985,29 @@ class TestExp112StripDownToggles(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_and_verify_safetensors_v9(ckpt, RetaimNetV9Config(**{**cfg_on.__dict__, "use_peri_ln": False}), strict_meta=True)
 
+    def test_blackwell_v11_deep_preset_matches_empirical_ledger(self) -> None:
+        from retaim_train.train import preset_config
+
+        cfg = preset_config("blackwell-v11-deep")
+        self.assertEqual(cfg.arch, "v9")
+        self.assertEqual((cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.ffn_mult), (384, 6, 8, 2))
+        self.assertEqual(cfg.total_updates, 10300)
+        self.assertFalse(cfg.use_sheaf_equip)
+        self.assertFalse(cfg.use_full_bus96)
+        self.assertFalse(cfg.use_r0_deck_compiler)
+        self.assertFalse(cfg.use_adt_modes)
+        self.assertTrue(cfg.use_simple_deck_pool)
+        self.assertFalse(cfg.use_isotropic_96)
+        self.assertFalse(cfg.use_peri_ln)
+        self.assertFalse(cfg.use_gts_ir_net)
+        self.assertFalse(cfg.use_block_attnres)
+        self.assertTrue(cfg.sp_only_value_loss)
+        self.assertEqual(cfg.id_dropout, 0.0)
+        self.assertEqual(cfg.optimizer, "sliced-soap")
+        self.assertEqual(cfg.ppg_every, 4)
+        self.assertEqual(cfg.r0_aux_coef, 0.0)
+        self.assertEqual(cfg.lr_schedule, "wsd")
+
 
 if __name__ == "__main__":
     unittest.main()

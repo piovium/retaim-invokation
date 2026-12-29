@@ -73,6 +73,17 @@ A_PATH="${CKPT_A:-<CKPT_A>}"
 B_PATH="${CKPT_B:-<CKPT_B>}"
 R_DIR="${REPLAY_DIR:-<REPLAY_DIR>}"
 
+abs_path() {
+  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+}
+
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  [[ -n "$CKPT_A" ]] && A_PATH="$(abs_path "$CKPT_A")"
+  [[ -n "$CKPT_B" ]] && B_PATH="$(abs_path "$CKPT_B")"
+  [[ -n "$REPLAY_DIR" ]] && R_DIR="$(abs_path "$REPLAY_DIR")"
+  [[ -n "$SDK_DIR" ]] && SDK_DIR="$(abs_path "$SDK_DIR")"
+fi
+
 should_run() {
   [[ "$TRACK" == "all" || "$TRACK" == "$1" ]]
 }
@@ -112,12 +123,13 @@ if should_run "gi-live-6d"; then
   run_cmd env -C train uv run python scripts/exp111_search_scaling.py \
     --ckpt-a "$A_PATH" --ckpt-b "$B_PATH" \
     --pools live_meta:6d --grid 0,4x2,8x4,16x8 --pairs 64 --seed "$SEED" \
-    --out ../runs/bench_gi_live_6d.json
+    --self-recovery --out ../runs/bench_gi_live_6d.json
 fi
 
 if should_run "gi-dual-arena"; then
   run_cmd node ts/src/e2e_proto/dual_arena.ts \
-    --decks decks/meta.toml --games 128 --seed "$SEED" \
+    --decks decks/meta.toml --matchup-mode mirror --games 128 --seed "$SEED" \
+    --out runs/bench_gi_dual_arena.json \
     --bot-a target/release/retaim-ai stdio-bot --checkpoint "$A_PATH" "${gi_rt_flags[@]}" \
     --bot-b target/release/retaim-ai stdio-bot --checkpoint "$B_PATH" "${gi_rt_flags[@]}"
 fi

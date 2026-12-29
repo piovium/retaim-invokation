@@ -12,7 +12,7 @@ This document specifies the 8 standardized, reproducible benchmark tracks spanni
 | 4 | `gi-live-6d` | GI (`train/` CUDA) | 2P alternating, **6-dice OOD rule shift** | `64` pairs/pt (`0, 4×2, 8×4, 16×8`) | Self-recovery ΔElo, WLS slope, ECE | CUDA GPU |
 | 5 | `gi-dual-arena` | GI (`ts/` + `retaim-ai`) | Official `@gi-tcg/core` cross-version wire | `128g` paired mirror | `paired_elo_ci_95`, `drift_count == 0` | CPU / M4 Metal |
 | 6 | `gi-replays` | GI (`retaim-ai`) | Human replay calibration & top-k accuracy | `200` latest games (`--min-round 1`) | Brier/BSS, log-loss, ECE, top-1/top-3, `r1_2_behind` | CPU / M4 Metal |
-| 7 | `sdk-poke-liars` | `retaim-sdk` | 2P Simultaneous (`poke-engine`) + Alternating (`liars-dice`) | Smoke tests (paired `256g–512g` via `eval_slice3.py`) | `exact_nash_conv`, `0` blind leaks, ΔElo vs 1-ply & `blind_mcts` | CPU (smoke) / CUDA (eval) |
+| 7 | `sdk-poke-liars` | `retaim-sdk` | 2P Simultaneous (`poke-engine`) + Alternating (`liars-dice`) | Smoke tests (paired `256g–512g` via `python -m retaim_sdk_train.eval_slice3`) | `exact_nash_conv`, `0` blind leaks, ΔElo vs 1-ply & `blind_mcts` | CPU (smoke) / CUDA (eval) |
 | 8 | `sdk-sts` | `retaim-sdk` | 1P Stochastic POMDP (`sts_lightspeed` C++17 FFI) | `100` blind views + `24g` Act-1 | `0` draw-pile leaks, `SmSoIsmcts` vs random Δscore | CPU (`< 5s`) |
 
 ## Quick Usage

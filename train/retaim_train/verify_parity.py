@@ -601,6 +601,17 @@ def _check_exported_metadata_v9(
         f"safetensors v9 metadata mismatch for `schema_version`: "
         f"got={meta.get('schema_version', '9')!r} expected={str(cfg.schema_version)!r}"
     )
+    for opt_key, default_val in (
+        ("use_sheaf_equip", "true"),
+        ("use_simple_deck_pool", "false"),
+        ("use_isotropic_96", "false"),
+        ("use_peri_ln", "false"),
+    ):
+        got_v = meta.get(opt_key, default_val)
+        exp_v = expected.get(opt_key, default_val)
+        assert got_v == exp_v, (
+            f"safetensors v9 metadata mismatch for `{opt_key}`: got={got_v!r} expected={exp_v!r}"
+        )
 
 
 def export_golden_v9(
@@ -616,6 +627,7 @@ def export_golden_v9(
     critic_h3_blocks: int,
     use_gts_ir_net: bool = True,
     use_block_attnres: bool = True,
+    v11_arm_b: bool = False,
     bake_serving: bool = True,
     schema_version: int = 9,
     use_v10_bus_tables: bool = False,
@@ -644,6 +656,18 @@ def export_golden_v9(
         "use_v10_bus_tables": use_v10_bus_tables,
         "attn_backend": "math",
     }
+    if v11_arm_b:
+        overrides.update(
+            {
+                "use_sheaf_equip": False,
+                "use_full_bus96": False,
+                "use_r0_deck_compiler": False,
+                "use_adt_modes": False,
+                "use_simple_deck_pool": True,
+                "use_gts_ir_net": False,
+                "use_block_attnres": False,
+            }
+        )
     cfg = RetaimNetV9Config.v9_deep(**overrides) if variant == "deep" else RetaimNetV9Config.v9_base(**overrides)
     model = RetaimNetV9(cfg).eval()
     my_deck = states["my_deck_ids"]
@@ -821,6 +845,7 @@ def verify_one_v9(
     critic_h3_blocks: int,
     use_gts_ir_net: bool = True,
     use_block_attnres: bool = True,
+    v11_arm_b: bool = False,
     bake_serving: bool = True,
     schema_version: int = 9,
     use_v10_bus_tables: bool = False,
@@ -841,6 +866,7 @@ def verify_one_v9(
             critic_h3_blocks=critic_h3_blocks,
             use_gts_ir_net=use_gts_ir_net,
             use_block_attnres=use_block_attnres,
+            v11_arm_b=v11_arm_b,
             bake_serving=bake_serving,
             schema_version=schema_version,
             use_v10_bus_tables=use_v10_bus_tables,
@@ -870,6 +896,11 @@ def main() -> None:
     parser.add_argument("--v9-variant", choices=["base", "deep"], default="deep")
     parser.add_argument("--no-gts-ir-net", action="store_true")
     parser.add_argument("--no-block-attnres", action="store_true")
+    parser.add_argument(
+        "--v11-arm-b",
+        action="store_true",
+        help="Verify Exp 11.2 Arm B (Plain Core-32/Ctx-64: no sheaf/bus96/r0/adt, simple deck pool)",
+    )
     parser.add_argument("--unbaked-id-emb", action="store_true")
     parser.add_argument("--schema-version", type=int, choices=[9, 10], default=9)
     parser.add_argument("--v10-bus-tables", action="store_true")
@@ -892,22 +923,26 @@ def main() -> None:
             if args.layers is not None
             else (8 if args.v9_variant == "deep" else 6)
         )
-        if args.no_gts_ir_net or args.no_block_attnres or args.unbaked_id_emb:
+        if args.v11_arm_b:
+            cases = [(False, False, not args.unbaked_id_emb, True, 45)]
+        elif args.no_gts_ir_net or args.no_block_attnres or args.unbaked_id_emb:
             cases = [
                 (
                     not args.no_gts_ir_net,
                     not args.no_block_attnres,
                     not args.unbaked_id_emb,
+                    False,
                     42,
                 )
             ]
         else:
             cases = [
-                (False, False, True, 42),   # Locked production Arm B baked
-                (True, True, True, 43),     # Full Arm A baked
-                (False, False, False, 44),  # Unbaked Arm B (runtime radial soft-cap)
+                (False, False, True, False, 42),   # Legacy v9.0 M3.2 Arm B baked
+                (True, True, True, False, 43),     # Full Arm A baked
+                (False, False, False, False, 44),  # Unbaked v9.0 M3.2 Arm B
+                (False, False, True, True, 45),    # v11 Exp 11.2 Arm B (Plain Core-32/Ctx-64) baked
             ]
-        for use_ir, use_ar, bake, seed in cases:
+        for use_ir, use_ar, bake, is_v11_b, seed in cases:
             verify_one_v9(
                 args.retaim_ai,
                 variant=args.v9_variant,
@@ -920,6 +955,7 @@ def main() -> None:
                 critic_h3_blocks=1,
                 use_gts_ir_net=use_ir,
                 use_block_attnres=use_ar,
+                v11_arm_b=is_v11_b,
                 bake_serving=bake,
                 schema_version=args.schema_version,
                 use_v10_bus_tables=bool(args.v10_bus_tables),
