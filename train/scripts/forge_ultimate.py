@@ -712,7 +712,7 @@ def run_stage2a_scout_pilot(
         if ckpt_meta.get("use_simple_deck_pool") == "true":
             arch_flags.append("--simple-deck-pool")
         if ckpt_meta.get("use_gts_ir_net") == "true":
-            arch_flags.append("--gts-ir-net")
+            arch_flags.append("--use-gts-ir-net")
         if ckpt_meta.get("use_block_attnres") == "true":
             arch_flags.append("--block-attnres")
     if ckpt_meta.get("use_isotropic_96") == "true":

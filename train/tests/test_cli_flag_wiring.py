@@ -19,6 +19,9 @@ KNOWN_PRESETS = (
     "blackwell-v9-fast",
     "blackwell-v9-base",
     "blackwell-v9-deep",
+    "blackwell-v10-fast",
+    "blackwell-v10-base",
+    "blackwell-v10-deep",
     "blackwell-v11-deep",
 )
 
@@ -42,6 +45,31 @@ class TestCliFlagWiring(unittest.TestCase):
         src = TRAIN_PY.read_text(encoding="utf-8")
         self.assertIn('effective_ppo_id_dropout = 0.0 if cfg.arch == "v9" else cfg.id_dropout', src)
         self.assertNotIn('has_id_dropout=(cfg.id_dropout > 0.0)', src)
+
+    def test_health_gate_r3p_brier_consec_fails_persisted(self) -> None:
+        src = TRAIN_PY.read_text(encoding="utf-8")
+        self.assertIn('"r3p_brier_consec_fails": health_gate.r3p_brier_consec_fails', src)
+        self.assertIn('hg_st.get("r3p_brier_consec_fails", 0)', src)
+        self.assertIn("r3p_brier_consec_fails=restored_r3p_brier_consec_fails", src)
+
+    def test_forge_ultimate_emits_valid_train_flags(self) -> None:
+        forge_src = (REPO_ROOT / "train" / "scripts" / "forge_ultimate.py").read_text(encoding="utf-8")
+        self.assertNotIn('"--gts-ir-net"', forge_src)
+        self.assertIn('"--use-gts-ir-net"', forge_src)
+        train_src = TRAIN_PY.read_text(encoding="utf-8")
+        # BooleanOptionalAction flags define `--<name>` and auto-generate `--no-<name>`.
+        for flag in (
+            "--use-gts-ir-net",
+            "--block-attnres",
+            "--isotropic-96",
+            "--peri-ln",
+            "--sheaf-equip",
+            "--full-bus96",
+            "--r0-deck-compiler",
+            "--adt-modes",
+            "--simple-deck-pool",
+        ):
+            self.assertIn(f'"{flag}"', train_src, f"missing CLI flag {flag} in train.py")
 
 
 if __name__ == "__main__":

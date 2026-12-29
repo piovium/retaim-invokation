@@ -351,13 +351,13 @@ def _collect_dataset(
             ep_steps[i] = []
             if not traj:
                 continue
-            win_code = int(winners[i].item())  # 0=p0, 1=p1, 2=draw
+            win_code = int(winners[i].item())  # 0=p0, 1=p1, 255=draw
             # Compute per-actor v_jump (next own-actor value delta) & hji 8-step downside barrier
             T_len = len(traj)
             for idx, (act, ob, pr, tk, eq_i, mk, lp_i, vi) in enumerate(traj):
                 if filled >= target_samples:
                     break
-                if win_code == 2:
+                if win_code > 1:
                     z_val = 0.5
                 elif win_code == act:
                     z_val = 1.0

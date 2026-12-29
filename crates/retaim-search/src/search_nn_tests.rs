@@ -8885,12 +8885,56 @@ fn obs_merge_key_zero_hidden_info_leak_and_merges_observer_nodes() {
         "obs_merge_key leaked hidden opponent state!"
     );
 
-    // Mutating `public_played_buckets[opp]` or `cur_bits` MUST change `obs_merge_key`.
+    // Mutating `public_played_buckets[opp]`, `cur_bits`, own `phase_damage_log`, or
+    // `allow_tuning_any_dice[me]` MUST change `obs_merge_key`.
     let mut g_pub = g;
     g_pub.state.public_played_buckets[1][0] =
         g_pub.state.public_played_buckets[1][0].saturating_add(1);
     assert_ne!(obs_merge_key(reg, &g_pub, 0, bits), k0);
     assert_ne!(obs_merge_key(reg, &g, 0, bits ^ 1), k0);
+    let mut g_tune = g;
+    g_tune.allow_tuning_any_dice[0] = !g_tune.allow_tuning_any_dice[0];
+    assert_ne!(obs_merge_key(reg, &g_tune, 0, bits), k0);
+    let mut g_dmg = g;
+    g_dmg.state.players[0]
+        .phase_damage_log
+        .push(retaim_core::v2::state::PhaseDamageRecord {
+            total_value: 3,
+            dmg_types_mask: 1,
+            ..Default::default()
+        });
+    assert_ne!(obs_merge_key(reg, &g_dmg, 0, bits), k0);
+
+    // Opponent `RerollDice.remaining` MUST NOT leak into `obs_merge_key`, while own MUST separate.
+    let mut g_rr_opp1 = g;
+    let mut g_rr_opp2 = g;
+    g_rr_opp1.state.waiting = WaitingV2::RerollDice {
+        who: 1,
+        remaining: 1,
+    };
+    g_rr_opp2.state.waiting = WaitingV2::RerollDice {
+        who: 1,
+        remaining: 3,
+    };
+    assert_eq!(
+        obs_merge_key(reg, &g_rr_opp1, 0, bits),
+        obs_merge_key(reg, &g_rr_opp2, 0, bits),
+        "obs_merge_key leaked opponent RerollDice.remaining!"
+    );
+    let mut g_rr_me1 = g;
+    let mut g_rr_me2 = g;
+    g_rr_me1.state.waiting = WaitingV2::RerollDice {
+        who: 0,
+        remaining: 1,
+    };
+    g_rr_me2.state.waiting = WaitingV2::RerollDice {
+        who: 0,
+        remaining: 3,
+    };
+    assert_ne!(
+        obs_merge_key(reg, &g_rr_me1, 0, bits),
+        obs_merge_key(reg, &g_rr_me2, 0, bits)
+    );
 
     // Order-invariant pure-set extension hashing (`absorbed`, `damage_types`, `card_played`).
     let mut g_ord1 = g;

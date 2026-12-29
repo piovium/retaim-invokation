@@ -1542,7 +1542,7 @@ impl ShadowSession {
         let mut batch_skill_who_and_caller: Option<(usize, u32)> = None;
         let mut batch_event_card_who_and_caller: Option<(usize, u32)> = None;
         let mut opp_active_skill_in_notif: Option<u32> = None;
-        let mut open_phase_trigger: Option<TriggerOn> = None;
+        let mut open_phase_triggers: Vec<TriggerOn> = Vec::new();
         let mut first_end_in_notif: Option<u8> = None;
         for em in &notif.mutation {
             let Some(m) = em.mutation.as_ref() else {
@@ -1552,16 +1552,23 @@ impl ShadowSession {
                 pb::exposed_mutation::Mutation::HandleEvent(he) => {
                     if !he.is_close {
                         if he.event_name == "onActionPhase" {
-                            open_phase_trigger = Some(TriggerOn::OnActionPhase);
+                            open_phase_triggers.push(TriggerOn::OnActionPhase);
                         } else if he.event_name == "onBeforeAction" {
-                            open_phase_trigger = Some(TriggerOn::OnBeforeAction);
+                            open_phase_triggers.push(TriggerOn::OnBeforeAction);
                         }
-                    } else if (he.event_name == "onActionPhase"
-                        && open_phase_trigger == Some(TriggerOn::OnActionPhase))
-                        || (he.event_name == "onBeforeAction"
-                            && open_phase_trigger == Some(TriggerOn::OnBeforeAction))
-                    {
-                        open_phase_trigger = None;
+                    } else {
+                        let target = if he.event_name == "onActionPhase" {
+                            Some(TriggerOn::OnActionPhase)
+                        } else if he.event_name == "onBeforeAction" {
+                            Some(TriggerOn::OnBeforeAction)
+                        } else {
+                            None
+                        };
+                        if let Some(trig) = target
+                            && let Some(pos) = open_phase_triggers.iter().rposition(|&t| t == trig)
+                        {
+                            open_phase_triggers.remove(pos);
+                        }
                     }
                 }
                 pb::exposed_mutation::Mutation::ModifyEntityVar(mv) => {
@@ -1689,7 +1696,7 @@ impl ShadowSession {
         // Snapshot quiescent pre-phase-trigger Adventure `exp` and continuation shadow before Pass 2
         // mutates `self` (covers `331008` / `onActionPhase` / `onBeforeAction` Select prompts).
         let mut pre_phase_trigger_shadow: Option<Box<GameV2>> = None;
-        if let Some(trigger) = open_phase_trigger
+        if let Some(&trigger) = open_phase_triggers.last()
             && let Some(prev_st) = self.prev_state.clone()
         {
             self.snapshot_adventure_exp(&prev_st);
@@ -2774,38 +2781,13 @@ impl ShadowSession {
                         })
                         && let Some(mut end_game) = self.end_phase_shadow.take()
                         && let WaitingV2::SelectCard {
-                            mut candidates,
-                            count,
-                            who,
-                            kind,
+                            candidates, count, ..
                         } = end_game.state.waiting
+                        && let Some(sel_def) = reg.find_entity(sc.selected_definition_id as u32)
+                        && let Some(pick_idx) = candidates[..(count as usize).min(candidates.len())]
+                            .iter()
+                            .position(|&c| c == sel_def)
                     {
-                        let sel_def = reg.find_entity(sc.selected_definition_id as u32);
-                        let n = (count as usize).min(candidates.len());
-                        let pick_idx = sel_def
-                            .and_then(|di| candidates[..n].iter().position(|&c| c == di))
-                            .unwrap_or_else(|| {
-                                if let Some(di) = sel_def
-                                    && n > 0
-                                {
-                                    candidates[0] = di;
-                                    end_game.state.waiting = WaitingV2::SelectCard {
-                                        who,
-                                        candidates,
-                                        count,
-                                        kind,
-                                    };
-                                    if let Some(PendingRequestCtx::SelectCard {
-                                        candidates: ref mut req_cands,
-                                        ..
-                                    }) = end_game.stack.pending_request
-                                        && !req_cands.is_empty()
-                                    {
-                                        req_cands[0] = di;
-                                    }
-                                }
-                                0
-                            });
                         let _ = end_game.step_rl(reg, Action::SelectChoice(pick_idx as u8));
                         if end_game.state.phase == PhaseKind::End
                             && matches!(
@@ -3604,29 +3586,14 @@ impl ShadowSession {
         // Flush any remaining heals/damages from the final segment onto the current top frame.
         seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
 
-        // Latch `phase_trigger_shadow` when the notification paused inside `onActionPhase` /
-        // `onBeforeAction` on our own `SelectCard` / `SelectOption` prompt.
-        if let Some(trigger) = open_phase_trigger
+        // Latch `phase_trigger_shadow` ONLY from the pre-notification snapshot so we never
+        // double-apply already-committed phase-entry mutations onto post-notification `st`.
+        if !open_phase_triggers.is_empty()
             && let Some(st) = notif.state.as_ref()
             && st.phase == pb::PhaseType::Action as i32
+            && let Some(pre) = pre_phase_trigger_shadow
         {
-            if let Some(pre) = pre_phase_trigger_shadow {
-                self.phase_trigger_shadow = Some(pre);
-            } else {
-                let turn_who = st.current_turn.clamp(0, 1) as u8;
-                if let Some(mut g) = self.build_shadow_game_inner(st, me, None, None, true) {
-                    self.reconcile_shadow_adventure_stages(&mut g, st);
-                    self.project_counters_into(&mut g, st);
-                    let cand = GameV2::from_phase_trigger_shadow(reg, g.state, trigger, turn_who);
-                    if matches!(
-                        cand.state.waiting,
-                        WaitingV2::SelectCard { who, .. } | WaitingV2::SelectOption { who, .. }
-                            if who as usize == me
-                    ) {
-                        self.phase_trigger_shadow = Some(Box::new(cand));
-                    }
-                }
-            }
+            self.phase_trigger_shadow = Some(pre);
         }
 
         if let Some(st) = notif.state.as_ref() {
@@ -5196,11 +5163,15 @@ impl ShadowSession {
         let mut game =
             GameV2::from_shadow_state_with_fast(reg, gs, waiting, self.pending_action_is_fast);
         if phase == PhaseKind::Roll
-            && matches!(waiting, WaitingV2::RerollDice { who: 0, .. })
+            && let WaitingV2::RerollDice { who: w, .. } = waiting
             && let Some(ContFrame::RollPhase { rerolls_left, .. }) = game.stack.top_frame_mut()
         {
-            rerolls_left[1] =
-                roll_reroll_budget(&state.player[1]).saturating_sub(self.roll_rerolls_used[1]);
+            // Patch the non-prompted seat symmetrically (`321002` allows P0 `reroll_count >= 2`,
+            // alternating P0 -> P1 -> P0). Note: upstream masks opp `RerollDone.count = 0`, so if
+            // opp keeps all on reroll #1, `budget - used[opp]` can conservatively overestimate by 1.
+            let opp = (w ^ 1) as usize;
+            rerolls_left[opp] =
+                roll_reroll_budget(&state.player[opp]).saturating_sub(self.roll_rerolls_used[opp]);
         }
         for entry in self.newest_first().iter().rev() {
             game.history.push_front(*entry);

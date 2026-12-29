@@ -10172,3 +10172,84 @@ fn w02b_select_card_patches_random_draw_and_projects_counters_keeping_actor_obs_
         "stage2 (exp=4 > prev_action_exp=2) must NOT be prematurely cleared during SelectCard"
     );
 }
+
+#[test]
+fn symmetric_roll_rerolls_left_and_nested_phase_trigger_stack() {
+    use retaim_core::v2::events::ContFrame;
+    use retaim_proto::bridge::ShadowSession;
+
+    // 1. C-A1: when P0 has Knights of Favonius Library (`321002`, reroll_count=2) and P1 is
+    //    prompted in RollPhase (`who: 1`), `rerolls_left[0]` MUST reflect P0's remaining reroll.
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Roll as i32;
+    st.round_number = 2;
+    st.current_turn = 0;
+    st.player[0].support.push(pb::EntityState {
+        id: 700,
+        definition_id: 321002,
+        ..Default::default()
+    });
+    let rr_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+    let sess = ShadowSession::new(1, None);
+    let sg = sess
+        .build_shadow_game(&st, 1, Some(&rr_req), None, true)
+        .expect("p1 roll shadow");
+    match sg.stack.top_frame() {
+        Some(ContFrame::RollPhase { rerolls_left, .. }) => {
+            assert_eq!(
+                rerolls_left[0], 2,
+                "expected P0 rerolls_left=2 from 321002 when P1 is prompted in RollPhase"
+            );
+        }
+        other => panic!("expected RollPhase frame, got {other:?}"),
+    }
+
+    // 2. P-F2: nested `onActionPhase` -> `onBeforeAction` close does not synthesize unsafe post-state
+    //    shadow when no pre-notification snapshot exists.
+    let mut st_act = sample_pb_state();
+    st_act.phase = pb::PhaseType::Action as i32;
+    st_act.round_number = 2;
+    st_act.current_turn = 0;
+    let mut sess_p = ShadowSession::new(0, None);
+    sess_p.observe_notification(
+        &pb::Notification {
+            state: Some(st_act.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onActionPhase".to_string(),
+                            is_close: false,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onBeforeAction".to_string(),
+                            is_close: false,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onBeforeAction".to_string(),
+                            is_close: true,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let sel_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![332004],
+        })),
+    };
+    let view = sess_p.prepare_decision_with_schema(&st_act, &sel_req, 9);
+    assert!(view.actor_obs.iter().all(|x| x.is_finite()));
+}

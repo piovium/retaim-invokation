@@ -1667,6 +1667,8 @@ def build_optimizers(
             ]
             if soap_groups:
                 opts.append(
+                    # Widening `max_precond_dim` to `2d=768` covers `ffn_mult=2` (`d_ff=768`) but leaves
+                    # `ffn_mult=3` (`d_ff=1152`) 1-sided (1152 QR is ~3.375x slower / 2.25x VRAM).
                     SlicedSOAP(
                         soap_groups,
                         lr=cfg.lr,
@@ -1742,6 +1744,7 @@ def build_optimizers(
                     lr=cfg.lr,
                     weight_decay=cfg.weight_decay,
                     precondition_frequency=cfg.soap_freq,
+                    max_precond_dim=cfg.d_model,
                 )
             )
         if adam_groups:
@@ -2843,6 +2846,7 @@ def _save_full_checkpoint(
     if health_gate is not None:
         state_json["health_gate"] = {
             "markout_consec_fails": health_gate.markout_consec_fails,
+            "r3p_brier_consec_fails": health_gate.r3p_brier_consec_fails,
             "pg_losses_window": [float(x) for x in health_gate.pg_losses_window],
             "pg_window_checked": bool(health_gate.pg_window_checked),
             "trunk_rms_base": health_gate.trunk_rms_base,
@@ -3088,6 +3092,7 @@ def run_training(cfg: TrainConfig) -> None:
     global_steps = 0
     ema_adv_std = 0.5
     restored_markout_consec_fails = 0
+    restored_r3p_brier_consec_fails = 0
     restored_trunk_rms_base: float | None = None
     restored_pg_losses_window: list[float] = []
     restored_pg_window_checked = False
@@ -3225,6 +3230,7 @@ def run_training(cfg: TrainConfig) -> None:
             hg_st = st.get("health_gate")
             if isinstance(hg_st, dict):
                 restored_markout_consec_fails = int(hg_st.get("markout_consec_fails", 0))
+                restored_r3p_brier_consec_fails = int(hg_st.get("r3p_brier_consec_fails", 0))
                 raw_pg_win = hg_st.get("pg_losses_window")
                 if isinstance(raw_pg_win, list):
                     restored_pg_losses_window = [float(x) for x in raw_pg_win]
@@ -3551,7 +3557,11 @@ def run_training(cfg: TrainConfig) -> None:
     env_opp_seat = [(i & 1) ^ 1 for i in range(n)]
 
     # Optional cross-rollout deferred exact-MC value supervision (0% self-bootstrap + 0% T=128 bias).
-    deferred_buf = DeferredMcBuffer(n) if cfg.deferred_mc_value else None
+    deferred_buf = (
+        DeferredMcBuffer(n, max_ready_cap=max(262_144, t_steps * n))
+        if cfg.deferred_mc_value
+        else None
+    )
     h_obs_def = torch.empty((t_steps, n, ACTOR_OBS_DIM), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
     h_tok_def = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32) if cfg.deferred_mc_value else None
     h_eq_def = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32) if cfg.deferred_mc_value else None
@@ -4277,6 +4287,7 @@ def run_training(cfg: TrainConfig) -> None:
         pg_losses_window=restored_pg_losses_window,
         pg_window_checked=restored_pg_window_checked,
         markout_consec_fails=restored_markout_consec_fails,
+        r3p_brier_consec_fails=restored_r3p_brier_consec_fails,
         trunk_rms_base=restored_trunk_rms_base,
     )
     try:

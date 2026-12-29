@@ -11,7 +11,10 @@ use std::time::Instant;
 
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
-use retaim_core::deck_pool::{DeckPool, card_max_copies, is_obtainable_action_card};
+use retaim_core::deck_pool::{
+    DeckPool, card_max_copies, card_required_char_tag, card_required_element,
+    is_obtainable_action_card, talent_required_char_id,
+};
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
 use retaim_core::v2::events::{PlayTargetMode, SkillRef};
@@ -30,7 +33,9 @@ use serde_json::json;
 
 use crate::checkpoint::load_model_for_inference;
 use crate::inference::DirectEvaluator;
-use crate::{PresetConfig, arg_val, init_optimal_device, parse_arg, resolve_model_config};
+use crate::{
+    PresetConfig, arg_val, init_optimal_device, parse_arg, resolve_model_config, validate_cli_flags,
+};
 
 /// Lightweight zero-checkpoint uniform evaluator for CI/smoke verification of all 250 states.
 struct UniformDiagEval;
@@ -208,15 +213,26 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         });
     }
 
-    // D2: Opponent-lethal avoidance & search sanity (32 states).
+    // D2: Opponent-lethal guard activation & search legality (32 states).
     {
         let mut passed = 0usize;
         let mut opp_unseen = 0u32;
+        let mut guard_checked = 0u32;
+        let mut vetoed_total = 0u32;
         for i in 0..32usize {
             let mut g = make_action_state(reg, &pool, i, 2000 + i as u64);
+            // Set observer active HP=1 (bench dead) and give opponent full omni/energy for real lethal pressure.
             for c in &mut g.state.players[0].characters {
-                c.hp = c.hp.min(2);
+                c.hp = 0;
+                c.alive = false;
             }
+            g.state.players[0].characters[0].hp = 1;
+            g.state.players[0].characters[0].alive = true;
+            g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            let mut opp_omni = DicePoolV2::EMPTY;
+            opp_omni.add(DiceKind::OmniOrAligned, 8);
+            g.state.players[1].dice = opp_omni;
+            g.state.players[1].characters[0].energy = g.state.players[1].characters[0].max_energy;
             let dec = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
@@ -233,6 +249,8 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                 None,
             );
             opp_unseen += dec.stats.opp_unseen_appended;
+            guard_checked += u32::from(dec.stats.def_guard_checked);
+            vetoed_total += u32::from(dec.stats.def_vetoed_cnt);
             if dec.action_idx < ACTION_SPACE_SIZE
                 && (g.legal_action_bits(reg) & (1u128 << dec.action_idx)) != 0
             {
@@ -244,8 +262,8 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             title: "Opp-lethal guard & legality",
             total: 32,
             passed,
-            metric: format!("opp_unseen={opp_unseen}"),
-            hard_ok: passed == 32 && opp_unseen == 0,
+            metric: format!("opp_unseen={opp_unseen}, chk={guard_checked}, veto={vetoed_total}"),
+            hard_ok: passed == 32 && opp_unseen == 0 && guard_checked > 0,
         });
     }
 
@@ -321,99 +339,146 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         });
     }
 
-    // D4: High-variance attribution & Action search stability (32 states).
+    // D4: High-variance attribution & adaptive-budget CRN determinism (32 states).
     {
         let mut passed = 0usize;
+        let mut sims_total = 0usize;
         for i in 0..32usize {
             let g = make_action_state(reg, &pool, i, 4000 + i as u64);
-            let dec = belief_puct_search_blind_detailed_with_eval(
+            let cfg = BeliefSearchConfig {
+                num_worlds: worlds.min(8),
+                sims_per_world: sims.min(16),
+                max_considered_actions: 8,
+                adaptive_budget: true,
+                disable_def_guard: true,
+                max_lethal_depth: 0,
+                ..BeliefSearchConfig::default()
+            };
+            let d1 = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
                 eval,
-                BeliefSearchConfig {
-                    num_worlds: worlds.min(8),
-                    sims_per_world: sims.min(16),
-                    max_considered_actions: 8,
-                    adaptive_budget: true,
-                    disable_def_guard: true,
-                    max_lethal_depth: 0,
-                    ..BeliefSearchConfig::default()
-                },
+                cfg.clone(),
                 40_000 + i as u32,
                 None,
                 None,
                 None,
             );
-            if dec.best_q.is_finite() && dec.root_v_pub.is_finite() {
+            let d2 = belief_puct_search_blind_detailed_with_eval(
+                reg,
+                &g,
+                eval,
+                cfg,
+                40_000 + i as u32,
+                None,
+                None,
+                None,
+            );
+            sims_total += d1.sims_used;
+            if d1.best_q.is_finite()
+                && d1.root_v_pub.is_finite()
+                && d1.sims_used > 0
+                && d1.action_idx == d2.action_idx
+                && (d1.best_q - d2.best_q).abs() < 1e-6
+            {
                 passed += 1;
             }
         }
         slices.push(SliceResult {
             slice: "D4",
-            title: "Adaptive LCB & variance",
+            title: "Adaptive LCB & determinism",
             total: 32,
             passed,
-            metric: format!("{passed}/32 finite Q/V"),
-            hard_ok: passed == 32,
+            metric: format!("{passed}/32 det, mean_sims={:.1}", sims_total as f64 / 32.0),
+            hard_ok: passed == 32 && sims_total > 0,
         });
     }
 
-    // D5: Surprise tech-card Dirichlet floor legality & positive off-template mass (32 states).
+    // D5: Surprise tech-card Dirichlet floor legality & positive off-template delta vs floor=0 (32 states).
     {
         let mut passed = 0usize;
-        let mut swaps_seen = 0usize;
+        let mut swaps_floor = 0usize;
+        let mut swaps_zero = 0usize;
         let mut copy_violations = 0usize;
         for i in 0..32usize {
             let d = &pool.decks[i % pool.decks.len()];
-            let post = OppDeckPosterior::from_evidence_with_legend(d.characters, &[], false)
-                .with_tech_floor(0.04);
-            let mut legal_pool = Vec::new();
-            for (di, ed) in reg.entities.iter().enumerate() {
-                if !retaim_core::deck_pool::is_obtainable_action_card(ed) {
-                    continue;
-                }
-                if di < 64 || legal_pool.len() < 120 {
-                    legal_pool.push(LegalCardSlot {
-                        official_id: ed.official_id,
-                        rem_copies: card_max_copies(ed) as u8,
-                        is_legend: (ed.tags & tag_bit::LEGEND) != 0,
-                        weight: 1.0,
-                    });
+            let mut team_tags = 0u128;
+            let mut elem_counts: HashMap<u8, usize> = HashMap::new();
+            for &cid in &d.characters {
+                if let Some(ci) = reg.find_char(cid) {
+                    let t = reg.characters[ci as usize].tags;
+                    team_tags |= t;
+                    let e = tag_bit::element_from_tags(t) as u8;
+                    if (1..=7).contains(&e) {
+                        *elem_counts.entry(e).or_insert(0) += 1;
+                    }
                 }
             }
-            for &oid in &d.cards {
-                if !legal_pool.iter().any(|s| s.official_id == oid)
-                    && let Some(di) = reg.find_entity(oid)
-                {
-                    let ed = &reg.entities[di as usize];
-                    legal_pool.push(LegalCardSlot {
-                        official_id: oid,
-                        rem_copies: card_max_copies(ed) as u8,
-                        is_legend: (ed.tags & tag_bit::LEGEND) != 0,
-                        weight: 1.0,
-                    });
+            let mut legal_pool = Vec::new();
+            for ed in reg.entities {
+                if !is_obtainable_action_card(ed) {
+                    continue;
                 }
+                if let Some(req_cid) = talent_required_char_id(ed)
+                    && !d.characters.contains(&req_cid)
+                {
+                    continue;
+                }
+                if let Some((req_tag, _)) = card_required_char_tag(ed.official_id)
+                    && (team_tags & req_tag) == 0
+                {
+                    continue;
+                }
+                if let Some(req_elem) = card_required_element(ed.official_id)
+                    && elem_counts.get(&(req_elem as u8)).copied().unwrap_or(0) < 2
+                {
+                    continue;
+                }
+                legal_pool.push(LegalCardSlot {
+                    official_id: ed.official_id,
+                    rem_copies: card_max_copies(ed) as u8,
+                    is_legend: (ed.tags & tag_bit::LEGEND) != 0,
+                    weight: 1.0,
+                });
             }
             let mut avail_idx = HashMap::new();
             for (si, slot) in legal_pool.iter().enumerate() {
                 avail_idx.entry(slot.official_id).or_insert(si);
             }
-            let mut rng = MinStdRng::new(50_000 + i as u32);
-            let s = post.sample_coherent_deck_with_belief_stratified(
+            let post_f = OppDeckPosterior::from_evidence_with_legend(d.characters, &[], false)
+                .with_tech_floor(0.04);
+            let post_z = OppDeckPosterior::from_evidence_with_legend(d.characters, &[], false)
+                .with_tech_floor(0.0);
+            let mut rng_f = MinStdRng::new(50_000 + i as u32);
+            let mut rng_z = MinStdRng::new(50_000 + i as u32);
+            let sf = post_f.sample_coherent_deck_with_belief_stratified(
                 30,
                 &legal_pool,
                 &avail_idx,
                 None,
                 false,
                 None,
-                &mut rng,
+                &mut rng_f,
+            );
+            let sz = post_z.sample_coherent_deck_with_belief_stratified(
+                30,
+                &legal_pool,
+                &avail_idx,
+                None,
+                false,
+                None,
+                &mut rng_z,
             );
             let mut counts: HashMap<u32, usize> = HashMap::new();
             let mut legs = 0usize;
-            let mut ok = s.len() == 30;
-            for &oid in &s {
+            let mut ok = sf.len() == 30;
+            for &oid in &sf {
                 if let Some(di) = reg.find_entity(oid) {
                     let ed = &reg.entities[di as usize];
+                    if !avail_idx.contains_key(&oid) {
+                        ok = false;
+                        copy_violations += 1;
+                    }
                     if (ed.tags & tag_bit::LEGEND) != 0 {
                         legs += 1;
                     }
@@ -423,9 +488,17 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                         ok = false;
                         copy_violations += 1;
                     }
+                } else {
+                    ok = false;
+                    copy_violations += 1;
                 }
                 if !d.cards.contains(&oid) {
-                    swaps_seen += 1;
+                    swaps_floor += 1;
+                }
+            }
+            for &oid in &sz {
+                if !d.cards.contains(&oid) {
+                    swaps_zero += 1;
                 }
             }
             if legs > 1 {
@@ -441,19 +514,24 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             title: "Dirichlet tech floor",
             total: 32,
             passed,
-            metric: format!("off_tmpl={swaps_seen}, viol={copy_violations}"),
-            hard_ok: passed == 32 && copy_violations == 0 && swaps_seen > 0,
+            metric: format!("off_tmpl={swaps_zero}->{swaps_floor}, viol={copy_violations}"),
+            hard_ok: passed == 32 && copy_violations == 0 && swaps_floor > swaps_zero,
         });
     }
 
-    // D6: Fast-action sequencing & Public-Obs Merge (`opp_unseen_appended == 0` hard invariant).
+    // D6: Fast-action sequencing & Public-Obs Merge (`obs_dag_merges > 0`, `opp_unseen_appended == 0`, 0-leak).
     {
         let mut passed = 0usize;
         let mut opp_unseen = 0u32;
+        let mut merges_total = 0u32;
         let mut depth_base = 0u32;
         let mut depth_merge = 0u32;
         for i in 0..32usize {
             let g = make_action_state(reg, &pool, i, 6000 + i as u64);
+            let mut g_alt = g;
+            if g_alt.state.players[1].pile.len() >= 2 {
+                g_alt.state.players[1].pile.as_mut_slice().swap(0, 1);
+            }
             let d_base = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
@@ -472,28 +550,42 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                 None,
                 None,
             );
+            let merge_cfg = BeliefSearchConfig {
+                num_worlds: worlds.min(8),
+                sims_per_world: sims.min(16),
+                max_considered_actions: 6,
+                public_obs_merge: true,
+                disable_def_guard: true,
+                max_lethal_depth: 0,
+                ..BeliefSearchConfig::default()
+            };
             let d_merge = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
                 eval,
-                BeliefSearchConfig {
-                    num_worlds: worlds.min(8),
-                    sims_per_world: sims.min(16),
-                    max_considered_actions: 6,
-                    public_obs_merge: true,
-                    disable_def_guard: true,
-                    max_lethal_depth: 0,
-                    ..BeliefSearchConfig::default()
-                },
+                merge_cfg.clone(),
+                60_000 + i as u32,
+                None,
+                None,
+                None,
+            );
+            let d_alt = belief_puct_search_blind_detailed_with_eval(
+                reg,
+                &g_alt,
+                eval,
+                merge_cfg,
                 60_000 + i as u32,
                 None,
                 None,
                 None,
             );
             opp_unseen += d_merge.stats.opp_unseen_appended;
+            merges_total += d_merge.stats.obs_dag_merges;
             depth_base += u32::from(d_base.stats.max_depth);
             depth_merge += u32::from(d_merge.stats.max_depth);
-            if d_merge.stats.opp_unseen_appended == 0 {
+            let leak_free = d_merge.action_idx == d_alt.action_idx
+                && (d_merge.root_v_pub - d_alt.root_v_pub).abs() < 1e-6;
+            if d_merge.stats.opp_unseen_appended == 0 && leak_free {
                 passed += 1;
             }
         }
@@ -503,11 +595,11 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             total: 32,
             passed,
             metric: format!(
-                "opp_unseen={opp_unseen}, max_d={:.2}->{:.2}",
+                "opp_unseen={opp_unseen}, merges={merges_total}, max_d={:.2}->{:.2}",
                 f64::from(depth_base) / 32.0,
                 f64::from(depth_merge) / 32.0
             ),
-            hard_ok: passed == 32 && opp_unseen == 0,
+            hard_ok: passed == 32 && opp_unseen == 0 && merges_total > 0,
         });
     }
 
@@ -714,6 +806,12 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
 }
 
 pub fn run_diag_v12_cli(args: &[String]) {
+    validate_cli_flags(
+        "diag-v12",
+        args,
+        &["--checkpoint", "--precision", "--worlds", "--sims", "--out"],
+        &[],
+    );
     let ckpt_opt = arg_val(args, "--checkpoint");
     let precision = arg_val(args, "--precision");
     let worlds: usize = parse_arg(args, "--worlds").unwrap_or(8);

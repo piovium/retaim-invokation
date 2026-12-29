@@ -68,6 +68,15 @@ pub(crate) unsafe fn slice_mut_from_ptr<'a, T>(
             "unaligned pointer {ptr:#x} for `{name}` (align={align})"
         )));
     }
+    let byte_len = len
+        .checked_mul(std::mem::size_of::<T>())
+        .filter(|&b| b <= isize::MAX as usize)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "slice byte length overflow for `{name}` (len={len})"
+            ))
+        })?;
+    let _ = byte_len;
     Ok(unsafe { std::slice::from_raw_parts_mut(ptr as *mut T, len) })
 }
 
@@ -93,6 +102,15 @@ pub(crate) unsafe fn slice_from_ptr<'a, T>(
             "unaligned pointer {ptr:#x} for `{name}` (align={align})"
         )));
     }
+    let byte_len = len
+        .checked_mul(std::mem::size_of::<T>())
+        .filter(|&b| b <= isize::MAX as usize)
+        .ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "slice byte length overflow for `{name}` (len={len})"
+            ))
+        })?;
+    let _ = byte_len;
     Ok(unsafe { std::slice::from_raw_parts(ptr as *const T, len) })
 }
 
@@ -308,39 +326,38 @@ impl SendPtrs {
             )));
         }
         let n = self.count;
+        let chk = |dim: usize, label: &str| -> PyResult<usize> {
+            n.checked_mul(dim)
+                .ok_or_else(|| PyValueError::new_err(format!("count * {label} overflow")))
+        };
+        let n_obs = chk(ACTOR_OBS_DIM, "ACTOR_OBS_DIM")?;
+        let n_priv = chk(expected_priv_dim, "expected_priv_dim")?;
+        let n_tok = chk(NUM_ENTITY_TOKENS, "NUM_ENTITY_TOKENS")?;
+        let n_eq = chk(CHAR_EQUIP_SLOTS, "CHAR_EQUIP_SLOTS")?;
+        let n_mask = chk(ACTION_SPACE_SIZE, "ACTION_SPACE_SIZE")?;
         let obs = if self.is_bf16 {
             ObsOutSlices::Bf16 {
-                actor_obs: unsafe {
-                    slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
-                },
+                actor_obs: unsafe { slice_mut_from_ptr(self.actor_obs, n_obs, "actor_obs")? },
                 critic_priv: unsafe {
-                    slice_mut_from_ptr(self.critic_priv, n * expected_priv_dim, "critic_priv")?
+                    slice_mut_from_ptr(self.critic_priv, n_priv, "critic_priv")?
                 },
             }
         } else {
             ObsOutSlices::F32 {
-                actor_obs: unsafe {
-                    slice_mut_from_ptr(self.actor_obs, n * ACTOR_OBS_DIM, "actor_obs")?
-                },
+                actor_obs: unsafe { slice_mut_from_ptr(self.actor_obs, n_obs, "actor_obs")? },
                 critic_priv: unsafe {
-                    slice_mut_from_ptr(self.critic_priv, n * expected_priv_dim, "critic_priv")?
+                    slice_mut_from_ptr(self.critic_priv, n_priv, "critic_priv")?
                 },
             }
         };
         Ok(EnvStepSlices {
             obs,
-            token_ids: unsafe {
-                slice_mut_from_ptr(self.token_ids, n * NUM_ENTITY_TOKENS, "token_ids")?
-            },
+            token_ids: unsafe { slice_mut_from_ptr(self.token_ids, n_tok, "token_ids")? },
             char_equip_ids: unsafe {
-                slice_mut_from_ptr(self.char_equip_ids, n * CHAR_EQUIP_SLOTS, "char_equip_ids")?
+                slice_mut_from_ptr(self.char_equip_ids, n_eq, "char_equip_ids")?
             },
             action_mask_f32: unsafe {
-                slice_mut_from_ptr(
-                    self.action_mask_f32,
-                    n * ACTION_SPACE_SIZE,
-                    "action_mask_f32",
-                )?
+                slice_mut_from_ptr(self.action_mask_f32, n_mask, "action_mask_f32")?
             },
             next_actors: unsafe { slice_mut_from_ptr(self.next_actors, n, "next_actors")? },
             rewards: unsafe { slice_mut_from_ptr(self.rewards, n, "rewards")? },
@@ -366,20 +383,14 @@ impl SendPtrs {
                 slice_mut_from_ptr(self.finished_char_alive_bits, n, "finished_char_alive_bits")?
             },
             opp_hand_ids: if self.opp_hand_ids != 0 {
-                Some(unsafe {
-                    slice_mut_from_ptr(
-                        self.opp_hand_ids,
-                        n * retaim_core::encoder::OPP_HAND_SLOTS,
-                        "opp_hand_ids",
-                    )?
-                })
+                let n_oh = chk(retaim_core::encoder::OPP_HAND_SLOTS, "OPP_HAND_SLOTS")?;
+                Some(unsafe { slice_mut_from_ptr(self.opp_hand_ids, n_oh, "opp_hand_ids")? })
             } else {
                 None
             },
             my_deck_ids: if self.my_deck_ids != 0 {
-                Some(unsafe {
-                    slice_mut_from_ptr(self.my_deck_ids, n * MY_DECK_SLOTS, "my_deck_ids")?
-                })
+                let n_md = chk(MY_DECK_SLOTS, "MY_DECK_SLOTS")?;
+                Some(unsafe { slice_mut_from_ptr(self.my_deck_ids, n_md, "my_deck_ids")? })
             } else {
                 None
             },
@@ -1134,7 +1145,21 @@ fn compute_gae_eor_hl_targets_ptrs(
     mg_lambda_fine: f32,
     stratify_adv_by_sp: bool,
 ) -> PyResult<Py<PyAny>> {
-    let bt = n * t_steps;
+    let bt = n
+        .checked_mul(t_steps)
+        .ok_or_else(|| PyValueError::new_err("n * t_steps overflow"))?;
+    let bt9 = bt
+        .checked_mul(9)
+        .ok_or_else(|| PyValueError::new_err("bt * 9 overflow"))?;
+    let bthl = bt
+        .checked_mul(HL_NUM_BINS)
+        .ok_or_else(|| PyValueError::new_err("bt * HL_NUM_BINS overflow"))?;
+    let bt2 = bt
+        .checked_mul(2)
+        .ok_or_else(|| PyValueError::new_err("bt * 2 overflow"))?;
+    let bt6 = bt
+        .checked_mul(6)
+        .ok_or_else(|| PyValueError::new_err("bt * 6 overflow"))?;
     let inp = GaeTargetsInput {
         n,
         t_steps,
@@ -1163,12 +1188,10 @@ fn compute_gae_eor_hl_targets_ptrs(
         boot_alive: unsafe { slice_from_ptr(boot_alive_ptr, n, "boot_alive")? },
     };
     let out = GaeTargetsOutput {
-        packed_targets: unsafe {
-            slice_mut_from_ptr(packed_targets_ptr, bt * 9, "packed_targets")?
-        },
-        hl_targets: unsafe { slice_mut_from_ptr(hl_targets_ptr, bt * HL_NUM_BINS, "hl_targets")? },
-        aux_eor_ko: unsafe { slice_mut_from_ptr(aux_eor_ko_ptr, bt * 2, "aux_eor_ko")? },
-        aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt * 6, "aux_char_surv")? },
+        packed_targets: unsafe { slice_mut_from_ptr(packed_targets_ptr, bt9, "packed_targets")? },
+        hl_targets: unsafe { slice_mut_from_ptr(hl_targets_ptr, bthl, "hl_targets")? },
+        aux_eor_ko: unsafe { slice_mut_from_ptr(aux_eor_ko_ptr, bt2, "aux_eor_ko")? },
+        aux_char_surv: unsafe { slice_mut_from_ptr(aux_char_surv_ptr, bt6, "aux_char_surv")? },
     };
     let summary = py.detach(move || {
         compute_gae_eor_hl_targets_full(

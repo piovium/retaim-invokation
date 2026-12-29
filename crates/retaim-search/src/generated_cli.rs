@@ -287,6 +287,7 @@ mod tests {
                 "--search-worlds" => "16",
                 "--root-min-keep" => "4",
                 "--ood-tail-thresh" => "-12.5",
+                "--opp-tech-floor" => "0.12",
                 "--mps-prior-weight" => "0.35",
                 "--mps-prior-path" => "runs/mps_prior_chi8.bin",
                 _ => "3",
@@ -308,15 +309,21 @@ mod tests {
         assert_eq!(cfg.root_min_keep, 4);
         assert!((cfg.ood_tail_threshold + 12.5).abs() < 1e-6);
         assert!(cfg.use_opp_oracle_leaf);
+        assert!((cfg.opp_burst_tilt - 3.0).abs() < 1e-6);
+        assert!((cfg.opp_tech_floor - 0.12).abs() < 1e-6);
         assert!(cfg.adaptive_budget);
         assert!(cfg.belief_hand_order);
         assert!(cfg.weight_opp_templates);
         assert!(cfg.meucci_ep);
         assert!(cfg.rpo_mcts);
+        assert!((cfg.dro_beta - 3.0).abs() < 1e-6);
         assert!(cfg.mg_round_cutoff);
         assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);
         assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);
         assert!((cfg.mps_prior_weight - 0.35).abs() < 1e-6);
+        assert!(cfg.public_obs_merge);
+        assert!(cfg.stratified_roll_crn);
+        assert!(cfg.use_sym_oracle_leaf);
         assert_eq!(
             cfg.mps_prior_path.as_deref(),
             Some("runs/mps_prior_chi8.bin")

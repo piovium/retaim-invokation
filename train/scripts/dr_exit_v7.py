@@ -800,6 +800,7 @@ def build_dr_exit_optimizers(
                     lr=cfg.lr,
                     weight_decay=cfg.weight_decay,
                     precondition_frequency=cfg.soap_freq,
+                    max_precond_dim=cfg.d_model,
                 )
             )
         if adam_groups:

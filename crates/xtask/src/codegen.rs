@@ -538,6 +538,7 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                          \"--search-worlds\" => \"16\",\n                \
                          \"--root-min-keep\" => \"4\",\n                \
                          \"--ood-tail-thresh\" => \"-12.5\",\n                \
+                         \"--opp-tech-floor\" => \"0.12\",\n                \
                          \"--mps-prior-weight\" => \"0.35\",\n                \
                          \"--mps-prior-path\" => \"runs/mps_prior_chi8.bin\",\n                \
                          _ => \"3\",\n            \
@@ -559,15 +560,21 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                  assert_eq!(cfg.root_min_keep, 4);\n        \
                  assert!((cfg.ood_tail_threshold + 12.5).abs() < 1e-6);\n        \
                  assert!(cfg.use_opp_oracle_leaf);\n        \
+                 assert!((cfg.opp_burst_tilt - 3.0).abs() < 1e-6);\n        \
+                 assert!((cfg.opp_tech_floor - 0.12).abs() < 1e-6);\n        \
                  assert!(cfg.adaptive_budget);\n        \
                  assert!(cfg.belief_hand_order);\n        \
                  assert!(cfg.weight_opp_templates);\n        \
                  assert!(cfg.meucci_ep);\n        \
                  assert!(cfg.rpo_mcts);\n        \
+                 assert!((cfg.dro_beta - 3.0).abs() < 1e-6);\n        \
                  assert!(cfg.mg_round_cutoff);\n        \
                  assert!((cfg.na_st_mpc_rho - 3.0).abs() < 1e-6);\n        \
                  assert!((cfg.quantal_eps_pool - 3.0).abs() < 1e-6);\n        \
                  assert!((cfg.mps_prior_weight - 0.35).abs() < 1e-6);\n        \
+                 assert!(cfg.public_obs_merge);\n        \
+                 assert!(cfg.stratified_roll_crn);\n        \
+                 assert!(cfg.use_sym_oracle_leaf);\n        \
                  assert_eq!(\n            \
                      cfg.mps_prior_path.as_deref(),\n            \
                      Some(\"runs/mps_prior_chi8.bin\")\n        \

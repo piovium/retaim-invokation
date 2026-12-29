@@ -2147,7 +2147,9 @@ fn claim_or_release_blind_box_with_pid(
         );
         true
     } else if !qualifies_streak {
-        slots.remove(&slot);
+        if slots.get(&slot).is_some_and(|e| e.pid == my_pid) {
+            slots.remove(&slot);
+        }
         false
     } else if slots.contains_key(&slot)
         || max_blind_box_rooms == 0
@@ -2186,6 +2188,10 @@ fn release_blind_box_with_pid(
     };
     let mut slots = load_blind_seats(runs_dir);
     prune_blind_seats(&mut slots, runs_dir, now_ms);
+    // Never delete or overwrite a live successor PID's blind-box lease during blue-green handover.
+    if slots.get(&slot).is_some_and(|e| e.pid != my_pid) {
+        return;
+    }
     if global_hide || explicit_hide_slot {
         if preserve_for_handover {
             slots.insert(
@@ -2195,15 +2201,16 @@ fn release_blind_box_with_pid(
                     handover_until_ms: Some(now_ms.saturating_add(BLIND_BOX_HANDOVER_TTL_MS)),
                 },
             );
-        } else {
+        } else if slots.get(&slot).is_some_and(|e| e.pid == my_pid) {
             slots.remove(&slot);
         }
     } else if preserve_for_handover {
-        if let Some(entry) = slots.get_mut(&slot) {
-            entry.pid = my_pid;
+        if let Some(entry) = slots.get_mut(&slot)
+            && entry.pid == my_pid
+        {
             entry.handover_until_ms = Some(now_ms.saturating_add(BLIND_BOX_HANDOVER_TTL_MS));
         }
-    } else {
+    } else if slots.get(&slot).is_some_and(|e| e.pid == my_pid) {
         slots.remove(&slot);
     }
     save_blind_seats(runs_dir, &slots);
@@ -3811,6 +3818,17 @@ mod tests {
         assert_eq!(
             claim_or_release_blind_box_with_pid(&dir, 2, pid_b, t0 + 5_000, false, false, true, 4),
             (true, 4)
+        );
+        // Exiting old PID (pid_a) MUST NOT evict or overwrite pid_b's active blind-box lease.
+        release_blind_box_with_pid(&dir, 2, pid_a, t0 + 5_100, false, false, false);
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_a, t0 + 5_200, false, false, false, 4),
+            (false, 4)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 5, pid_b, t0 + 5_300, false, false, true, 4),
+            (false, 4),
+            "slot 2 must remain leased by pid_b so slot 5 stays capped at 4"
         );
 
         // Handover reservation expires cleanly after TTL.

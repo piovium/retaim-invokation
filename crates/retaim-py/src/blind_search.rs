@@ -1278,21 +1278,51 @@ impl PyBatchBlindSearch {
             slice_from_ptr::<i32>(io_ptrs.out_anchor_act_i32, max_batch, "out_anchor_act_i32")
         }?;
 
-        let out_obs =
-            unsafe { slice_mut_from_ptr::<f32>(out_ptrs.obs_f32, n * ACTOR_OBS_DIM, "obs_f32") }?;
-        let out_tok = unsafe {
-            slice_mut_from_ptr::<i32>(out_ptrs.tok_i32, n * NUM_ENTITY_TOKENS, "tok_i32")
+        let chk_n = |dim: usize, label: &str| -> PyResult<usize> {
+            n.checked_mul(dim)
+                .ok_or_else(|| PyValueError::new_err(format!("num_envs * {label} overflow")))
+        };
+        let out_obs = unsafe {
+            slice_mut_from_ptr::<f32>(
+                out_ptrs.obs_f32,
+                chk_n(ACTOR_OBS_DIM, "ACTOR_OBS_DIM")?,
+                "obs_f32",
+            )
         }?;
-        let out_eq =
-            unsafe { slice_mut_from_ptr::<i32>(out_ptrs.eq_i32, n * CHAR_EQUIP_SLOTS, "eq_i32") }?;
+        let out_tok = unsafe {
+            slice_mut_from_ptr::<i32>(
+                out_ptrs.tok_i32,
+                chk_n(NUM_ENTITY_TOKENS, "NUM_ENTITY_TOKENS")?,
+                "tok_i32",
+            )
+        }?;
+        let out_eq = unsafe {
+            slice_mut_from_ptr::<i32>(
+                out_ptrs.eq_i32,
+                chk_n(CHAR_EQUIP_SLOTS, "CHAR_EQUIP_SLOTS")?,
+                "eq_i32",
+            )
+        }?;
         let out_priv = unsafe {
-            slice_mut_from_ptr::<f32>(out_ptrs.priv_f32, n * PRIVILEGED_DIM, "priv_f32")
+            slice_mut_from_ptr::<f32>(
+                out_ptrs.priv_f32,
+                chk_n(PRIVILEGED_DIM, "PRIVILEGED_DIM")?,
+                "priv_f32",
+            )
         }?;
         let out_mask = unsafe {
-            slice_mut_from_ptr::<f32>(out_ptrs.mask_f32, n * ACTION_SPACE_SIZE, "mask_f32")
+            slice_mut_from_ptr::<f32>(
+                out_ptrs.mask_f32,
+                chk_n(ACTION_SPACE_SIZE, "ACTION_SPACE_SIZE")?,
+                "mask_f32",
+            )
         }?;
         let out_pi = unsafe {
-            slice_mut_from_ptr::<f32>(out_ptrs.pi_exit_f32, n * ACTION_SPACE_SIZE, "pi_exit_f32")
+            slice_mut_from_ptr::<f32>(
+                out_ptrs.pi_exit_f32,
+                chk_n(ACTION_SPACE_SIZE, "ACTION_SPACE_SIZE")?,
+                "pi_exit_f32",
+            )
         }?;
         let out_vmix = unsafe { slice_mut_from_ptr::<f32>(out_ptrs.v_mix_f32, n, "v_mix_f32") }?;
         let out_pv =

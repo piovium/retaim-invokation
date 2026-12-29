@@ -39,6 +39,11 @@ use retaim_core::encoder_v10::{
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::{EntityDefV2, RegistryV2, SkillDefV2};
 use retaim_core::v2::game::GameV2;
+use retaim_core::v2::generated::meta::{
+    VAR_ATK, VAR_COUNT, VAR_DAMAGEVALUE, VAR_DRAWNCARD, VAR_EFFECT, VAR_EXTRAMAXHEALTH,
+    VAR_FEROCITY, VAR_HEALEDPTS, VAR_HINTICON, VAR_PLAYEDCARD, VAR_SHIELD, VAR_SUMMONS,
+    VAR_SUPPORTS, VAR_USAGEPERROUND, VAR_USAGEPERROUND1, VAR_USAGEPERROUND2,
+};
 use retaim_core::v2::generated::registry::REGISTRY_V2;
 use retaim_core::v2::rl::{history_kind, reroll_keep_mask_to_pool, reroll_preset_to_keep_mask_v2};
 use retaim_core::v2::state::{
@@ -54,9 +59,12 @@ use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, 
 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
+// 4-file batch sync: `MAX_WAVE_LEAVES` (here), `evaluator.rs` (buckets 96/128),
+// `crates/retaim-ai/src/inference.rs` (`WARMUP_BUCKETS`, `MAX_COALESCE_BATCH`), and
+// `crates/retaim-infer-metal/src/model_v6.rs` (`MAX_METAL_BATCH`).
 const MAX_WAVE_LEAVES: usize = 128;
 /// Maximum entries kept in a match-scoped stateless `MatchEvalCache`
-/// (`<= 7/8 * 65_536` hashbrown buckets ≈ `165–173 MiB` across 10 rooms, avoiding the `131_072` cliff).
+/// (`<= 7/8 * 65_536` hashbrown buckets = `165.6 MiB` / `173.7 MB` across 10 rooms, avoiding the `131_072` cliff).
 pub const MATCH_EVAL_CACHE_CAP: usize = 57_344;
 
 struct EvalCacheEntry {
@@ -523,6 +531,7 @@ const DEFENSIVE_LETHAL_TIME_CAP_MS: u64 = 12;
 const DEFAULT_OOD_TAIL_THRESHOLD: f32 = -18.0;
 const SHARED_PARTICLE: u8 = u8::MAX;
 pub const MAX_PARTICLES: usize = 32;
+const _: () = assert!(MAX_PARTICLES <= 64);
 const MAX_SEMANTIC_EDGES: usize = 160;
 const OPP_TUNE_BUCKET_DEF: u16 = 0xFFE;
 const OPP_TUNE_COLLAPSED_KEY: SemanticMoveKey = SemanticMoveKey::pack(4, OPP_TUNE_BUCKET_DEF, 0, 0);
@@ -2090,14 +2099,18 @@ impl SoTree {
         let (mut cur, created) = if public_obs_merge && next_actor == root_actor && !was_init_active
         {
             let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
-            self.get_or_merge_observer_child(
+            let (node_idx, created) = self.get_or_merge_observer_child(
                 root_edge_idx,
                 mkey,
                 okey,
                 next_actor,
                 particle_id,
                 path,
-            )
+            );
+            if !created {
+                stats.obs_dag_merges = stats.obs_dag_merges.saturating_add(1);
+            }
+            (node_idx, created)
         } else {
             let (mut rkey, child_pid) = child_route_key_stoch(
                 okey,
@@ -2412,14 +2425,18 @@ impl SoTree {
             let okey = outcome_bucket_key(&det_game.state);
             let (child_idx, created) = if public_obs_merge && next_actor == root_actor {
                 let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
-                self.get_or_merge_observer_child(
+                let (node_idx, created) = self.get_or_merge_observer_child(
                     chosen_edge,
                     mkey,
                     okey,
                     next_actor,
                     particle_id,
                     path,
-                )
+                );
+                if !created {
+                    stats.obs_dag_merges = stats.obs_dag_merges.saturating_add(1);
+                }
+                (node_idx, created)
             } else {
                 let (rkey, child_pid) = child_route_key_stoch(
                     okey,
@@ -4525,7 +4542,7 @@ fn pub_infoset_hash_inner(
     commutative_sets: bool,
 ) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mix = |h: &mut u64, v: u64| {
+    let mut mix = |h: &mut u64, v: u64| {
         *h ^= v;
         *h = h.wrapping_mul(0x0000_0100_0000_01b3);
     };
@@ -4646,27 +4663,47 @@ fn pub_infoset_hash_inner(
             mix(&mut h, ch.entities.len() as u64);
             for ent in ch.entities.as_slice() {
                 mix(&mut h, u64::from(ent.def_idx));
-                let vis = visible_var_value(&reg.entities[usize::from(ent.def_idx)], &ent.vars);
-                mix(&mut h, vis as u64);
+                mix_wire_safe_entity_vars(
+                    &mut mix,
+                    &mut h,
+                    &reg.entities[usize::from(ent.def_idx)],
+                    &ent.vars,
+                    pi == me,
+                );
             }
         }
         mix(&mut h, p.combat_statuses.len() as u64);
         for cs in p.combat_statuses.as_slice() {
             mix(&mut h, u64::from(cs.def_idx));
-            let vis = visible_var_value(&reg.entities[usize::from(cs.def_idx)], &cs.vars);
-            mix(&mut h, vis as u64);
+            mix_wire_safe_entity_vars(
+                &mut mix,
+                &mut h,
+                &reg.entities[usize::from(cs.def_idx)],
+                &cs.vars,
+                pi == me,
+            );
         }
         mix(&mut h, p.summons.len() as u64);
         for sm in p.summons.as_slice() {
             mix(&mut h, u64::from(sm.def_idx));
-            let vis = visible_var_value(&reg.entities[usize::from(sm.def_idx)], &sm.vars);
-            mix(&mut h, vis as u64);
+            mix_wire_safe_entity_vars(
+                &mut mix,
+                &mut h,
+                &reg.entities[usize::from(sm.def_idx)],
+                &sm.vars,
+                pi == me,
+            );
         }
         mix(&mut h, p.supports.len() as u64);
         for sp in p.supports.as_slice() {
             mix(&mut h, u64::from(sp.def_idx));
-            let vis = visible_var_value(&reg.entities[usize::from(sp.def_idx)], &sp.vars);
-            mix(&mut h, vis as u64);
+            mix_wire_safe_entity_vars(
+                &mut mix,
+                &mut h,
+                &reg.entities[usize::from(sp.def_idx)],
+                &sp.vars,
+                pi == me,
+            );
         }
         mix(&mut h, p.hands.len() as u64);
         mix(&mut h, p.pile.len() as u64);
@@ -4689,6 +4726,68 @@ fn pub_infoset_hash_inner(
     h.max(1)
 }
 
+#[inline]
+fn mix_wire_safe_entity_vars(
+    mix: &mut impl FnMut(&mut u64, u64),
+    h: &mut u64,
+    ed: &EntityDefV2,
+    vars: &[i32],
+    is_me: bool,
+) {
+    let vis = visible_var_value(ed, vars);
+    mix(h, vis as u64);
+    let vis_slot = ed
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == ed.visible_var)
+        .unwrap_or(usize::MAX);
+    let mut has_upr = false;
+    let mut hint_icon = 0i32;
+    let mut primary = (u8::MAX, 0i32);
+    let mut secondary = (u8::MAX, 0i32);
+    for (slot, vc) in ed.var_configs.iter().enumerate() {
+        let Some(&val) = vars.get(slot) else {
+            break;
+        };
+        if is_me {
+            mix(h, u64::from(vc.var_id) | ((val as u32 as u64) << 32));
+            continue;
+        }
+        let prio = match vc.var_id {
+            VAR_USAGEPERROUND | VAR_USAGEPERROUND1 | VAR_USAGEPERROUND2 => {
+                if val > 0 {
+                    has_upr = true;
+                }
+                continue;
+            }
+            VAR_HINTICON => {
+                hint_icon = val;
+                continue;
+            }
+            VAR_EFFECT | VAR_FEROCITY | VAR_DAMAGEVALUE | VAR_ATK if slot != vis_slot => 0u8,
+            VAR_SUPPORTS | VAR_PLAYEDCARD | VAR_DRAWNCARD | VAR_COUNT | VAR_SUMMONS
+                if slot != vis_slot =>
+            {
+                1u8
+            }
+            VAR_EXTRAMAXHEALTH | VAR_HEALEDPTS | VAR_SHIELD if slot != vis_slot => 2u8,
+            _ => continue,
+        };
+        if prio < primary.0 {
+            secondary = primary;
+            primary = (prio, val);
+        } else if prio < secondary.0 {
+            secondary = (prio, val);
+        }
+    }
+    if !is_me {
+        mix(h, u64::from(has_upr));
+        mix(h, hint_icon as u32 as u64);
+        mix(h, primary.1 as u32 as u64);
+        mix(h, secondary.1 as u32 as u64);
+    }
+}
+
 /// Strictly public observer merge key for `SoTree` DAG canonicalization (zero hidden-info leak).
 /// Keeps FIFO-ordered zones (`supports`, `summons`, `combat_statuses`, `char.entities`) ordered
 /// while hashing pure-set extensions (`absorbed`, `damage_types`, `card_played`, `non_initial_played[me]`)
@@ -4702,6 +4801,33 @@ pub(crate) fn obs_merge_key(reg: &RegistryV2, game: &GameV2, observer: u8, cur_b
     h = fnv1a_u64_mix(h, (cur_bits >> 64) as u64);
     for &b in &game.state.public_played_buckets[opp] {
         h = fnv1a_u64_mix(h, u64::from(b));
+    }
+    h = fnv1a_u64_mix(h, u64::from(game.allow_tuning_any_dice[me]));
+    // Public combat logs inside the current phase (both sides observe damage/reaction events).
+    for p in &game.state.players {
+        h = fnv1a_u64_mix(h, p.phase_damage_log.len() as u64);
+        for d in p.phase_damage_log.as_slice() {
+            h = fnv1a_u64_mix(
+                h,
+                u64::from(d.target_def_idx)
+                    | (u64::from(d.target_who) << 16)
+                    | (u64::from(d.flags) << 24)
+                    | (u64::from(d.dmg_types_mask) << 32)
+                    | (u64::from(d.total_value as u16) << 48),
+            );
+        }
+        h = fnv1a_u64_mix(h, p.phase_reaction_log.len() as u64);
+        for r in p.phase_reaction_log.as_slice() {
+            h = fnv1a_u64_mix(
+                h,
+                u64::from(r.via_who)
+                    | (u64::from(r.target_who) << 8)
+                    | (u64::from(r.target_slot) << 16)
+                    | (u64::from(r.from_damage) << 24)
+                    | (u64::from(r.reaction) << 32)
+                    | (u64::from(r.caller_def_id) << 48),
+            );
+        }
     }
     for hc in game.state.players[me].hands.as_slice() {
         h = fnv1a_u64_mix(h, u64::from(hc.is_revealed));
@@ -4721,6 +4847,10 @@ pub(crate) fn obs_merge_key(reg: &RegistryV2, game: &GameV2, observer: u8, cur_b
         }
         WaitingV2::SelectOption { count, .. } => {
             h = fnv1a_u64_mix(h, u64::from(count));
+        }
+        // Only hash OWN `RerollDice.remaining`; NEVER hash opponent's hidden reroll count!
+        WaitingV2::RerollDice { who, remaining } if (who as usize) == me => {
+            h = fnv1a_u64_mix(h, u64::from(remaining));
         }
         _ => {}
     }
@@ -6532,6 +6662,7 @@ pub struct SearchStats {
     pub intra_pid_tt_probes: u32,
     pub intra_pid_tt_hits: u32,
     pub na_st_mpc_fired: u32,
+    pub obs_dag_merges: u32,
 }
 
 impl Default for SearchStats {
@@ -6574,6 +6705,7 @@ impl Default for SearchStats {
             intra_pid_tt_probes: 0,
             intra_pid_tt_hits: 0,
             na_st_mpc_fired: 0,
+            obs_dag_merges: 0,
         }
     }
 }
@@ -8154,11 +8286,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let particle_salt = seed.wrapping_mul(0x9E37_79B1)
                             ^ (u32::from(pid).wrapping_add(1).wrapping_mul(0x85EB_CA77));
                         det.search_round_rng_salt = Some(particle_salt.max(1));
-                        det.search_roll_stratify = cfg.stratified_roll_crn.then_some((
-                            pid,
-                            k_particles as u8,
-                            seed.max(1),
-                        ));
+                        det.search_roll_stratify = cfg.stratified_roll_crn.then_some({
+                            debug_assert!(k_particles <= 64);
+                            (pid, k_particles as u8, seed.max(1))
+                        });
                     }
                 }
 
