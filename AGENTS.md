@@ -64,7 +64,7 @@ cargo run --release -p retaim-ai [BACKEND_FLAGS] -- <eval|bot|koth|arena|stdio-b
 - `verify-parity`: `--checkpoint <model.safetensors> --golden <golden.safetensors> [--precision <f16|bf16|f32>] [--native-metal] [--tol 1e-4]` (`--native-metal` requires `--precision f16`, default `--tol 2e-2`).
 - `analyze`: `<replay.json> [--checkpoint <path>] [--native-metal] [--precision] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]`.
 - `puzzle-mine`: `<file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>] [--md-out <md>] [--names-json <CHS/names.json>]` (pure-CPU multi-ply forced-lethal miner, PII-stripped).
-- `eval-replays`: `<file_or_dir> --checkpoint <path> [--native-metal] [--precision] [--max-files 200] [--min-round 1] [--date-from <YYYYMMDD>] [--oldest-first] [--out <json>]` (reports Brier/BSS/log-loss/10-bin ECE, unique-match top-1/top-3, plus `r1_2_behind` & `r5p` calibration slices).
+- `eval-replays`: `<file_or_dir> --checkpoint <path> [--native-metal] [--precision] [--max-files 200] [--min-round 1] [--date-from <YYYYMMDD>] [--oldest-first] [--out <json>]` (reports Brier/BSS/log-loss/10-bin ECE, unique-match top-1/top-3, round-ending `DeclareEnd`, `phase_counts`/`phases` breakdown, plus `r1_2_behind` & `r5p` calibration slices).
 - `diag-v12`: `[--checkpoint <path>] [--precision <f16|bf16|f32>] [--worlds 8] [--sims 16] [--out <json>]` (250-state `D1–D8` behavioral suite; also `mise run diag-v12`).
 
 ### PyTorch Trainer & Strategy Scripts (`train/`)
@@ -73,7 +73,7 @@ cd train && mise install && uv sync
 uv run python -m retaim_train.verify_parity --retaim-ai ../target/release/retaim-ai --arch v9 --layers 8
 uv run python -m retaim_train.train --preset blackwell-v9-deep --save ../checkpoints/pt_bw_v9_deep_l8
 ```
-- **Key Presets**: `cpu`, `l4`, `blackwell{,-384,-384-l6,-512,-v6,-v7,-v8,-v8-unified}`, `blackwell-v9-{fast,base,deep}` (`M3.2 Arm B`: `use_gts_ir_net=False`, `use_block_attnres=False`), `blackwell-v10-*`, **`blackwell-v11-deep`** (`Exp 11.2 Arm B`: Plain Core-32/Ctx-64, `use_peri_ln=False`, `10,300u` `2.7B`, `sliced-soap`, `wsd`). Use `--help` for full flag list.
+- **Key Presets**: `cpu`, `l4`, `blackwell{,-384,-384-l6,-512,-v6,-v7,-v8,-v8-unified}`, `blackwell-v9-{fast,base,deep}` (`M3.2 Arm B`: `use_gts_ir_net=False`, `use_block_attnres=False`), `blackwell-v10-*`, **`blackwell-v11-deep`** (`Exp 11.2 Arm B`: Plain Core-32/Ctx-64, `use_peri_ln=False`, `10,300u` `2.7B`, zero-sync `sliced-soap`, `wsd`, 4 orthogonal Batch-B hygiene flags). Use `--help` for full flag list.
 - **`train/scripts/{forge_v9,forge_ultimate,card_grounding}.py`**: CRN-batched `SQRE` + `PyMpsPrior` deck evolution & restart-safe Blackwell orchestrator (Stages 1A→2B) with v7.3 card grounding.
 - **`train/scripts/conquest.py`**: Bo3/Bo5 Ban-1 Conquest DP & Double-Oracle Nash (`--games-per-pair 64`, `--eb-shrink-k`, `--field-regret`, Pareto counter-preserving truncation).
 - **`train/scripts/deck_forge.py`**: Mode 1 `refine` (Day-0 `+3.0 pp` gate) & Mode 2 `build` (from-scratch builder using `native.singleton_card_ids()`, reporting `seat_0_wr`/`seat_1_wr`/`mean_round`).
