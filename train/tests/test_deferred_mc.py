@@ -126,6 +126,44 @@ class TestDeferredMcBuffer(unittest.TestCase):
         # Env 1's 2 buffered learner steps retained even though lm[0, 1] == 0!
         self.assertEqual(s2["pending_steps"], 2)
 
+    def test_default_max_pending_is_512_and_drop_counters_track_evictions(self) -> None:
+        buf = DeferredMcBuffer(num_envs=1)
+        self.assertEqual(buf.max_pending_per_env, 512)
+        self.assertEqual(buf.dropped_pending_steps, 0)
+        self.assertEqual(buf.dropped_ready_steps, 0)
+
+        # Exceed pending cap (cap=6, rollout=4 -> 2nd rollout drops 2, 3rd drops 4)
+        cap_buf = DeferredMcBuffer(num_envs=1, max_pending_per_env=6, max_ready_cap=5)
+        o1, t1, e1, p1, a1, sp1, d1, w1 = _make_rollout(4, 1)
+        _, _, s1 = cap_buf.ingest_rollout(o1, t1, e1, p1, a1, sp1, d1, w1)
+        self.assertEqual(s1["dropped_pending_steps"], 0)
+        self.assertEqual(s1["dropped_ready_steps"], 0)
+
+        o2, t2, e2, p2, a2, sp2, d2, w2 = _make_rollout(4, 1, offset=10.0)
+        _, _, s2 = cap_buf.ingest_rollout(o2, t2, e2, p2, a2, sp2, d2, w2)
+        self.assertEqual(s2["dropped_pending_steps"], 4)  # whole first 4-step chunk evicted
+        self.assertEqual(cap_buf.dropped_pending_steps, 4)
+
+        # Finish episode: 4 pending resolved + 2 more? Wait: ready cap=5 drops 0 for 4 steps,
+        # so test ready eviction explicitly with cap=3.
+        o3, t3, e3, p3, a3, sp3, d3, w3 = _make_rollout(4, 1, offset=20.0)
+        d3[0, 0] = 1
+        w3[0, 0] = 0
+        _, _, s3 = cap_buf.ingest_rollout(o3, t3, e3, p3, a3, sp3, d3, w3)
+        self.assertEqual(s3["dropped_pending_steps"], 0)
+        self.assertEqual(s3["dropped_ready_steps"], 0)
+
+        rbuf = DeferredMcBuffer(num_envs=1, max_pending_per_env=16, max_ready_cap=3)
+        o4, t4, e4, p4, a4, sp4, d4, w4 = _make_rollout(6, 1)
+        rbuf.ingest_rollout(o4, t4, e4, p4, a4, sp4, d4, w4)
+        o5, t5, e5, p5, a5, sp5, d5, w5 = _make_rollout(2, 1, offset=10.0)
+        d5[0, 0] = 1
+        w5[0, 0] = 1
+        _, _, s5 = rbuf.ingest_rollout(o5, t5, e5, p5, a5, sp5, d5, w5)
+        self.assertEqual(s5["dropped_ready_steps"], 6)  # 6-step chunk evicted to satisfy cap=3
+        self.assertEqual(rbuf.dropped_ready_steps, 6)
+        self.assertEqual(s5["ready_steps"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

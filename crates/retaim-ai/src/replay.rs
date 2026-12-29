@@ -20,9 +20,11 @@ use retaim_core::encoder::{
     threat_bucket_for_def,
 };
 use retaim_core::v2::defs::{RegistryV2, target_bank};
+use retaim_core::v2::events::{PlayTargetMode, SkillRef};
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::primitives::is_core_char_var_name;
-use retaim_core::v2::resolver::{ContStack, initiative_skills_of_player};
+use retaim_core::v2::query_rt::find_entity_info;
+use retaim_core::v2::resolver::{ContStack, PendingRequestCtx, initiative_skills_of_player};
 use retaim_core::v2::state::{
     AttachmentInst, CardInst, CharEntityInst, CharInst, CombatStatusInst, ExtensionsState,
     GameConfigV2, GameStateV2, MAX_ATTACHMENTS_PER_PLAYER, MAX_CHAR_ENTITIES, MAX_CHARS,
@@ -31,8 +33,8 @@ use retaim_core::v2::state::{
     WaitingV2,
 };
 use retaim_core::v2::types::{
-    AuraKind, DefIdx, DiceKind, EntryStatusKind, PhaseKind, PlungingKind, SkillKind, Uid,
-    VarConfig, tag_bit,
+    AuraKind, DefIdx, DiceKind, EntryStatusKind, INVALID_DEF, PhaseKind, PlungingKind, SkillKind,
+    Uid, VarConfig, tag_bit,
 };
 use retaim_infer_metal::MetalBatchEvaluator;
 use retaim_search::{SearchEvaluator, find_forced_lethal_line, find_forced_lethal_line_with_sub};
@@ -47,7 +49,48 @@ use crate::{arg_val, init_optimal_device, parse_arg, resolve_model_config, valid
 const MAX_REF_HOPS: usize = 64;
 const MAX_STORE_NODES_PER_ENTRY: usize = 20_000;
 
-/// Hydrated Action-phase snapshot extracted from an upstream `SerializedLog` entry.
+/// Per-phase breakdown of hydrated decision snapshots and fail-closed prompt skips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HydratedPhaseCounts {
+    pub action: usize,
+    pub init_hands: usize,
+    pub init_actives: usize,
+    pub death_switch: usize,
+    pub reroll_dice: usize,
+    pub select_card: usize,
+    pub select_option: usize,
+    pub skipped_incomplete_prompts: usize,
+}
+
+impl HydratedPhaseCounts {
+    fn record_waiting(&mut self, waiting: WaitingV2) {
+        match waiting {
+            WaitingV2::Action { .. } => self.action += 1,
+            WaitingV2::SwitchHands { .. } => self.init_hands += 1,
+            WaitingV2::ChooseActive { is_init: true, .. } => self.init_actives += 1,
+            WaitingV2::ChooseActive { is_init: false, .. } => self.death_switch += 1,
+            WaitingV2::RerollDice { .. } => self.reroll_dice += 1,
+            WaitingV2::SelectCard { .. } => self.select_card += 1,
+            WaitingV2::SelectOption { .. } => self.select_option += 1,
+            WaitingV2::GameOver => {}
+        }
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "action": self.action,
+            "init_hands": self.init_hands,
+            "init_actives": self.init_actives,
+            "death_switch": self.death_switch,
+            "reroll_dice": self.reroll_dice,
+            "select_card": self.select_card,
+            "select_option": self.select_option,
+            "skipped_incomplete_prompts": self.skipped_incomplete_prompts,
+        })
+    }
+}
+
+/// Hydrated decision snapshot extracted from an upstream `SerializedLog` entry.
 #[derive(Clone, Debug)]
 pub struct HydratedTurn {
     pub log_idx: usize,
@@ -57,6 +100,10 @@ pub struct HydratedTurn {
     /// If the match reached `gameEnd` or `winner != None` before the next round/actor switched,
     /// stores the winning seat (`0`/`1`, or `255` on draw).
     pub closed_out_winner: Option<u8>,
+    /// True when this `Action` snapshot is the final pre-`end` turn where the opponent already
+    /// declared end and the immediately following same-round log entry transitions to `end`
+    /// (proving the actor played `DeclareEnd`).
+    pub ended_round_by_declare_end: bool,
 }
 
 /// Complete sanitized replay hydrated strictly from `store` + `log` (zero `profile` / PII).
@@ -71,6 +118,7 @@ pub struct HydratedReplay {
     /// `None` if undecided, draw, or missing player data.
     pub ended_by_ko: Option<bool>,
     pub skipped_entries: usize,
+    pub phase_counts: HydratedPhaseCounts,
 }
 
 #[derive(Default)]
@@ -864,7 +912,185 @@ fn hydrate_player(
     Ok(Some(ps))
 }
 
-/// Hydrate all resumable Action-phase snapshots from an upstream `SerializedLog` JSON payload.
+/// Parse an explicit `pendingRequest` prompt payload strictly (fail-closed: returns `None`
+/// whenever any required field is absent, malformed, or does not resolve to real state).
+fn parse_pending_request(
+    reg: &RegistryV2,
+    store: &[Value],
+    entry: &Value,
+    state_val: &Value,
+    state: &GameStateV2,
+    uids: &UidMapper,
+    node_budget: &mut usize,
+) -> Result<Option<(WaitingV2, Option<PendingRequestCtx>)>, String> {
+    let pr_opt = match entry.get("pendingRequest") {
+        Some(v) if !v.is_null() => Some(deref_ref(store, v)?),
+        _ => match get_field_ref(store, state_val, "pendingRequest")? {
+            Some(v) if !v.is_null() => Some(v),
+            _ => None,
+        },
+    };
+    let Some(pr) = pr_opt else {
+        return Ok(None);
+    };
+    spend_budget(node_budget)?;
+    let Some(kind_str) = get_str_field(store, pr, "type")? else {
+        return Ok(None);
+    };
+    let Some(who_i64) = get_i64_field(store, pr, "who")? else {
+        return Ok(None);
+    };
+    if !(0..=1).contains(&who_i64) {
+        return Ok(None);
+    }
+    let who = who_i64 as u8;
+
+    let parse_via = |budget: &mut usize| -> Result<Option<SkillRef>, String> {
+        let Some(via_v) = get_field_ref(store, pr, "via")? else {
+            return Ok(None);
+        };
+        spend_budget(budget)?;
+        let Some(skill_oid) =
+            get_i64_field(store, via_v, "skillId")?.and_then(|x| u32::try_from(x).ok())
+        else {
+            return Ok(None);
+        };
+        let sub_id = match get_i64_field(store, via_v, "subId")? {
+            Some(x) => match u8::try_from(x) {
+                Ok(s) => s,
+                Err(_) => return Ok(None),
+            },
+            None => 0,
+        };
+        let Some(skill_idx) = reg.find_skill(skill_oid, sub_id) else {
+            return Ok(None);
+        };
+        let Some(raw_caller_id) = get_i64_field(store, via_v, "callerId")? else {
+            return Ok(None);
+        };
+        let Some(caller_uid) = uids.get(raw_caller_id) else {
+            return Ok(None);
+        };
+        let Some(info) = find_entity_info(reg, state, caller_uid) else {
+            return Ok(None);
+        };
+        let skill_kind = reg.skills[usize::from(skill_idx)].skill_kind;
+        Ok(Some(SkillRef {
+            caller_uid,
+            caller_area: info.area,
+            caller_def_idx: info.def_idx,
+            skill_idx,
+            owner_kind: info.kind,
+            skill_kind,
+            request_by_caller_uid: Uid::NONE,
+            request_by_caller_def: 0,
+            request_by_owner_kind: info.kind,
+        }))
+    };
+
+    match kind_str {
+        "reroll" | "rerollDice" => {
+            let Some(remaining) = get_i64_field(store, pr, "remaining")?
+                .and_then(|x| u8::try_from(x).ok())
+                .filter(|&r| r >= 1)
+            else {
+                return Ok(None);
+            };
+            if state.players[who as usize].dice.total() == 0 {
+                return Ok(None);
+            }
+            Ok(Some((
+                WaitingV2::RerollDice { who, remaining },
+                Some(PendingRequestCtx::Reroll { who, remaining }),
+            )))
+        }
+        "selectCard" => {
+            let Some(count) = get_i64_field(store, pr, "count")?
+                .and_then(|x| u8::try_from(x).ok())
+                .filter(|&c| (1..=5).contains(&c))
+            else {
+                return Ok(None);
+            };
+            let Some(kind) = get_i64_field(store, pr, "kind")?
+                .and_then(|x| u8::try_from(x).ok())
+                .filter(|&k| k <= 3)
+            else {
+                return Ok(None);
+            };
+            let Some(cands_v) = get_field_ref(store, pr, "candidates")? else {
+                return Ok(None);
+            };
+            let Some(cands_arr) = get_array_ref(store, cands_v)? else {
+                return Ok(None);
+            };
+            if cands_arr.len() != usize::from(count) {
+                return Ok(None);
+            }
+            let mut candidates = [INVALID_DEF; 5];
+            for (slot, raw_c) in cands_arr.iter().enumerate() {
+                spend_budget(node_budget)?;
+                let cv = deref_ref(store, raw_c)?;
+                let oid = cv
+                    .as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .or(get_i64_field(store, cv, "id")?.and_then(|x| u32::try_from(x).ok()))
+                    .or(get_def_id_ref(store, cv)?);
+                let Some(oid) = oid else {
+                    return Ok(None);
+                };
+                let Some(def_idx) = reg.find_entity(oid) else {
+                    return Ok(None);
+                };
+                candidates[slot] = def_idx;
+            }
+            let target_mode = match get_str_field(store, pr, "targetMode")? {
+                Some("skipIfRequired") => PlayTargetMode::SkipIfRequired,
+                Some("first") => PlayTargetMode::First,
+                Some("random") => PlayTargetMode::Random,
+                Some(_) => return Ok(None),
+                None if kind == 2 => return Ok(None),
+                None => PlayTargetMode::SkipIfRequired,
+            };
+            let Some(via) = parse_via(node_budget)? else {
+                return Ok(None);
+            };
+            Ok(Some((
+                WaitingV2::SelectCard {
+                    who,
+                    count,
+                    candidates,
+                    kind,
+                },
+                Some(PendingRequestCtx::SelectCard {
+                    who,
+                    count,
+                    candidates,
+                    kind,
+                    target_mode,
+                    via,
+                }),
+            )))
+        }
+        "selectOption" => {
+            let Some(count) = get_i64_field(store, pr, "count")?
+                .and_then(|x| u8::try_from(x).ok())
+                .filter(|&c| (1..=5).contains(&c))
+            else {
+                return Ok(None);
+            };
+            let Some(via) = parse_via(node_budget)? else {
+                return Ok(None);
+            };
+            Ok(Some((
+                WaitingV2::SelectOption { who, count },
+                Some(PendingRequestCtx::SelectOption { who, via }),
+            )))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Hydrate all resumable complete-state snapshots from an upstream `SerializedLog` JSON payload.
 pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<HydratedReplay, String> {
     let source_hash = format!("{:016x}", fnv1a_bytes(json_str.as_bytes()));
     let root: Value =
@@ -884,6 +1110,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             final_winner: None,
             ended_by_ko: None,
             skipped_entries: 0,
+            phase_counts: HydratedPhaseCounts::default(),
         });
     }
 
@@ -1000,12 +1227,16 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
     }
 
     // Single O(N) reverse pass computing `closed_out_winner` per log index, skipping
-    // opponent `defeatedSwitching` prompts so mid-lethal KOs never produce false positives.
+    // opponent `defeatedSwitching` prompts, ghost `declaredEnd`/`skipNextTurn` skips,
+    // and non-action transition snapshots so mid-lethal KOs never produce false positives.
     struct EntryMeta {
         round: u8,
         actor: u8,
         resumable: bool,
+        phase_is_action: bool,
         defeated_switching: bool,
+        actor_declared_end: bool,
+        actor_skip_next_turn: bool,
         winner: Option<u8>,
     }
     let mut metas: Vec<Option<EntryMeta>> = Vec::with_capacity(log.len());
@@ -1029,27 +1260,48 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             .unwrap_or(0);
         let actor = (actor_raw & 1) as u8;
         let resumable = entry.get("r").and_then(Value::as_bool).unwrap_or(false);
+        let phase_is_action = get_str_field(store, s, "phase").ok().flatten() == Some("action");
         let winner = get_field_ref(store, s, "winner")
             .ok()
             .flatten()
             .and_then(Value::as_u64)
             .map(|w| if w <= 1 { w as u8 } else { 255 });
-        let defeated_switching = get_field_ref(store, s, "players")
+        let p_arr_opt = get_field_ref(store, s, "players")
             .ok()
             .flatten()
-            .and_then(|v| get_array_ref(store, v).ok().flatten())
-            .and_then(|arr| arr.get(actor as usize))
+            .and_then(|v| get_array_ref(store, v).ok().flatten());
+        let actor_pv = p_arr_opt.and_then(|arr| arr.get(actor as usize));
+        let p0_ds = p_arr_opt
+            .and_then(|arr| arr.first())
             .and_then(|pv| {
                 get_bool_field(store, pv, "defeatedSwitching")
                     .ok()
                     .flatten()
             })
             .unwrap_or(false);
+        let p1_ds = p_arr_opt
+            .and_then(|arr| arr.get(1))
+            .and_then(|pv| {
+                get_bool_field(store, pv, "defeatedSwitching")
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or(false);
+        let defeated_switching = p0_ds || p1_ds;
+        let actor_declared_end = actor_pv
+            .and_then(|pv| get_bool_field(store, pv, "declaredEnd").ok().flatten())
+            .unwrap_or(false);
+        let actor_skip_next_turn = actor_pv
+            .and_then(|pv| get_bool_field(store, pv, "skipNextTurn").ok().flatten())
+            .unwrap_or(false);
         metas.push(Some(EntryMeta {
             round,
             actor,
             resumable,
+            phase_is_action,
             defeated_switching,
+            actor_declared_end,
+            actor_skip_next_turn,
             winner,
         }));
     }
@@ -1066,7 +1318,12 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
         {
             closed_out_by_idx[i] = Some(w);
         }
-        if m.resumable && !m.defeated_switching {
+        if m.resumable
+            && m.phase_is_action
+            && !m.defeated_switching
+            && !m.actor_declared_end
+            && !m.actor_skip_next_turn
+        {
             next_boundary = match next_boundary {
                 Some((b_rnd, b_actor, win)) if b_rnd == m.round && b_actor == m.actor => {
                     Some((b_rnd, b_actor, win))
@@ -1083,6 +1340,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
     let mut public_played_buckets = [[0u8; 32]; 2];
     let mut turns = Vec::new();
     let mut skipped_entries = 0usize;
+    let mut phase_counts = HydratedPhaseCounts::default();
 
     for (idx, entry) in log.iter().enumerate() {
         let Some(sv) = entry.get("s") else {
@@ -1141,16 +1399,68 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
         let resumable = entry.get("r").and_then(Value::as_bool).unwrap_or(false);
         let winner_raw = get_field_ref(store, s, "winner")?;
         let has_winner = matches!(winner_raw, Some(v) if !v.is_null());
-        if !resumable || phase_str != "action" || has_winner || current_turn > 1 {
+        if has_winner || current_turn > 1 {
             skipped_entries += 1;
             continue;
         }
+        let has_pending_req = entry.get("pendingRequest").is_some_and(|v| !v.is_null())
+            || get_field_ref(store, s, "pendingRequest")?.is_some_and(|v| !v.is_null());
         let actor = current_turn as u8;
         let actor_pv = deref_ref(store, &p_arr[current_turn])?;
-        if get_bool_field(store, actor_pv, "defeatedSwitching")?.unwrap_or(false) {
+        let p0_ds = get_bool_field(store, deref_ref(store, &p_arr[0])?, "defeatedSwitching")?
+            .unwrap_or(false);
+        let p1_ds = get_bool_field(store, deref_ref(store, &p_arr[1])?, "defeatedSwitching")?
+            .unwrap_or(false);
+        let any_defeated_switching = p0_ds || p1_ds;
+        let actor_declared_end = get_bool_field(store, actor_pv, "declaredEnd")?.unwrap_or(false);
+        let actor_skip_next_turn =
+            get_bool_field(store, actor_pv, "skipNextTurn")?.unwrap_or(false);
+
+        let is_candidate = match phase_str {
+            // Upstream `initHands` emits post-draw opening hands at `r=false` (`game.ts:598`);
+            // pre-draw `log[0]` (`r=true`, empty hands) is rejected fail-closed below.
+            "initHands" => true,
+            "initActives" => resumable,
+            // Upstream `roll` snapshots occur before `resetDice` (or carry leftover dice from `end`)
+            // and omit `remaining` reroll count; only hydrate when an explicit `pendingRequest` exists.
+            "roll" => {
+                if resumable && has_pending_req {
+                    true
+                } else {
+                    if resumable {
+                        phase_counts.skipped_incomplete_prompts += 1;
+                    }
+                    false
+                }
+            }
+            "action" => {
+                if has_pending_req || any_defeated_switching {
+                    resumable
+                } else {
+                    // Ghost `declaredEnd` / `skipNextTurn` turns immediately call `switchTurn`
+                    // without prompting the player (`game.ts:667-680`).
+                    resumable && !actor_declared_end && !actor_skip_next_turn
+                }
+            }
+            "gameEnd" => false,
+            _ => resumable && has_pending_req,
+        };
+        if !is_candidate {
             skipped_entries += 1;
             continue;
         }
+        let ds_who: Option<u8> = match (p0_ds, p1_ds) {
+            (false, false) => None,
+            (true, false) => Some(0),
+            (false, true) => Some(1),
+            (true, true) if !has_pending_req => {
+                // Simultaneous double-KO switching requires multi-seat context; fail closed.
+                skipped_entries += 1;
+                phase_counts.skipped_incomplete_prompts += 1;
+                continue;
+            }
+            (true, true) => None,
+        };
 
         let mut uids = UidMapper::default();
         let Some(p0) = hydrate_player(
@@ -1187,13 +1497,14 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             .unwrap_or(1) as u32;
         let prev_phase = get_str_field(store, s, "prevPhase")?.and_then(parse_phase_str);
         let extensions = parse_extensions(reg, store, s, &mut node_budget)?;
-        let state = GameStateV2 {
+        let phase_kind = parse_phase_str(phase_str).unwrap_or(PhaseKind::Action);
+        let mut state = GameStateV2 {
             players: [p0, p1],
             extensions,
             config: GameConfigV2::default(),
             rng: RngV2::new_exact(rng_seed.max(1)),
             next_uid: uids.next,
-            phase: PhaseKind::Action,
+            phase: phase_kind,
             prev_phase,
             round: u16::from(round),
             current_turn: actor,
@@ -1201,12 +1512,91 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             first_end_player,
             public_played_buckets,
             winner: 255,
-            waiting: WaitingV2::Action { who: actor },
+            waiting: WaitingV2::GameOver,
             ..GameStateV2::default()
         };
+
+        let (waiting, pending_request) = if has_pending_req {
+            let Some(parsed) =
+                parse_pending_request(reg, store, entry, s, &state, &uids, &mut node_budget)?
+            else {
+                skipped_entries += 1;
+                phase_counts.skipped_incomplete_prompts += 1;
+                continue;
+            };
+            parsed
+        } else if phase_str == "initHands" {
+            if state.players[0].hands.is_empty()
+                || state.players[1].hands.is_empty()
+                || state.players[0].active_char_uid.is_some()
+                || state.players[1].active_char_uid.is_some()
+            {
+                skipped_entries += 1;
+                phase_counts.skipped_incomplete_prompts += 1;
+                continue;
+            }
+            (WaitingV2::SwitchHands { who: actor }, None)
+        } else if phase_str == "initActives" {
+            let ap = &state.players[actor as usize];
+            if ap.active_char_uid.is_some() || !ap.characters.iter().any(|c| c.alive) {
+                skipped_entries += 1;
+                phase_counts.skipped_incomplete_prompts += 1;
+                continue;
+            }
+            (
+                WaitingV2::ChooseActive {
+                    who: actor,
+                    is_init: true,
+                },
+                None,
+            )
+        } else if let Some(dw) = ds_who {
+            let ap = &state.players[dw as usize];
+            let active_dead_or_unset = ap.active_slot().is_none_or(|sl| !ap.characters[sl].alive);
+            if !active_dead_or_unset || !ap.characters.iter().any(|c| c.alive) {
+                skipped_entries += 1;
+                phase_counts.skipped_incomplete_prompts += 1;
+                continue;
+            }
+            (
+                WaitingV2::ChooseActive {
+                    who: dw,
+                    is_init: false,
+                },
+                None,
+            )
+        } else {
+            (WaitingV2::Action { who: actor }, None)
+        };
+
+        let turn_actor = waiting.current_actor().unwrap_or(actor);
+        state.waiting = waiting;
+        let ended_round_by_declare_end = matches!(waiting, WaitingV2::Action { .. })
+            && !state.players[turn_actor as usize].declared_end
+            && state.players[(turn_actor ^ 1) as usize].declared_end
+            && log.get(idx + 1).is_some_and(|next_entry| {
+                let Some(nsv) = next_entry.get("s") else {
+                    return false;
+                };
+                let Ok(ns) = deref_ref(store, nsv) else {
+                    return false;
+                };
+                let n_phase = get_str_field(store, ns, "phase").ok().flatten();
+                let n_round = get_i64_field(store, ns, "roundNumber")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0)
+                    .clamp(0, 255) as u8;
+                let n_prev = get_str_field(store, ns, "prevPhase").ok().flatten();
+                n_phase == Some("end")
+                    && n_round == round
+                    && matches!(n_prev, None | Some("action"))
+            });
+        let mut stack = ContStack::default();
+        stack.pending_request = pending_request;
         let game = GameV2 {
             state,
-            stack: ContStack::default(),
+            stack,
             always_omni_per_player: [false, false],
             allow_tuning_any_dice: [false, false],
             history: Default::default(),
@@ -1215,12 +1605,14 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
             in_action_window: false,
         };
 
+        phase_counts.record_waiting(waiting);
         turns.push(HydratedTurn {
             log_idx: idx,
             round,
-            actor,
+            actor: turn_actor,
             game,
             closed_out_winner: closed_out_by_idx[idx],
+            ended_round_by_declare_end,
         });
     }
 
@@ -1230,6 +1622,7 @@ pub fn hydrate_serialized_log(reg: &RegistryV2, json_str: &str) -> Result<Hydrat
         final_winner,
         ended_by_ko,
         skipped_entries,
+        phase_counts,
     })
 }
 
@@ -1242,7 +1635,10 @@ pub fn infer_played_action(
     before: &GameV2,
     after: &GameV2,
 ) -> Option<(usize, bool)> {
-    if before.state.round != after.state.round {
+    if before.state.round != after.state.round
+        || !matches!(before.state.waiting, WaitingV2::Action { .. })
+        || !matches!(after.state.waiting, WaitingV2::Action { .. })
+    {
         return None;
     }
     let who = before.state.current_turn as usize;
@@ -2169,17 +2565,24 @@ pub fn run_analyze_cli(args: &[String]) {
         .as_deref()
         .map(|p| load_eval_for_analyze(p, native_metal, precision.as_deref()));
 
-    let mut rows = Vec::with_capacity(replay.turns.len());
+    // Filter to `WaitingV2::Action` turns so `initHands`/`initActives`/death-switch/prompt
+    // transitions never fabricate blunder deltas on Seat 0 from mulligan or R1 dice RNG.
+    let action_turns: Vec<&HydratedTurn> = replay
+        .turns
+        .iter()
+        .filter(|t| matches!(t.game.state.waiting, WaitingV2::Action { .. }))
+        .collect();
+    let mut rows = Vec::with_capacity(action_turns.len());
     let mut seat_turns = [0usize; 2];
     let mut seat_blunders = [0usize; 2];
     let mut seat_missed_lethals = [0usize; 2];
     let mut seat_loss_sum = [0.0f32; 2];
 
-    for (ti, turn) in replay.turns.iter().enumerate() {
+    for (ti, turn) in action_turns.iter().enumerate() {
         let who = turn.actor as usize;
         seat_turns[who] += 1;
         let p_before = eval_opt.as_ref().map(|ev| ev.eval_pwin(&turn.game));
-        let p_after = if let Some(next_turn) = replay.turns.get(ti + 1) {
+        let p_after = if let Some(next_turn) = action_turns.get(ti + 1) {
             eval_opt.as_ref().map(|ev| {
                 let p_next = ev.eval_pwin(&next_turn.game);
                 if next_turn.actor == turn.actor {
@@ -2242,7 +2645,7 @@ pub fn run_analyze_cli(args: &[String]) {
 
     let report = AnalyzeReport {
         source_hash: replay.source_hash.clone(),
-        hydrated_turns: replay.turns.len(),
+        hydrated_turns: action_turns.len(),
         skipped_entries: replay.skipped_entries,
         final_winner: replay.final_winner,
         blunder_thresh,
@@ -2426,6 +2829,9 @@ pub fn run_puzzle_mine_cli(args: &[String]) {
         scanned_files += 1;
         hydrated_turns += replay.turns.len();
         for turn in &replay.turns {
+            if !matches!(turn.game.state.waiting, WaitingV2::Action { .. }) {
+                continue;
+            }
             let Some((plies, pv)) = find_forced_lethal_line_with_sub(
                 &REGISTRY_V2,
                 &turn.game,
@@ -2695,11 +3101,20 @@ pub fn run_eval_replays_cli(args: &[String]) {
     let mut decisive_unknown_end_games = 0usize;
     let mut r12_behind_games = 0usize;
     let mut r5p_games = 0usize;
+    let mut round_end_declare_end_inferred = 0usize;
+    let mut phase_counts = HydratedPhaseCounts::default();
     let mut all_acc = CalibrationAccum::default();
     let mut r12_acc = CalibrationAccum::default();
     let mut r12_behind_acc = CalibrationAccum::default();
     let mut r3p_acc = CalibrationAccum::default();
     let mut r5p_acc = CalibrationAccum::default();
+    let mut phase_action_acc = CalibrationAccum::default();
+    let mut phase_init_hands_acc = CalibrationAccum::default();
+    let mut phase_init_actives_acc = CalibrationAccum::default();
+    let mut phase_death_switch_acc = CalibrationAccum::default();
+    let mut phase_reroll_acc = CalibrationAccum::default();
+    let mut phase_select_card_acc = CalibrationAccum::default();
+    let mut phase_select_option_acc = CalibrationAccum::default();
 
     for path in &files {
         let Ok(raw) = fs::read_to_string(path) else {
@@ -2719,6 +3134,7 @@ pub fn run_eval_replays_cli(args: &[String]) {
             skipped_undecided += 1;
             continue;
         };
+        phase_counts.skipped_incomplete_prompts += replay.phase_counts.skipped_incomplete_prompts;
         let mut game_had_turn = false;
         let mut game_had_r12_behind = false;
         let mut game_had_r5p = false;
@@ -2726,10 +3142,22 @@ pub fn run_eval_replays_cli(args: &[String]) {
             if turn.round < min_round {
                 continue;
             }
+            let phase_acc = match turn.game.state.waiting {
+                WaitingV2::Action { .. } => &mut phase_action_acc,
+                WaitingV2::SwitchHands { .. } => &mut phase_init_hands_acc,
+                WaitingV2::ChooseActive { is_init: true, .. } => &mut phase_init_actives_acc,
+                WaitingV2::ChooseActive { is_init: false, .. } => &mut phase_death_switch_acc,
+                WaitingV2::RerollDice { .. } => &mut phase_reroll_acc,
+                WaitingV2::SelectCard { .. } => &mut phase_select_card_acc,
+                WaitingV2::SelectOption { .. } => &mut phase_select_option_acc,
+                WaitingV2::GameOver => continue,
+            };
             game_had_turn = true;
+            phase_counts.record_waiting(turn.game.state.waiting);
             let y = if winner == turn.actor { 1.0 } else { 0.0 };
             let (lp, p_win, bits) = eval.eval_policy_and_pwin(&turn.game);
             all_acc.add_value(p_win, y);
+            phase_acc.add_value(p_win, y);
             let is_r12_behind = turn.round <= 2 && p_win < 0.4;
             if is_r12_behind {
                 game_had_r12_behind = true;
@@ -2745,12 +3173,21 @@ pub fn run_eval_replays_cli(args: &[String]) {
                 &mut r3p_acc
             };
             bucket.add_value(p_win, y);
-            if let Some(next_turn) = replay.turns.get(ti + 1)
-                && let Some((act_idx, true)) =
-                    infer_played_action(&REGISTRY_V2, &turn.game, &next_turn.game)
+            let inferred = if turn.ended_round_by_declare_end
+                && matches!(turn.game.state.waiting, WaitingV2::Action { .. })
+                && ((bits >> IDX_DECLARE_END) & 1) != 0
             {
+                round_end_declare_end_inferred += 1;
+                Some((IDX_DECLARE_END, true))
+            } else if let Some(next_turn) = replay.turns.get(ti + 1) {
+                infer_played_action(&REGISTRY_V2, &turn.game, &next_turn.game)
+            } else {
+                None
+            };
+            if let Some((act_idx, true)) = inferred {
                 all_acc.add_action(&lp, bits, act_idx);
                 bucket.add_action(&lp, bits, act_idx);
+                phase_acc.add_action(&lp, bits, act_idx);
                 if is_r12_behind {
                     r12_behind_acc.add_action(&lp, bits, act_idx);
                 }
@@ -2803,12 +3240,23 @@ pub fn run_eval_replays_cli(args: &[String]) {
         "r1_2_behind_games": r12_behind_games,
         "r5p_games": r5p_games,
         "r5p_low_sample": r5p_low_sample,
+        "round_end_declare_end_inferred": round_end_declare_end_inferred,
+        "phase_counts": phase_counts.to_json(),
         "selection_bias_note": "Excludes undecided/abandoned/truncated logs (winner=None), biasing toward shorter decisive matches (e.g. R1-R4).",
         "overall": all_acc.to_json(),
         "r1_2": r12_acc.to_json(),
         "r1_2_behind": r12_behind_acc.to_json(),
         "r3p": r3p_acc.to_json(),
         "r5p": r5p_acc.to_json(),
+        "phases": {
+            "action": phase_action_acc.to_json(),
+            "init_hands": phase_init_hands_acc.to_json(),
+            "init_actives": phase_init_actives_acc.to_json(),
+            "death_switch": phase_death_switch_acc.to_json(),
+            "reroll_dice": phase_reroll_acc.to_json(),
+            "select_card": phase_select_card_acc.to_json(),
+            "select_option": phase_select_option_acc.to_json(),
+        },
     });
     let ov = &report["overall"];
     let r12 = &report["r1_2"];
@@ -3423,5 +3871,554 @@ mod tests {
                 .ended_by_ko,
             None
         );
+    }
+
+    fn base_test_player(
+        who: u8,
+        active_id: i64,
+        char_ids: [(i64, u32, i32, i32); 3],
+        dice: Vec<u8>,
+        hands: Vec<(i64, u32)>,
+        declared_end: bool,
+        defeated_switching: bool,
+        skip_next_turn: bool,
+    ) -> Value {
+        let characters: Vec<Value> = char_ids
+            .iter()
+            .map(|&(id, oid, hp, alive)| {
+                json!({
+                    "id": id,
+                    "definition": {"$$": "characters", "id": oid},
+                    "entryStatus": 0,
+                    "variables": {"health": hp, "maxHealth": 10, "energy": 0, "maxEnergy": 2, "alive": alive, "aura": 0},
+                    "entities": []
+                })
+            })
+            .collect();
+        let hand_objs: Vec<Value> = hands
+            .iter()
+            .map(|&(id, oid)| {
+                json!({
+                    "id": id,
+                    "definition": {"$$": "entities", "id": oid},
+                    "entryStatus": 0,
+                    "variables": {},
+                    "attachments": []
+                })
+            })
+            .collect();
+        json!({
+            "who": who,
+            "activeCharacterId": active_id,
+            "dice": dice,
+            "declaredEnd": declared_end,
+            "hasDefeated": false,
+            "canCharged": true,
+            "plungingStatus": 0,
+            "legendUsed": false,
+            "skipNextTurn": skip_next_turn,
+            "defeatedSwitching": defeated_switching,
+            "characters": characters,
+            "combatStatuses": [],
+            "summons": [],
+            "supports": [],
+            "hands": hand_objs,
+            "pile": [],
+            "initialPile": [],
+            "removedEntities": []
+        })
+    }
+
+    #[test]
+    fn round_ending_second_player_declare_end_and_ghost_turn_handling() {
+        let p0_chars = [(-1, 1101, 10, 1), (-2, 1201, 10, 1), (-3, 1301, 10, 1)];
+        let p1_chars = [(-4, 1401, 10, 1), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let sample = json!({
+            "store": [],
+            "log": [
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 0,
+                        "winner": null, "iterators": {"random": 11},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], vec![], true, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 1,
+                        "winner": null, "iterators": {"random": 12},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], vec![], true, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, true),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 1,
+                        "winner": null, "iterators": {"random": 13},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], vec![], true, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "end", "prevPhase": "action", "roundNumber": 1, "currentTurn": 0,
+                        "winner": null, "iterators": {"random": 14},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], vec![], false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "roll", "roundNumber": 2, "currentTurn": 0,
+                        "winner": null, "iterators": {"random": 15},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![8, 1], vec![], false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![8, 3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 2, "currentTurn": 1,
+                        "winner": null, "iterators": {"random": 16},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![8, 1], vec![], true, false, false),
+                            base_test_player(1, -4, p1_chars, vec![8, 3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 2, "currentTurn": 0,
+                        "winner": null, "iterators": {"random": 17},
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![8, 1], vec![], true, false, false),
+                            base_test_player(1, -4, p1_chars, vec![8, 3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {"phase": "gameEnd", "roundNumber": 2, "currentTurn": 0, "winner": 1, "players": [{}, {}]},
+                    "e": [], "r": false
+                }
+            ]
+        })
+        .to_string();
+
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate");
+        assert_eq!(rep.phase_counts.action, 3);
+        assert_eq!(rep.turns.len(), 3);
+        // Ghost declaredEnd (idx 0) and skipNextTurn (idx 1) were skipped.
+        assert_eq!(rep.turns[0].log_idx, 2);
+        assert_eq!(rep.turns[0].round, 1);
+        assert_eq!(rep.turns[0].actor, 1);
+        assert!(rep.turns[0].ended_round_by_declare_end);
+        assert!(
+            ((rep.turns[0].game.legal_action_bits(&REGISTRY_V2) >> IDX_DECLARE_END) & 1) != 0,
+            "DeclareEnd must be legal on round-ending turn"
+        );
+        assert_eq!(rep.turns[1].log_idx, 4);
+        assert!(!rep.turns[1].ended_round_by_declare_end);
+        // Ghost turn at idx 6 must NOT clobber closed_out_winner=Some(1) for idx 5.
+        assert_eq!(rep.turns[2].log_idx, 5);
+        assert_eq!(rep.turns[2].closed_out_winner, Some(1));
+    }
+
+    #[test]
+    fn hydrates_non_action_phases_and_verifies_legal_action_bits() {
+        let p0_chars = [(-1, 1101, 10, 1), (-2, 1201, 10, 1), (-3, 1301, 10, 1)];
+        let p1_chars = [(-4, 1401, 10, 1), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let p1_dead_active = [(-4, 1401, 0, 0), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let p1_all_dead = [(-4, 1401, 0, 0), (-5, 1501, 0, 0), (-6, 1601, 0, 0)];
+        let hands0 = vec![
+            (-10, 332004),
+            (-11, 332005),
+            (-12, 332004),
+            (-13, 332005),
+            (-14, 332004),
+        ];
+        let hands1 = vec![
+            (-20, 332004),
+            (-21, 332005),
+            (-22, 332004),
+            (-23, 332005),
+            (-24, 332004),
+        ];
+        let sample = json!({
+            "store": [],
+            "log": [
+                // 0: pre-draw initHands (r=true, empty hands) -> MUST skip fail-closed
+                {
+                    "s": {
+                        "phase": "initHands", "prevPhase": null, "roundNumber": 0, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, 0, p0_chars, vec![], vec![], false, false, false),
+                            base_test_player(1, 0, p1_chars, vec![], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 1: post-draw initHands (r=false, dealt opening hands) -> MUST hydrate SwitchHands
+                {
+                    "s": {
+                        "phase": "initHands", "prevPhase": null, "roundNumber": 0, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, 0, p0_chars, vec![], hands0.clone(), false, false, false),
+                            base_test_player(1, 0, p1_chars, vec![], hands1.clone(), false, false, false),
+                        ]
+                    }, "e": [], "r": false
+                },
+                // 2: initActives (r=true, active=0) -> MUST hydrate ChooseActive { is_init: true }
+                {
+                    "s": {
+                        "phase": "initActives", "prevPhase": "initHands", "roundNumber": 0, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, 0, p0_chars, vec![], hands0.clone(), false, false, false),
+                            base_test_player(1, 0, p1_chars, vec![], hands1.clone(), false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 3: roll WITHOUT pendingRequest (leftover dice) -> MUST skip fail-closed
+                {
+                    "s": {
+                        "phase": "roll", "prevPhase": "end", "roundNumber": 2, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1, 2], hands0.clone(), false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], hands1.clone(), false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 4: roll WITH complete pendingRequest and non-empty dice -> MUST hydrate RerollDice
+                {
+                    "s": {
+                        "phase": "roll", "prevPhase": "initActives", "roundNumber": 1, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![8, 1, 1, 2, 3, 4, 5, 6], hands0.clone(), false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![8, 2, 2, 3, 4, 5, 6, 7], hands1.clone(), false, false, false),
+                        ]
+                    },
+                    "pendingRequest": {"type": "rerollDice", "who": 0, "remaining": 1},
+                    "e": [], "r": true
+                },
+                // 5: death-switch with dead active and alive bench -> MUST hydrate ChooseActive { is_init: false }
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 1, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], hands0.clone(), false, false, false),
+                            base_test_player(1, -4, p1_dead_active, vec![3], hands1.clone(), false, true, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 6: death-switch with ALL dead -> MUST skip fail-closed
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 1, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], hands0.clone(), false, false, false),
+                            base_test_player(1, -4, p1_all_dead, vec![3], hands1.clone(), false, true, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 7: death-switch with active still alive -> MUST skip fail-closed
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 1, "currentTurn": 1, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], hands0, false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], hands1, false, true, false),
+                        ]
+                    }, "e": [], "r": true
+                }
+            ]
+        })
+        .to_string();
+
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate");
+        assert_eq!(rep.phase_counts.init_hands, 1);
+        assert_eq!(rep.phase_counts.init_actives, 1);
+        assert_eq!(rep.phase_counts.reroll_dice, 1);
+        assert_eq!(rep.phase_counts.death_switch, 1);
+        assert_eq!(rep.phase_counts.skipped_incomplete_prompts, 4);
+        assert_eq!(rep.turns.len(), 4);
+
+        // SwitchHands
+        assert_eq!(
+            rep.turns[0].game.state.waiting,
+            WaitingV2::SwitchHands { who: 0 }
+        );
+        assert_eq!(
+            rep.turns[0]
+                .game
+                .legal_action_bits(&REGISTRY_V2)
+                .count_ones(),
+            32
+        );
+
+        // InitActives
+        assert_eq!(
+            rep.turns[1].game.state.waiting,
+            WaitingV2::ChooseActive {
+                who: 0,
+                is_init: true
+            }
+        );
+        assert_eq!(rep.turns[1].game.legal_action_bits(&REGISTRY_V2), 0b111);
+
+        // RerollDice
+        assert_eq!(
+            rep.turns[2].game.state.waiting,
+            WaitingV2::RerollDice {
+                who: 0,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            rep.turns[2].game.stack.pending_request,
+            Some(PendingRequestCtx::Reroll {
+                who: 0,
+                remaining: 1
+            })
+        );
+        assert_eq!(
+            rep.turns[2]
+                .game
+                .legal_action_bits(&REGISTRY_V2)
+                .count_ones(),
+            16
+        );
+
+        // Death-switch
+        assert_eq!(
+            rep.turns[3].game.state.waiting,
+            WaitingV2::ChooseActive {
+                who: 1,
+                is_init: false
+            }
+        );
+        assert_eq!(rep.turns[3].game.legal_action_bits(&REGISTRY_V2), 0b110);
+
+        // infer_played_action must refuse non-Action states.
+        assert!(
+            infer_played_action(&REGISTRY_V2, &rep.turns[2].game, &rep.turns[3].game).is_none()
+        );
+    }
+
+    #[test]
+    fn select_card_and_select_option_complete_vs_fail_closed() {
+        let ganyu_def = &REGISTRY_V2.characters[REGISTRY_V2.find_char(1101).unwrap() as usize];
+        let skill_oid = REGISTRY_V2.skills[ganyu_def.declared_skills[0] as usize].official_id;
+        let p0_chars = [(-1, 1101, 10, 1), (-2, 1201, 10, 1), (-3, 1301, 10, 1)];
+        let p1_chars = [(-4, 1401, 10, 1), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let make_entry = |pr: Value| {
+            json!({
+                "s": {
+                    "phase": "action", "prevPhase": "action", "roundNumber": 2, "currentTurn": 0, "winner": null,
+                    "players": [
+                        base_test_player(0, -1, p0_chars, vec![1, 1], vec![], false, false, false),
+                        base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, false),
+                    ]
+                },
+                "pendingRequest": pr,
+                "e": [], "r": true
+            })
+        };
+        let sample = json!({
+            "store": [],
+            "log": [
+                // 0: complete selectCard -> HYDRATE
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 2, "kind": 1,
+                    "candidates": [332004, 332005],
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 1: missing via -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 2, "kind": 1,
+                    "candidates": [332004, 332005]
+                })),
+                // 2: missing candidates -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 2, "kind": 1,
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 3: count != candidates.len() -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 3, "kind": 1,
+                    "candidates": [332004, 332005],
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 4: missing kind -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 1,
+                    "candidates": [332004],
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 5: kind=2 (playCard) missing targetMode -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 1, "kind": 2,
+                    "candidates": [332004],
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 6: unknown candidate entity -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 1, "kind": 1,
+                    "candidates": [999999999],
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 7: unknown callerId -> SKIP
+                make_entry(json!({
+                    "type": "selectCard", "who": 0, "count": 1, "kind": 1,
+                    "candidates": [332004],
+                    "via": {"skillId": skill_oid, "callerId": -9999}
+                })),
+                // 8: complete selectOption -> HYDRATE
+                make_entry(json!({
+                    "type": "selectOption", "who": 0, "count": 3,
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+                // 9: selectOption missing via -> SKIP
+                make_entry(json!({
+                    "type": "selectOption", "who": 0, "count": 2
+                })),
+                // 10: selectOption count out of range -> SKIP
+                make_entry(json!({
+                    "type": "selectOption", "who": 0, "count": 6,
+                    "via": {"skillId": skill_oid, "callerId": -1}
+                })),
+            ]
+        })
+        .to_string();
+
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate");
+        assert_eq!(rep.phase_counts.select_card, 1);
+        assert_eq!(rep.phase_counts.select_option, 1);
+        assert_eq!(rep.phase_counts.skipped_incomplete_prompts, 9);
+        assert_eq!(rep.turns.len(), 2);
+
+        assert!(matches!(
+            rep.turns[0].game.state.waiting,
+            WaitingV2::SelectCard {
+                who: 0,
+                count: 2,
+                kind: 1,
+                candidates,
+            } if candidates[2] == INVALID_DEF
+                && candidates[3] == INVALID_DEF
+                && candidates[4] == INVALID_DEF
+        ));
+        assert!(matches!(
+            rep.turns[0].game.stack.pending_request,
+            Some(PendingRequestCtx::SelectCard {
+                who: 0,
+                count: 2,
+                kind: 1,
+                candidates,
+                ..
+            }) if candidates[2] == INVALID_DEF
+                && candidates[3] == INVALID_DEF
+                && candidates[4] == INVALID_DEF
+        ));
+        assert_eq!(
+            rep.turns[0]
+                .game
+                .legal_action_bits(&REGISTRY_V2)
+                .count_ones(),
+            2
+        );
+
+        assert_eq!(
+            rep.turns[1].game.state.waiting,
+            WaitingV2::SelectOption { who: 0, count: 3 }
+        );
+        assert!(matches!(
+            rep.turns[1].game.stack.pending_request,
+            Some(PendingRequestCtx::SelectOption { who: 0, .. })
+        ));
+        assert_eq!(
+            rep.turns[1]
+                .game
+                .legal_action_bits(&REGISTRY_V2)
+                .count_ones(),
+            3
+        );
+    }
+
+    #[test]
+    fn opponent_seat_defeated_switching_and_double_ko_fail_closed() {
+        let p0_chars = [(-1, 1101, 10, 1), (-2, 1201, 10, 1), (-3, 1301, 10, 1)];
+        let p0_dead_active = [(-1, 1101, 0, 0), (-2, 1201, 10, 1), (-3, 1301, 10, 1)];
+        let p1_dead_active = [(-4, 1401, 0, 0), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let p1_chars = [(-4, 1401, 10, 1), (-5, 1501, 10, 1), (-6, 1601, 10, 1)];
+        let sample = json!({
+            "store": [],
+            "log": [
+                // 0: P0 normal action turn before KOing P1
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "roll", "roundNumber": 3, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1, 1], vec![], false, false, false),
+                            base_test_player(1, -4, p1_chars, vec![3], vec![], false, false, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 1: currentTurn is still 0, but ONLY opponent (seat 1) has defeatedSwitching=true
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 3, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_chars, vec![1], vec![], false, false, false),
+                            base_test_player(1, -4, p1_dead_active, vec![3], vec![], false, true, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                // 2: simultaneous double-KO defeatedSwitching on both seats -> MUST skip fail-closed
+                {
+                    "s": {
+                        "phase": "action", "prevPhase": "action", "roundNumber": 3, "currentTurn": 0, "winner": null,
+                        "players": [
+                            base_test_player(0, -1, p0_dead_active, vec![1], vec![], false, true, false),
+                            base_test_player(1, -4, p1_dead_active, vec![3], vec![], false, true, false),
+                        ]
+                    }, "e": [], "r": true
+                },
+                {
+                    "s": {"phase": "gameEnd", "roundNumber": 3, "currentTurn": 0, "winner": 0, "players": [{}, {}]},
+                    "e": [], "r": false
+                }
+            ]
+        })
+        .to_string();
+
+        let rep = hydrate_serialized_log(&REGISTRY_V2, &sample).expect("hydrate");
+        assert_eq!(rep.phase_counts.action, 1);
+        assert_eq!(rep.phase_counts.death_switch, 1);
+        assert_eq!(rep.phase_counts.skipped_incomplete_prompts, 1);
+        assert_eq!(rep.turns.len(), 2);
+
+        // Neither opponent death-switch (idx 1) nor double-KO (idx 2) clobbered P0's closeout.
+        assert_eq!(rep.turns[0].log_idx, 0);
+        assert_eq!(rep.turns[0].closed_out_winner, Some(0));
+
+        // idx 1 hydrated as Seat 1 death-switch, NOT Seat 0 Action.
+        assert_eq!(rep.turns[1].log_idx, 1);
+        assert_eq!(rep.turns[1].actor, 1);
+        assert_eq!(
+            rep.turns[1].game.state.waiting,
+            WaitingV2::ChooseActive {
+                who: 1,
+                is_init: false
+            }
+        );
+        assert_eq!(rep.turns[1].game.legal_action_bits(&REGISTRY_V2), 0b110);
     }
 }

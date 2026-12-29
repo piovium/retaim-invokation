@@ -21,12 +21,15 @@ class DeferredMcBuffer:
     def __init__(
         self,
         num_envs: int,
-        max_pending_per_env: int = 256,
+        max_pending_per_env: int = 512,
         max_ready_cap: int = 262_144,
     ) -> None:
         self.num_envs = num_envs
         self.max_pending_per_env = max_pending_per_env
         self.max_ready_cap = max_ready_cap
+        self.dropped_pending_steps: int = 0
+        self.dropped_ready_steps: int = 0
+        self._dropped_pending_call: int = 0
         # Each pending entry is a list of compact CPU chunks:
         # (obs, tok, eq, priv, actor, my_deck, opp_hand, mask_bool)
         self._pending: list[
@@ -83,6 +86,8 @@ class DeferredMcBuffer:
             dropped = self._pending[env_idx].pop(0)
             drop_len = int(dropped[0].shape[0])
             self._pending_lens[env_idx] -= drop_len
+            self._dropped_pending_call += drop_len
+            self.dropped_pending_steps += drop_len
 
     def ingest_rollout(
         self,
@@ -114,11 +119,16 @@ class DeferredMcBuffer:
             - `mc_grounded`: `[T, N]` float32 mask (`1.0` iff `t <= last_done[env]` in this rollout).
             - `ready_batch`: dict of `{"obs", "tok", "eq", "priv", "z_mc"}` (plus `"my_deck"` /
               `"opp_hand"` when provided) on CPU, or `None`.
-            - `stats`: `{"in_grounded", "deferred_drained", "pending_steps", "ready_steps"}`.
+            - `stats`: `{"in_grounded", "deferred_drained", "pending_steps", "ready_steps",
+              "dropped_pending_steps", "dropped_ready_steps"}`. (The `dropped_*` fields report
+              cap-evicted steps during this `ingest_rollout` call; cumulative totals live on
+              `self.dropped_pending_steps` / `self.dropped_ready_steps`.)
         """
         t_steps, n = int(done.shape[0]), int(done.shape[1])
         if n != self.num_envs:
             raise ValueError(f"Expected num_envs={self.num_envs}, got {n}")
+        self._dropped_pending_call = 0
+        dropped_ready_call = 0
         eff_env_mask = keep_mask if valid_env_mask is None else valid_env_mask
 
         done_bool = done != 0
@@ -151,7 +161,10 @@ class DeferredMcBuffer:
                             self._ready_steps += int(p_obs.shape[0])
                         while self._ready_steps > self.max_ready_cap and self._ready:
                             old_chunk = self._ready.popleft()
-                            self._ready_steps -= int(old_chunk[0].shape[0])
+                            drop_len = int(old_chunk[0].shape[0])
+                            self._ready_steps -= drop_len
+                            dropped_ready_call += drop_len
+                            self.dropped_ready_steps += drop_len
                     self._clear_env(i)
                 elif float(eff_env_mask[0, i].item()) <= 0.5:
                     # Switched away from valid value scope before finishing -> drop stale tail.
@@ -270,5 +283,7 @@ class DeferredMcBuffer:
             "deferred_drained": drained_n,
             "pending_steps": sum(self._pending_lens),
             "ready_steps": self._ready_steps,
+            "dropped_pending_steps": self._dropped_pending_call,
+            "dropped_ready_steps": dropped_ready_call,
         }
         return mc_grounded, ready_batch, stats

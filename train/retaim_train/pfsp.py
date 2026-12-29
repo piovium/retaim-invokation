@@ -28,10 +28,16 @@ AnyPfspNet = RetaimNet | RetaimNetV7 | RetaimNetV9
 AnyPfspCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
 
 MAX_ACTIVE_PFSP_OPPS = 1
-PFSP_ANCHOR_SLOTS = 4
-PFSP_RESERVOIR_SLOTS = 14
+PFSP_ANCHOR_SLOTS = 6
 PFSP_RECENT_SLOTS = 6
-PFSP_ANCHOR_MILESTONES = (100_000_000, 300_000_000, 700_000_000, 1_500_000_000)
+PFSP_ANCHOR_MILESTONES = (
+    100_000_000,
+    300_000_000,
+    700_000_000,
+    1_500_000_000,
+    2_500_000_000,
+    3_500_000_000,
+)
 
 
 @dataclass
@@ -220,9 +226,10 @@ class StratifiedPfspPool:
         self.total_seen += 1
         eid = self.next_id
         self.next_id += 1
-        anchor_cap = min(PFSP_ANCHOR_SLOTS, self.max_total)
+        anchor_slots = PFSP_ANCHOR_SLOTS if self.max_total >= 24 else min(4, self.max_total)
+        anchor_cap = min(anchor_slots, self.max_total)
         recent_cap = min(PFSP_RECENT_SLOTS, max(1, self.max_total - anchor_cap))
-        reservoir_cap = min(PFSP_RESERVOIR_SLOTS, max(0, self.max_total - anchor_cap - recent_cap))
+        reservoir_cap = max(0, self.max_total - anchor_cap - recent_cap)
         cpu_state = _snapshot_cpu_state(net, self.snap_dtype)
 
         hit_milestone = (
@@ -234,15 +241,20 @@ class StratifiedPfspPool:
             and self.total_seen == 1
             and total_target_steps < PFSP_ANCHOR_MILESTONES[0]
         )
-        if len(self.anchors) < anchor_cap and len(self) < self.max_total and (hit_milestone or smoke_fallback):
-            if hit_milestone:
-                while (
-                    self.next_anchor_milestone < len(PFSP_ANCHOR_MILESTONES)
-                    and global_steps >= PFSP_ANCHOR_MILESTONES[self.next_anchor_milestone]
-                ):
-                    self.next_anchor_milestone += 1
-            self.anchors.append(PfspEntry(eid, global_steps, cpu_state))
-            return
+        if len(self.anchors) < anchor_cap and (hit_milestone or smoke_fallback):
+            # When resuming older max_total=24 pools (4+14+6=24), trim excess reservoir slots
+            # so the new 2.5B/3.5B anchor milestones are not permanently blocked.
+            while len(self) >= self.max_total and len(self.reservoir) > reservoir_cap:
+                self.reservoir.pop()
+            if len(self) < self.max_total:
+                if hit_milestone:
+                    while (
+                        self.next_anchor_milestone < len(PFSP_ANCHOR_MILESTONES)
+                        and global_steps >= PFSP_ANCHOR_MILESTONES[self.next_anchor_milestone]
+                    ):
+                        self.next_anchor_milestone += 1
+                self.anchors.append(PfspEntry(eid, global_steps, cpu_state))
+                return
 
         if len(self.recent) >= recent_cap:
             evicted = self.recent.pop(0)

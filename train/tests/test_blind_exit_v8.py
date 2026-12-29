@@ -437,6 +437,21 @@ class TestBlindExitV8(unittest.TestCase):
             "raw",
         )
 
+    def test_infer_config_rejects_v10_schema_checkpoint(self) -> None:
+        from safetensors.torch import save_file
+
+        from retaim_train.model_v9 import ARCH_V9_NAME
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "v10.safetensors"
+            save_file(
+                {"dummy": torch.zeros((1,), dtype=torch.float32)},
+                str(ckpt),
+                metadata={"arch": ARCH_V9_NAME, "schema_version": "10", "d_model": "64"},
+            )
+            with self.assertRaisesRegex(ValueError, "schema_version==9 only"):
+                be.infer_config_from_safetensors(ckpt, attn_backend="math")
+
 
 if __name__ == "__main__":
     unittest.main()

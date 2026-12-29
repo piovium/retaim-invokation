@@ -1180,6 +1180,10 @@ def preset_config(preset: str) -> TrainConfig:
             use_isotropic_96=False,
             use_peri_ln=False,
             r0_aux_coef=0.0,
+            ppg_deferred_anchor=True,
+            preserve_bc_on_kl_stop=True,
+            resume_continuous_hp_shaping=True,
+            pfsp_fp32_snapshots=True,
             save_path="checkpoints/pt_bw_d384_l8_v11_deep",
         )
     if preset == "blackwell-v10-p1-fast":
@@ -1841,6 +1845,43 @@ def _check_nan_skips_abort(nan_count_gpu: torch.Tensor, update: int, limit: int 
             f"Aborting at upd={update}: {skips} non-finite grad skips in one update"
         )
     return skips
+
+
+def _zero_sync_step_optimizers(
+    optimizers: list[torch.optim.Optimizer],
+    found_inf: torch.Tensor,
+    *,
+    grad_scale: torch.Tensor | None = None,
+) -> None:
+    """Step all optimizers in lockstep with a device-side `found_inf` scalar (zero `.item()` sync)."""
+    for opt in optimizers:
+        if not getattr(opt, "_step_supports_amp_scaling", False):
+            raise RuntimeError(
+                f"{type(opt).__name__} does not support device-side found_inf"
+            )
+    for opt in optimizers:
+        opt.found_inf = found_inf  # type: ignore[attr-defined]
+        if grad_scale is not None:
+            opt.grad_scale = grad_scale  # type: ignore[attr-defined]
+    try:
+        for opt in optimizers:
+            opt.step()
+    finally:
+        for opt in optimizers:
+            if hasattr(opt, "found_inf"):
+                delattr(opt, "found_inf")
+            if hasattr(opt, "grad_scale"):
+                delattr(opt, "grad_scale")
+
+
+def _warn_dead_focus_ratio(cfg: TrainConfig) -> str | None:
+    """Return a warning message if `--focus-ratio` is non-default while `v9_curriculum=True`."""
+    if cfg.v9_curriculum and abs(cfg.focus_ratio - TrainConfig.focus_ratio) > 1e-6:
+        return (
+            f"[warn] --focus-ratio={cfg.focus_ratio} is ignored when v9_curriculum=True "
+            "(focus decks are drawn in Slice 3 via v9_slice_probs[3])."
+        )
+    return None
 
 
 def _fp8_module_filter(mod: nn.Module, fqn: str, use_relu_sq: bool) -> bool:
@@ -3435,6 +3476,9 @@ def run_training(cfg: TrainConfig) -> None:
     )
     is_v9 = cfg.arch == "v9"
     if cfg.v9_curriculum:
+        dead_fr_warn = _warn_dead_focus_ratio(cfg)
+        if dead_fr_warn is not None:
+            print(dead_fr_warn)
         sharp_spec = (
             str(_resolve_deck_toml_path(cfg.sharp_decks_path)) if cfg.sharp_decks_path is not None else None
         )
@@ -3998,22 +4042,10 @@ def run_training(cfg: TrainConfig) -> None:
     aa_acc = AndersonAccelerator(m=cfg.aa_window) if cfg.aa_window >= 2 else None
     spot_watcher = SpotPreemptionWatcher(poll_interval_s=1.0, enable_gcp_poll=use_cuda)
     spot_watcher.start()
-    use_zero_sync_scaler = use_cuda and cfg.optimizer == "adamw"
-    zero_sync_scaler = (
-        torch.amp.GradScaler(
-            "cuda",
-            init_scale=1.0,
-            growth_factor=2.0,
-            backoff_factor=0.5,
-            growth_interval=10**9,
-            enabled=True,
-        )
-        if use_zero_sync_scaler
-        else None
+    use_zero_sync_skip = use_cuda and cfg.optimizer in ("adamw", "sliced-soap")
+    zero_sync_scale_one = (
+        torch.ones((), device=device, dtype=torch.float32) if use_zero_sync_skip else None
     )
-
-    if zero_sync_scaler is not None:
-        zero_sync_scaler._lazy_init_scale_growth_tracker(device)
     save_stem = ckpt_stem(cfg.save_path)
     metrics_path = Path(f"{save_stem}.metrics.jsonl")
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4819,7 +4851,14 @@ def run_training(cfg: TrainConfig) -> None:
             all_surv = h_aux_surv.to(device, non_blocking=use_cuda)
             all_mc_grounded: torch.Tensor | None = None
             def_ready_batch: dict[str, torch.Tensor] | None = None
-            def_stats: dict[str, int] = {"in_grounded": 0, "deferred_drained": 0, "pending_steps": 0, "ready_steps": 0}
+            def_stats: dict[str, int] = {
+                "in_grounded": 0,
+                "deferred_drained": 0,
+                "pending_steps": 0,
+                "ready_steps": 0,
+                "dropped_pending_steps": 0,
+                "dropped_ready_steps": 0,
+            }
             def_mc_weight = 0.0
             if deferred_buf is not None:
                 assert h_obs_def is not None and h_tok_def is not None and h_eq_def is not None and h_priv_def is not None
@@ -4839,6 +4878,14 @@ def run_training(cfg: TrainConfig) -> None:
                     opp_hand=h_oh_def,
                     mask=h_mask_def,
                 )
+                if def_stats["dropped_pending_steps"] > 0 or def_stats["dropped_ready_steps"] > 0:
+                    print(
+                        f"[warn] upd={update} deferred_mc dropped "
+                        f"pending={def_stats['dropped_pending_steps']} "
+                        f"ready={def_stats['dropped_ready_steps']} "
+                        f"(total pending={deferred_buf.dropped_pending_steps} "
+                        f"ready={deferred_buf.dropped_ready_steps})"
+                    )
                 n_in = def_stats["in_grounded"]
                 n_def = def_stats["deferred_drained"]
                 tot_mc = max(1, n_in + n_def)
@@ -5166,14 +5213,14 @@ def run_training(cfg: TrainConfig) -> None:
                                     f"[health_gate] WARN: {len(dead_params)} active parameter(s) have zero grad on upd={update}: "
                                     f"{dead_params[:8]}"
                                 )
-                        if zero_sync_scaler is not None:
-                            # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch).
+                        if use_zero_sync_skip:
+                            # Zero-sync device-side NaN skip (0 `.item()` stalls per minibatch)
+                            # in lockstep across AdamW and SlicedSOAP.
                             is_fin = _record_nan_grad_skip(nan_count_gpu, gn)
-                            for opt in optimizers:
-                                zero_sync_scaler.step(opt)
-                            zero_sync_scaler.update()
-                            if zero_sync_scaler._scale is not None:
-                                zero_sync_scaler._scale.fill_(1.0)
+                            found_inf_t = (~is_fin).to(torch.float32)
+                            _zero_sync_step_optimizers(
+                                optimizers, found_inf_t, grad_scale=zero_sync_scale_one
+                            )
                             gnorm_acc.add_(torch.where(is_fin, gn.detach(), torch.zeros_like(gn)))
                             if ran_bc_this_step:
                                 bc_applied = True
@@ -5209,10 +5256,8 @@ def run_training(cfg: TrainConfig) -> None:
                             break
                 if early_stopped:
                     break
-            if zero_sync_scaler is not None:
+            if use_zero_sync_skip:
                 upd_nan_skips = _check_nan_skips_abort(nan_count_gpu, update)
-                if upd_nan_skips > 0 and zero_sync_scaler._scale is not None:
-                    zero_sync_scaler._scale.fill_(1.0)
             # Mandatory thread-safety join if PPO early-stopped before the final minibatch.
             if lethal_fut is not None:
                 lethal_stats = lethal_fut.result()
@@ -5420,13 +5465,12 @@ def run_training(cfg: TrainConfig) -> None:
                                 r0_loss = ((r0_spd + r0_ko + r0_duel) / 3.0) * cfg.r0_aux_coef
                                 r0_loss.backward()
                         gn_p = _clip_grads_v9_or_default(model, raw_model, cfg)
-                        if zero_sync_scaler is not None:
-                            _record_nan_grad_skip(nan_count_gpu, gn_p)
-                            for opt in optimizers:
-                                zero_sync_scaler.step(opt)
-                            zero_sync_scaler.update()
-                            if zero_sync_scaler._scale is not None:
-                                zero_sync_scaler._scale.fill_(1.0)
+                        if use_zero_sync_skip:
+                            is_fin_p = _record_nan_grad_skip(nan_count_gpu, gn_p)
+                            found_inf_p = (~is_fin_p).to(torch.float32)
+                            _zero_sync_step_optimizers(
+                                optimizers, found_inf_p, grad_scale=zero_sync_scale_one
+                            )
                         elif bool(torch.isfinite(gn_p).item()):
                             for opt in optimizers:
                                 opt.step()
@@ -5443,10 +5487,8 @@ def run_training(cfg: TrainConfig) -> None:
                                     f"Aborting at upd={update}: {upd_nan_skips} non-finite grad skips in one update"
                                 )
                             continue
-                if zero_sync_scaler is not None:
+                if use_zero_sync_skip:
                     upd_nan_skips = _check_nan_skips_abort(nan_count_gpu, update)
-                    if upd_nan_skips > 0 and zero_sync_scaler._scale is not None:
-                        zero_sync_scaler._scale.fill_(1.0)
             if use_cuda:
                 torch.cuda.synchronize(device)
             prof_opt_ms = (time.perf_counter() - t_opt0) * 1000.0
@@ -5635,6 +5677,8 @@ def run_training(cfg: TrainConfig) -> None:
                     "def_in_grounded": def_stats["in_grounded"],
                     "def_drained": def_stats["deferred_drained"],
                     "def_pending": def_stats["pending_steps"],
+                    "def_dropped_pending": def_stats["dropped_pending_steps"],
+                    "def_dropped_ready": def_stats["dropped_ready_steps"],
                     "focus_games": ep_focus_cnt,
                     "focus_wr": focus_wr,
                     "pfsp_anchors_wr": a_wr,

@@ -161,6 +161,12 @@ def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNe
     use_relu_sq = _b("use_relu_sq", _b("relu_sq", True))
     if arch == ARCH_V9_NAME:
         defaults9 = RetaimNetV9Config()
+        sv9 = _i("schema_version", 9)
+        if sv9 != 9:
+            raise ValueError(
+                f"blind_exit_v8 supports schema_version==9 only (PyBatchBlindSearch emits v9 priv_dim), got {sv9}"
+            )
+        use_v10_bus9 = meta.get("gts_bus_prefix_hash") == str(native.GTS_BUS_V10_PREFIX_HASH_HEX)
         return RetaimNetV9Config(
             d_model=_i("d_model", 384),
             n_heads=_i("n_heads", _i("heads", defaults9.n_heads)),
@@ -188,6 +194,8 @@ def infer_config_from_safetensors(path: str | Path, attn_backend: str) -> EvalNe
             id_soft_cap_radius=_f("id_soft_cap_radius", defaults9.id_soft_cap_radius),
             deck_dropout=0.0,
             use_critic_opp_hand=False,
+            schema_version=sv9,
+            use_v10_bus_tables=use_v10_bus9,
         )
     if arch == ARCH_V7_NAME or "v7" in arch:
         defaults = RetaimNetV7Config()
@@ -877,7 +885,7 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
 
         # Ground completed episodes with exact MC labels (0% self-bootstrap, 0% truncation bias).
         in_z = _compute_in_rollout_z_mc(h_actors, h_dones, h_winners)
-        in_g, def_ready, _def_stats = deferred_buf.ingest_rollout(
+        in_g, def_ready, def_stats = deferred_buf.ingest_rollout(
             h_obs,
             h_tok,
             h_eq,
@@ -889,6 +897,14 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             valid_env_mask=h_sp,
             my_deck=h_my_deck if is_v9 else None,
         )
+        if def_stats["dropped_pending_steps"] > 0 or def_stats["dropped_ready_steps"] > 0:
+            print(
+                f"[warn] BlindExIt gen={gen + 1} deferred_mc dropped "
+                f"pending={def_stats['dropped_pending_steps']} "
+                f"ready={def_stats['dropped_ready_steps']} "
+                f"(total pending={deferred_buf.dropped_pending_steps} "
+                f"ready={deferred_buf.dropped_ready_steps})"
+            )
         b_total = t_steps * n
         obs_f = h_obs.view(b_total, ACTOR_OBS_DIM)
         tok_f = h_tok.view(b_total, NUM_ENTITY_TOKENS)
@@ -1004,6 +1020,8 @@ def run_blind_exit(cfg: BlindExitConfig) -> dict[str, Any]:
             "lethal_steps": tot_lethal,
             "in_grounded": in_grounded_n,
             "def_drained": def_n,
+            "def_dropped_pending": def_stats["dropped_pending_steps"],
+            "def_dropped_ready": def_stats["dropped_ready_steps"],
             "root_items": tot_root_items,
             "leaf_items": tot_leaf_items,
             "avg_leaf_bsz": round(tot_leaf_items / max(1, tot_leaf_calls), 1),

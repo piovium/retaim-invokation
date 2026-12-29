@@ -502,6 +502,7 @@ impl EnvSlot {
                 focus_pool,
                 cfg,
                 roll_dice_count,
+                mutate_ratio,
             )
         } else {
             let (g, fs) = spawn_match(
@@ -639,6 +640,7 @@ fn spawn_match_v9(
     focus_pool: Option<&DeckPool>,
     cfg: &V9CurriculumConfig,
     roll_dice_count: u8,
+    mutate_ratio: f32,
 ) -> (GameV2, u8, u8) {
     let mut rng = MinStdRng::new(clamp_minstd_seed(
         seed.wrapping_mul(1_664_525)
@@ -654,11 +656,27 @@ fn spawn_match_v9(
     } else {
         3u8
     };
+    let eff_mutate = if mutate_ratio.is_finite() {
+        mutate_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let maybe_mutate = |d: &OwnedDeckSpec, r: &mut MinStdRng| {
+        if eff_mutate > 0.0
+            && (eff_mutate >= 1.0 || (r.next_u32() as f32 / 2_147_483_647.0) < eff_mutate)
+        {
+            let m = mutate_deck(&REGISTRY_V2, d, r);
+            (m.characters, m.cards)
+        } else {
+            (d.characters, d.cards)
+        }
+    };
 
     let (c0, k0, c1, k1, focus_seat) = match slice_id {
         0 => {
             // Slice 0: Sharp-vs-Sharp (optional exact-30 mirror; otherwise 50% clean / 50% mutate_deck_tech(2..4))
             // Gate the RNG draw behind `> 0.0` so `sharp_mirror_prob == 0.0` stays bit-identical to Stage-1.
+            // Intentionally unaffected by `mutate_ratio` so sharp decks keep their configured distribution.
             if cfg.sharp_mirror_prob >= 1.0
                 || (cfg.sharp_mirror_prob > 0.0
                     && (rng.next_u32() as f32 / 2_147_483_647.0) < cfg.sharp_mirror_prob)
@@ -682,6 +700,7 @@ fn spawn_match_v9(
         }
         1 => {
             // Slice 1: SynthDeckV2-vs-SynthDeckV2 same tier (25% exact-30 mirror, 75% intra-tier)
+            // Intentionally unaffected by `mutate_ratio` so exact mirrors remain intact.
             let tier = match rng.next_bound(4) {
                 0 => SynthTier::Tempo,
                 1 => SynthTier::Midrange,
@@ -697,30 +716,35 @@ fn spawn_match_v9(
             }
         }
         2 => {
-            // Slice 2: Universal same weight-quantile band
+            // Slice 2: Universal same weight-quantile band (apply `mutate_deck` with prob `mutate_ratio`).
             let band = rng.next_bound(4);
             let da = cfg.sample_band(pool, band, &mut rng);
             let db = cfg.sample_band(pool, band, &mut rng);
-            (da.characters, da.cards, db.characters, db.cards, 255)
+            let (a_c, a_k) = maybe_mutate(da, &mut rng);
+            let (b_c, b_k) = maybe_mutate(db, &mut rng);
+            (a_c, a_k, b_c, b_k, 255)
         }
         _ => {
-            // Slice 3: Focus/Cross
+            // Slice 3: Focus/Cross (keep focus/sharp deck unmutated; mutate general opponent with `mutate_ratio`).
             if let Some(fp) = focus_pool {
                 let fs = (rng.next_u32() & 1) as u8;
                 let fd = fp.sample(&mut rng);
                 let od = pool.sample(&mut rng);
+                let (oc, ok) = maybe_mutate(od, &mut rng);
                 if fs == 0 {
-                    (fd.characters, fd.cards, od.characters, od.cards, 0)
+                    (fd.characters, fd.cards, oc, ok, 0)
                 } else {
-                    (od.characters, od.cards, fd.characters, fd.cards, 1)
+                    (oc, ok, fd.characters, fd.cards, 1)
                 }
             } else {
                 let sd = cfg.sharp_pool.sample(&mut rng);
                 let od = pool.sample(&mut rng);
-                if (rng.next_u32() & 1) == 0 {
-                    (sd.characters, sd.cards, od.characters, od.cards, 255)
+                let sharp_is_p0 = (rng.next_u32() & 1) == 0;
+                let (oc, ok) = maybe_mutate(od, &mut rng);
+                if sharp_is_p0 {
+                    (sd.characters, sd.cards, oc, ok, 255)
                 } else {
-                    (od.characters, od.cards, sd.characters, sd.cards, 255)
+                    (oc, ok, sd.characters, sd.cards, 255)
                 }
             }
         }
@@ -3757,5 +3781,114 @@ mod tests {
         );
         // Encoder reports opp_dice_total = roll_dice_count / 16 while opp is in RerollDice.
         assert!((step_out.actor_obs[16] - (6.0 / 16.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v9_curriculum_mutate_ratio_affects_only_slices_2_and_3() {
+        let sorted_pile = |slot: &EnvSlot, seat: usize| -> Vec<u16> {
+            let mut v = slot.game.state.players[seat]
+                .initial_pile_defs
+                .as_slice()
+                .to_vec();
+            v.sort_unstable();
+            v
+        };
+        let n = 64usize;
+        let pool = DeckPool::builtin_v73();
+        let focus = DeckPool::builtin_meta();
+
+        // Slice 0 (sharp, exact mirrors): mutate_ratio=1.0 must remain bit-identical to mutate_ratio=0.0.
+        let mut s0_a = RustBatchEnv::with_decks(n, 777, 0.0, pool.clone(), 0.0);
+        s0_a.configure_v9_curriculum_with_mirror(None, Some([1.0, 0.0, 0.0, 0.0]), 1.0);
+        let mut s0_b = RustBatchEnv::with_decks(n, 777, 0.0, pool.clone(), 0.0);
+        s0_b.set_mutate_ratio(1.0);
+        s0_b.configure_v9_curriculum_with_mirror(None, Some([1.0, 0.0, 0.0, 0.0]), 1.0);
+        for (a, b) in s0_a.envs.iter().zip(s0_b.envs.iter()) {
+            assert_eq!(a.slice_id, 0);
+            assert_eq!(b.slice_id, 0);
+            assert_eq!(sorted_pile(a, 0), sorted_pile(b, 0));
+            assert_eq!(sorted_pile(a, 1), sorted_pile(b, 1));
+            assert_eq!(sorted_pile(b, 0), sorted_pile(b, 1));
+        }
+
+        // Slice 1 (SynthDeckV2, incl. exact mirrors): mutate_ratio=1.0 must remain bit-identical.
+        let mut s1_a = RustBatchEnv::with_decks(n, 888, 0.0, pool.clone(), 0.0);
+        s1_a.configure_v9_curriculum_with_mirror(None, Some([0.0, 1.0, 0.0, 0.0]), 0.0);
+        let mut s1_b = RustBatchEnv::with_decks(n, 888, 0.0, pool.clone(), 0.0);
+        s1_b.set_mutate_ratio(1.0);
+        s1_b.configure_v9_curriculum_with_mirror(None, Some([0.0, 1.0, 0.0, 0.0]), 0.0);
+        let mut s1_mirrors = 0usize;
+        for (a, b) in s1_a.envs.iter().zip(s1_b.envs.iter()) {
+            assert_eq!(a.slice_id, 1);
+            assert_eq!(b.slice_id, 1);
+            assert_eq!(sorted_pile(a, 0), sorted_pile(b, 0));
+            assert_eq!(sorted_pile(a, 1), sorted_pile(b, 1));
+            if sorted_pile(b, 0) == sorted_pile(b, 1) {
+                s1_mirrors += 1;
+            }
+        }
+        assert!(s1_mirrors > 0, "expected Slice 1 exact mirrors");
+
+        // Slice 2 (Universal quantile band): mutate_ratio=1.0 must mutate decks while preserving chars.
+        let mut s2_a = RustBatchEnv::with_decks(n, 999, 0.0, pool.clone(), 0.0);
+        s2_a.configure_v9_curriculum_with_mirror(None, Some([0.0, 0.0, 1.0, 0.0]), 0.0);
+        let mut s2_b = RustBatchEnv::with_decks(n, 999, 0.0, pool.clone(), 0.0);
+        s2_b.set_mutate_ratio(1.0);
+        s2_b.configure_v9_curriculum_with_mirror(None, Some([0.0, 0.0, 1.0, 0.0]), 0.0);
+        let mut s2_mutated = 0usize;
+        for (a, b) in s2_a.envs.iter().zip(s2_b.envs.iter()) {
+            assert_eq!(a.slice_id, 2);
+            assert_eq!(b.slice_id, 2);
+            assert_eq!(
+                a.game.state.players[0].initial_char_ids,
+                b.game.state.players[0].initial_char_ids
+            );
+            assert_eq!(
+                a.game.state.players[1].initial_char_ids,
+                b.game.state.players[1].initial_char_ids
+            );
+            if sorted_pile(a, 0) != sorted_pile(b, 0) {
+                s2_mutated += 1;
+            }
+            if sorted_pile(a, 1) != sorted_pile(b, 1) {
+                s2_mutated += 1;
+            }
+        }
+        assert!(
+            s2_mutated > n,
+            "expected Slice 2 decks mutated under mutate_ratio=1.0, got {s2_mutated}/{}",
+            2 * n
+        );
+
+        // Slice 3 (Focus/Cross): focus seat stays unmutated, general opponent receives mutations.
+        let mut s3_a = RustBatchEnv::with_focus_decks(
+            n,
+            1111,
+            0.0,
+            pool.clone(),
+            0.0,
+            Some(focus.clone()),
+            1.0,
+        );
+        s3_a.configure_v9_curriculum_with_mirror(None, Some([0.0, 0.0, 0.0, 1.0]), 0.0);
+        let mut s3_b = RustBatchEnv::with_focus_decks(n, 1111, 0.0, pool, 0.0, Some(focus), 1.0);
+        s3_b.set_mutate_ratio(1.0);
+        s3_b.configure_v9_curriculum_with_mirror(None, Some([0.0, 0.0, 0.0, 1.0]), 0.0);
+        let mut s3_opp_mutated = 0usize;
+        for (a, b) in s3_a.envs.iter().zip(s3_b.envs.iter()) {
+            assert_eq!(a.slice_id, 3);
+            assert_eq!(b.slice_id, 3);
+            assert_eq!(a.focus_seat, b.focus_seat);
+            let fs = a.focus_seat as usize;
+            let os = fs ^ 1;
+            assert_eq!(sorted_pile(a, fs), sorted_pile(b, fs));
+            if sorted_pile(a, os) != sorted_pile(b, os) {
+                s3_opp_mutated += 1;
+            }
+        }
+        assert!(
+            s3_opp_mutated > n / 2,
+            "expected Slice 3 general opponent mutated under mutate_ratio=1.0, got {s3_opp_mutated}/{n}"
+        );
     }
 }

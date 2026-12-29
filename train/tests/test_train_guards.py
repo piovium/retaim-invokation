@@ -9,9 +9,12 @@ import torch
 from torch import nn
 
 from retaim_train.train import (
+    TrainConfig,
     _check_nan_skips_abort,
     _fp8_module_filter,
     _record_nan_grad_skip,
+    _warn_dead_focus_ratio,
+    _zero_sync_step_optimizers,
 )
 
 
@@ -48,6 +51,39 @@ class TrainGuardsTest(unittest.TestCase):
         self.assertFalse(bool(_record_nan_grad_skip(nan_count_gpu, torch.tensor(float("nan"))).item()))
         with self.assertRaisesRegex(RuntimeError, "5 non-finite grad skips"):
             _check_nan_skips_abort(nan_count_gpu, update=2)
+
+    def test_warn_dead_focus_ratio(self) -> None:
+        self.assertIsNone(_warn_dead_focus_ratio(TrainConfig(v9_curriculum=True, focus_ratio=0.85)))
+        self.assertIsNone(_warn_dead_focus_ratio(TrainConfig(v9_curriculum=False, focus_ratio=0.25)))
+        msg = _warn_dead_focus_ratio(TrainConfig(v9_curriculum=True, focus_ratio=0.25))
+        assert msg is not None
+        self.assertIn("--focus-ratio=0.25", msg)
+        self.assertIn("v9_curriculum=True", msg)
+
+    def test_zero_sync_step_optimizers_lockstep_and_cleanup(self) -> None:
+        from retaim_train.sliced_soap import SlicedSOAP
+
+        p = nn.Parameter(torch.randn(12, 4))
+        p_init = p.detach().clone()
+        opt = SlicedSOAP([{"params": [p], "slice_dim0": 3}], lr=1e-2)
+        p.grad = torch.full_like(p, float("nan"))
+        _zero_sync_step_optimizers(
+            [opt],
+            torch.ones((), dtype=torch.float32),
+            grad_scale=torch.ones((), dtype=torch.float32),
+        )
+        self.assertTrue(torch.equal(p.detach(), p_init))
+        self.assertFalse(hasattr(opt, "found_inf"))
+        self.assertFalse(hasattr(opt, "grad_scale"))
+
+        non_amp_opt = torch.optim.AdamW([p], fused=False)
+        with self.assertRaisesRegex(RuntimeError, "does not support device-side found_inf"):
+            _zero_sync_step_optimizers(
+                [opt, non_amp_opt],
+                torch.zeros((), dtype=torch.float32),
+            )
+        self.assertFalse(hasattr(opt, "found_inf"))
+        self.assertFalse(hasattr(non_amp_opt, "found_inf"))
 
 
 if __name__ == "__main__":

@@ -431,6 +431,66 @@ class TestPfspV6(unittest.TestCase):
         self.assertEqual(pool.pick_hardest_opponent(use_focus=True), 1)
         self.assertEqual(pool.pick_hardest_opponent(use_focus=False), 0)
 
+    def test_pool_size_above_24_scales_reservoir_and_late_anchor_milestones(self) -> None:
+        from unittest.mock import patch
+
+        self.assertEqual(self.pfsp.PFSP_ANCHOR_SLOTS, 6)
+        self.assertEqual(
+            self.pfsp.PFSP_ANCHOR_MILESTONES,
+            (100_000_000, 300_000_000, 700_000_000, 1_500_000_000, 2_500_000_000, 3_500_000_000),
+        )
+        rng = random.Random(0)
+        with patch.object(self.pfsp, "_snapshot_cpu_state", return_value={}):
+            # Large pool (max_total=32): 6 anchors + 6 recent + 20 reservoir = 32 (not capped at 24).
+            big = self.pfsp.StratifiedPfspPool(max_total=32)
+            for ms in self.pfsp.PFSP_ANCHOR_MILESTONES:
+                big.push_snapshot(None, ms, 4_000_000_000, rng)
+            self.assertEqual(len(big.anchors), 6)
+            for i in range(40):
+                big.push_snapshot(None, 3_600_000_000 + i, 4_000_000_000, rng)
+            self.assertEqual(len(big.anchors), 6)
+            self.assertEqual(len(big.recent), 6)
+            self.assertEqual(len(big.reservoir), 20)
+            self.assertEqual(len(big), 32)
+
+            # Small pool (max_total=8): anchors capped at 4 so recent still has 4 slots.
+            small = self.pfsp.StratifiedPfspPool(max_total=8)
+            for ms in self.pfsp.PFSP_ANCHOR_MILESTONES:
+                small.push_snapshot(None, ms, 4_000_000_000, rng)
+            for i in range(10):
+                small.push_snapshot(None, 3_600_000_000 + i, 4_000_000_000, rng)
+            self.assertEqual(len(small.anchors), 4)
+            self.assertEqual(len(small.recent), 4)
+            self.assertEqual(len(small.reservoir), 0)
+            self.assertEqual(len(small), 8)
+
+    def test_resume_legacy_24_pool_trims_reservoir_for_late_anchors(self) -> None:
+        from unittest.mock import patch
+
+        rng = random.Random(0)
+        pool = self.pfsp.StratifiedPfspPool(max_total=24)
+        pool.anchors = [self.pfsp.PfspEntry(i + 1, (i + 1) * 100_000_000, {}) for i in range(4)]
+        pool.reservoir = [self.pfsp.PfspEntry(100 + i, 500_000_000 + i, {}) for i in range(14)]
+        pool.recent = [self.pfsp.PfspEntry(200 + i, 1_600_000_000 + i, {}) for i in range(6)]
+        pool.next_id = 300
+        pool.next_anchor_milestone = 4
+        self.assertEqual(len(pool), 24)
+
+        with patch.object(self.pfsp, "_snapshot_cpu_state", return_value={}):
+            pool.push_snapshot(None, 2_500_000_000, 4_000_000_000, rng)
+            self.assertEqual(len(pool.anchors), 5)
+            self.assertEqual(len(pool.reservoir), 13)
+            self.assertEqual(len(pool.recent), 6)
+            self.assertEqual(len(pool), 24)
+            self.assertEqual(pool.next_anchor_milestone, 5)
+
+            pool.push_snapshot(None, 3_500_000_000, 4_000_000_000, rng)
+            self.assertEqual(len(pool.anchors), 6)
+            self.assertEqual(len(pool.reservoir), 12)
+            self.assertEqual(len(pool.recent), 6)
+            self.assertEqual(len(pool), 24)
+            self.assertEqual(pool.next_anchor_milestone, 6)
+
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed in this environment")
 class TestSchedulesAndPresets(unittest.TestCase):

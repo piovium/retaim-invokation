@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -22,10 +23,9 @@ import numpy as np
 import torch
 
 from retaim_train import _retaim_native as native
-from retaim_train.eval import _alloc_eval_host
-from retaim_train.model import RetaimNet, RetaimNetConfig
+from retaim_train.cuda_arena import load_eval_net
+from retaim_train.eval import _alloc_eval_host, _net_schema_version
 from retaim_train.model_v9 import RetaimNetV9
-from retaim_train.train import load_and_verify_safetensors
 
 
 def solve_2x2_zero_sum(m: np.ndarray) -> float:
@@ -146,73 +146,65 @@ def eval_matchup_matrix(
     device: torch.device,
     seed: int,
 ) -> np.ndarray:
-    """Evaluate all N*(N-1)/2 off-diagonal matchups via paired-seat PyBatchEnv."""
+    """Evaluate all N*(N-1)/2 off-diagonal matchups via paired fixed-deck `paired_focus_eval`."""
     n = len(decks)
-    assert games_per_pair >= 2 and games_per_pair % 2 == 0, "games_per_pair must be even >= 2"
+    if games_per_pair < 2 or games_per_pair % 2 != 0:
+        raise ValueError("games_per_pair must be even >= 2")
 
-    meta_path = Path(str(ckpt_path).replace(".ema.safetensors", ".meta.json").replace(".safetensors", ".meta.json"))
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-    net_cfg = RetaimNetConfig(
-        d_model=int(meta.get("d_model", 384)),
-        n_heads=int(meta.get("n_heads", 6)),
-        n_layers=int(meta.get("n_layers", 6)),
-        use_relu_sq=bool(meta.get("use_relu_sq", True)),
-        ffn_mult=int(meta.get("ffn_mult", 2)),
-        actor_h3_blocks=int(meta.get("actor_h3_blocks", 0)),
-        critic_h3_blocks=int(meta.get("critic_h3_blocks", 1)),
-    )
-    net = RetaimNet(net_cfg).to(device).eval()
-    sd = load_and_verify_safetensors(ckpt_path, net_cfg, device="cpu")
-    net.load_state_dict(sd, strict=True)
-    if device.type == "mps":
-        net = net.to(dtype=torch.float16)
-        net.hl_bin_centers = net.hl_bin_centers.float()
+    net, arch = load_eval_net(ckpt_path, device)
+    sv = _net_schema_version(net)
+    priv_dim = int(native.V10_PRIVILEGED_DIM) if sv == 10 else int(native.PRIVILEGED_DIM)
+    amp_dtype = torch.bfloat16 if device.type == "cuda" else None
+    is_v9 = isinstance(getattr(net, "_orig_mod", net), RetaimNetV9)
+    print(f"[Conquest] Loaded {ckpt_path} (arch={arch}, schema_version={sv}) on {device}")
 
     w_mat = np.full((n, n), 0.5, dtype=np.float64)
     pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
-    # Evaluate in batches of matchups for high GPU utilization
-    pair_batch = 16
     t0 = time.perf_counter()
-    for b_start in range(0, len(pairs), pair_batch):
-        chunk = pairs[b_start : b_start + pair_batch]
-        for _pi_idx, (i, j) in enumerate(chunk):
-            # Build 2-deck TOML inline in scratch tmp file
-            tmp_toml = Path(f"/tmp/conquest_pair_{i}_{j}.toml")
-            tmp_toml.write_text(
-                f'[[deck]]\nname = "A"\nshare_code = "{decks[i]["share_code"]}"\n\n'
-                f'[[deck]]\nname = "B"\nshare_code = "{decks[j]["share_code"]}"\n',
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        deck_tomls: list[Path] = []
+        for idx, d in enumerate(decks):
+            p = Path(tmpdir) / f"deck_{idx}.toml"
+            p.write_text(
+                f'[[deck]]\nname = "D{idx}"\nshare_code = "{d["share_code"]}"\n',
                 encoding="utf-8",
             )
-            # Use PyBatchEnv paired-seat with fixed deck assignment via eval_pair_fixed if available;
-            # otherwise fall back to deck pool filtering.
-            env = native.PyBatchEnv(games_per_pair, str(tmp_toml), None, 0.0, 0.0, seed + i * 97 + j)
-            buf, ptrs = _alloc_eval_host(games_per_pair)
+            deck_tomls.append(p)
+
+        for p_idx, (i, j) in enumerate(pairs):
+            env = native.PyBatchEnv.paired_focus_eval(
+                games_per_pair,
+                seed + i * 97 + j,
+                str(deck_tomls[i]),
+                str(deck_tomls[j]),
+                schema_version=sv,
+            )
+            buf, ptrs = _alloc_eval_host(games_per_pair, priv_dim=priv_dim)
             env.encode_all_into_ptrs(ptrs)
             finished = [False] * games_per_pair
             wins_a = 0.0
             played = 0
             chosen = torch.full((games_per_pair,), 67, dtype=torch.int64)
-            for _ in range(400):
-                if all(finished):
-                    break
+            for _ in range(512):
                 active_idx = [k for k in range(games_per_pair) if not finished[k]]
+                if not active_idx:
+                    break
+                chosen.fill_(67)
                 idx_t = torch.tensor(active_idx, dtype=torch.long)
-                obs_t = buf["obs"].index_select(0, idx_t).to(device=device, dtype=torch.float16 if device.type == "mps" else torch.float32)
+                obs_t = buf["obs"].index_select(0, idx_t).to(device)
                 tok_t = buf["tok"].index_select(0, idx_t).to(device)
                 eq_t = buf["eq"].index_select(0, idx_t).to(device)
                 msk_t = buf["mask"].index_select(0, idx_t).to(device)
-                md_t = (
-                    buf["my_deck"].index_select(0, idx_t).to(device)
-                    if isinstance(getattr(net, "_orig_mod", net), RetaimNetV9)
-                    else None
-                )
-                if md_t is not None:
-                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
-                else:
-                    lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
+                md_t = buf["my_deck"].index_select(0, idx_t).to(device) if is_v9 else None
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=device.type == "cuda"):
+                    if md_t is not None:
+                        lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
+                    else:
+                        lp_t, _ = net.forward_policy(obs_t, tok_t, eq_t, msk_t)
                 preds = lp_t.argmax(dim=-1).cpu().tolist()
                 for gi, act in zip(active_idx, preds):
-                    chosen[gi] = act
+                    chosen[gi] = int(act)
                 env.step_range_into_ptrs(0, games_per_pair, chosen.data_ptr(), True, ptrs)
                 dones = buf["dones"].tolist()
                 winners = buf["winners"].tolist()
@@ -220,17 +212,17 @@ def eval_matchup_matrix(
                     if dones[k] and not finished[k]:
                         finished[k] = True
                         played += 1
-                        if winners[k] == 0:
+                        seat_a = k % 2
+                        if winners[k] == seat_a:
                             wins_a += 1.0
                         elif winners[k] > 1:
                             wins_a += 0.5
-            tmp_toml.unlink(missing_ok=True)
-            wr = wins_a / max(1, played)
+            wr = (wins_a / played) if played > 0 else 0.5
             w_mat[i, j] = wr
             w_mat[j, i] = 1.0 - wr
-        if (b_start // pair_batch) % 2 == 0:
-            elapsed = time.perf_counter() - t0
-            print(f"[Conquest] Evaluated {min(b_start + pair_batch, len(pairs))}/{len(pairs)} pairs in {elapsed:.1f}s")
+            if (p_idx + 1) % 20 == 0 or p_idx + 1 == len(pairs):
+                elapsed = time.perf_counter() - t0
+                print(f"[Conquest] Evaluated {p_idx + 1}/{len(pairs)} pairs in {elapsed:.1f}s")
     return w_mat
 
 
@@ -366,7 +358,12 @@ def main() -> None:
     if args.matrix_json and Path(args.matrix_json).exists():
         w_mat = np.array(json.loads(Path(args.matrix_json).read_text())["w_mat"], dtype=np.float64)
     else:
-        device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+        if torch.cuda.is_available():
+            device = torch.device("cuda")
+        elif torch.backends.mps.is_available():
+            device = torch.device("mps")
+        else:
+            device = torch.device("cpu")
         w_mat = eval_matchup_matrix(Path(args.ckpt), decks, args.games_per_pair, device, args.seed)
     res = double_oracle_conquest(w_mat, decks)
     res["w_mat"] = w_mat.tolist()

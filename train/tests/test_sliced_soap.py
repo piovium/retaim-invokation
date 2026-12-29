@@ -169,6 +169,93 @@ class SlicedSoapTest(unittest.TestCase):
             diff = (pb.detach() - pr.detach()).abs().max().item()
             self.assertLess(diff, 1e-5, f"shape {tuple(pb.shape)} max_diff={diff:.2e}")
 
+    def test_zero_sync_found_inf_skip_preserves_state_and_matches_finite(self) -> None:
+        class _NoItemTensor(torch.Tensor):
+            @staticmethod
+            def __new__(cls, data: torch.Tensor):
+                return torch.Tensor._make_subclass(cls, data)
+
+            def item(self):
+                raise AssertionError("SlicedSOAP must not call .item() on found_inf")
+
+        torch.manual_seed(99)
+        base = torch.randn(24, 8, dtype=torch.float32)
+        p_ref = nn.Parameter(base.clone())
+        p_skip = nn.Parameter(base.clone())
+        opt_ref = SlicedSOAP([{"params": [p_ref], "slice_dim0": 3}], lr=1e-2, precondition_frequency=2)
+        opt_skip = SlicedSOAP([{"params": [p_skip], "slice_dim0": 3}], lr=1e-2, precondition_frequency=2)
+        self.assertTrue(getattr(opt_skip, "_step_supports_amp_scaling", False))
+
+        # Finite step with found_inf=0 must match reference bit-for-bit without calling .item().
+        g1 = torch.randn_like(base)
+        p_ref.grad = g1.clone()
+        p_skip.grad = g1.clone()
+        opt_ref.step()
+        opt_skip.step(found_inf=_NoItemTensor(torch.zeros((), dtype=torch.float32)))
+        self.assertTrue(torch.equal(p_ref.detach(), p_skip.detach()))
+
+        # Snapshot ALL device tensors (including `step`) before non-finite steps.
+        snap_p = p_skip.detach().clone()
+        snap_st = {k: v.detach().clone() for k, v in opt_skip.state[p_skip].items()}
+
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            g_bad = torch.randn_like(base)
+            g_bad[0, 0] = bad_val
+            p_skip.grad = g_bad
+            opt_skip.step(found_inf=_NoItemTensor(torch.ones((), dtype=torch.float32)))
+            self.assertTrue(torch.equal(p_skip.detach(), snap_p), f"param mutated on {bad_val}")
+            for k, old_v in snap_st.items():
+                self.assertTrue(
+                    torch.equal(opt_skip.state[p_skip][k], old_v),
+                    f"state[{k}] mutated on {bad_val}",
+                )
+
+        # Subsequent finite step must continue cleanly with all finite params/state.
+        g2 = torch.randn_like(base)
+        p_skip.grad = g2
+        opt_skip.step(found_inf=_NoItemTensor(torch.zeros((), dtype=torch.float32)))
+        self.assertTrue(torch.isfinite(p_skip.detach()).all())
+        self.assertFalse(torch.equal(p_skip.detach(), snap_p))
+        for k, v in opt_skip.state[p_skip].items():
+            self.assertTrue(torch.isfinite(v).all(), f"non-finite state[{k}] after recovery")
+
+    def test_step1_nan_skip_matches_fresh_optimizer_on_first_finite_step(self) -> None:
+        class _NoItemTensor(torch.Tensor):
+            @staticmethod
+            def __new__(cls, data: torch.Tensor):
+                return torch.Tensor._make_subclass(cls, data)
+
+            def item(self):
+                raise AssertionError("SlicedSOAP must not call .item() on found_inf")
+
+        torch.manual_seed(123)
+        base = torch.randn(24, 8, dtype=torch.float32)
+        g_real = torch.randn_like(base)
+
+        p_ref = nn.Parameter(base.clone())
+        opt_ref = SlicedSOAP([{"params": [p_ref], "slice_dim0": 3}], lr=1e-2, precondition_frequency=2)
+        p_ref.grad = g_real.clone()
+        opt_ref.step()
+
+        p_skip = nn.Parameter(base.clone())
+        opt_skip = SlicedSOAP([{"params": [p_skip], "slice_dim0": 3}], lr=1e-2, precondition_frequency=2)
+        g_bad = torch.randn_like(base)
+        g_bad[1, 2] = float("nan")
+        p_skip.grad = g_bad
+        opt_skip.step(found_inf=_NoItemTensor(torch.ones((), dtype=torch.float32)))
+        self.assertTrue(torch.equal(p_skip.detach(), base))
+        self.assertEqual(opt_skip.state[p_skip]["step"].dtype, torch.float32)
+        self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 0.0)
+
+        p_skip.grad = g_real.clone()
+        opt_skip.step(found_inf=_NoItemTensor(torch.zeros((), dtype=torch.float32)))
+        self.assertTrue(torch.equal(p_skip.detach(), p_ref.detach()))
+        for k, v_ref in opt_ref.state[p_ref].items():
+            self.assertTrue(
+                torch.equal(opt_skip.state[p_skip][k], v_ref),
+                f"mismatch on state[{k}] after skipped step 1",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
