@@ -12,6 +12,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from retaim_train.sliced_muon import SlicedMuon
 from retaim_train.sliced_soap import SlicedSOAP
 from retaim_train.spot_ops import load_optimizer_safetensors, save_optimizer_safetensors
 
@@ -255,6 +256,163 @@ class SlicedSoapTest(unittest.TestCase):
                 torch.equal(opt_skip.state[p_skip][k], v_ref),
                 f"mismatch on state[{k}] after skipped step 1",
             )
+
+    def test_persistent_slabs_share_storage_and_resume_cleanly(self) -> None:
+        torch.manual_seed(77)
+        p1 = nn.Parameter(torch.randn(16, 8))
+        p2 = nn.Parameter(torch.randn(16, 8))
+        opt = SlicedSOAP([{"params": [p1, p2], "slice_dim0": 2}], lr=1e-2, precondition_frequency=2)
+        for _ in range(2):
+            p1.grad = torch.randn_like(p1)
+            p2.grad = torch.randn_like(p2)
+            opt.step()
+
+        # Verify views share exact storage with the bucket's persistent 3D slab.
+        self.assertEqual(len(opt._slabs), 1)
+        slab = next(iter(opt._slabs.values()))
+        for key in ("exp_avg", "exp_avg_sq", "L", "QL", "R", "QR", "step"):
+            self.assertEqual(
+                opt.state[p1][key].untyped_storage().data_ptr(),
+                slab[key].untyped_storage().data_ptr(),
+                f"state[{key}] not backed by persistent slab",
+            )
+            self.assertEqual(
+                opt.state[p2][key].untyped_storage().data_ptr(),
+                slab[key].untyped_storage().data_ptr(),
+                f"state[{key}] not backed by persistent slab",
+            )
+
+        # Resume via safetensors must re-bind cleanly and match uninterrupted continuation!
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "soap_slab.opt.safetensors"
+            save_optimizer_safetensors(path, [opt])
+            p1_r = nn.Parameter(p1.detach().clone())
+            p2_r = nn.Parameter(p2.detach().clone())
+            opt_r = SlicedSOAP([{"params": [p1_r, p2_r], "slice_dim0": 2}], lr=1e-2, precondition_frequency=2)
+            load_optimizer_safetensors(path, [opt_r])
+
+            for step in range(3):
+                torch.manual_seed(900 + step)
+                g1 = torch.randn_like(p1)
+                g2 = torch.randn_like(p2)
+                p1.grad = g1.clone()
+                p2.grad = g2.clone()
+                p1_r.grad = g1.clone()
+                p2_r.grad = g2.clone()
+                opt.step()
+                opt_r.step()
+
+            self.assertTrue(torch.allclose(p1.detach(), p1_r.detach(), atol=1e-6, rtol=1e-6))
+            self.assertTrue(torch.allclose(p2.detach(), p2_r.detach(), atol=1e-6, rtol=1e-6))
+            self.assertEqual(len(opt_r._slabs), 1)
+
+    def test_cadence_resets_on_step_ptrs_mismatch_and_zero_scale_guard(self) -> None:
+        torch.manual_seed(55)
+        p = nn.Parameter(torch.randn(12, 4))
+        opt = SlicedSOAP([{"params": [p], "slice_dim0": 3}], lr=1e-2, precondition_frequency=2)
+        for _ in range(4):
+            p.grad = torch.randn_like(p)
+            opt.step()
+        self.assertEqual(opt._cadence_steps[id(p)], 4)
+
+        # Simulate replacing state dict with a reset `step=0` tensor (new data_ptr).
+        opt.state[p]["step"] = torch.zeros((), dtype=torch.float32)
+        p.grad = torch.full_like(p, float("nan"))
+        opt.grad_scale = torch.zeros((), dtype=torch.float32)
+        opt.found_inf = torch.ones((), dtype=torch.float32)
+        try:
+            opt.step()
+        finally:
+            delattr(opt, "grad_scale")
+            delattr(opt, "found_inf")
+        self.assertEqual(opt._cadence_steps[id(p)], 0)
+        self.assertTrue(torch.isfinite(p.detach()).all())
+        for k, v in opt.state[p].items():
+            self.assertTrue(torch.isfinite(v).all(), f"non-finite state[{k}] on grad_scale=0+found_inf=1")
+
+
+class SlicedMuonZeroSyncTest(unittest.TestCase):
+    def test_zero_sync_found_inf_skip_and_step1_recovery(self) -> None:
+        class _NoItemTensor(torch.Tensor):
+            @staticmethod
+            def __new__(cls, data: torch.Tensor):
+                return torch.Tensor._make_subclass(cls, data)
+
+            def item(self):
+                raise AssertionError("SlicedMuon must not call .item() on found_inf")
+
+        torch.manual_seed(321)
+        base = torch.randn(24, 8, dtype=torch.float32)
+        g_real = torch.randn_like(base)
+
+        p_ref = nn.Parameter(base.clone())
+        opt_ref = SlicedMuon([{"params": [p_ref], "slice_dim0": 3}], lr=1e-2, weight_decay=1e-2)
+        p_ref.grad = g_real.clone()
+        opt_ref.step()
+
+        p_skip = nn.Parameter(base.clone())
+        opt_skip = SlicedMuon([{"params": [p_skip], "slice_dim0": 3}], lr=1e-2, weight_decay=1e-2)
+        self.assertTrue(getattr(opt_skip, "_step_supports_amp_scaling", False))
+
+        # Step-1 NaN / Inf / -Inf must leave param, momentum_buffer, and step bit-exact unchanged!
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            g_bad = torch.randn_like(base)
+            g_bad[0, 1] = bad_val
+            p_skip.grad = g_bad
+            opt_skip.step(found_inf=_NoItemTensor(torch.ones((), dtype=torch.float32)))
+            self.assertTrue(torch.equal(p_skip.detach(), base), f"param mutated on {bad_val}")
+            self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 0.0)
+            self.assertTrue(torch.equal(opt_skip.state[p_skip]["momentum_buffer"], torch.zeros_like(base)))
+
+        # First finite step must match a fresh optimizer bit-for-bit!
+        p_skip.grad = g_real.clone()
+        opt_skip.step(found_inf=_NoItemTensor(torch.zeros((), dtype=torch.float32)))
+        self.assertTrue(torch.equal(p_skip.detach(), p_ref.detach()))
+        self.assertTrue(
+            torch.equal(
+                opt_skip.state[p_skip]["momentum_buffer"],
+                opt_ref.state[p_ref]["momentum_buffer"],
+            )
+        )
+        self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 1.0)
+
+        # Mid-run NaN skip must preserve exact non-zero momentum & params.
+        snap_p = p_skip.detach().clone()
+        snap_buf = opt_skip.state[p_skip]["momentum_buffer"].detach().clone()
+        g_bad2 = torch.randn_like(base)
+        g_bad2[2, 3] = float("nan")
+        p_skip.grad = g_bad2
+        opt_skip.step(found_inf=_NoItemTensor(torch.ones((), dtype=torch.float32)))
+        self.assertTrue(torch.equal(p_skip.detach(), snap_p))
+        self.assertTrue(torch.equal(opt_skip.state[p_skip]["momentum_buffer"], snap_buf))
+        self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 1.0)
+
+        # Subsequent finite step with grad_scale=2.0 stays finite and updates cleanly.
+        p_skip.grad = torch.randn_like(base) * 2.0
+        opt_skip.grad_scale = _NoItemTensor(torch.tensor(2.0, dtype=torch.float32))
+        opt_skip.found_inf = _NoItemTensor(torch.zeros((), dtype=torch.float32))
+        try:
+            opt_skip.step()
+        finally:
+            delattr(opt_skip, "grad_scale")
+            delattr(opt_skip, "found_inf")
+        self.assertTrue(torch.isfinite(p_skip.detach()).all())
+        self.assertFalse(torch.equal(p_skip.detach(), snap_p))
+        self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 2.0)
+
+        # Zero grad_scale + found_inf=1 must not emit 0/0 = NaN.
+        snap_p2 = p_skip.detach().clone()
+        p_skip.grad = torch.zeros_like(p_skip)
+        opt_skip.grad_scale = _NoItemTensor(torch.zeros((), dtype=torch.float32))
+        opt_skip.found_inf = _NoItemTensor(torch.ones((), dtype=torch.float32))
+        try:
+            opt_skip.step()
+        finally:
+            delattr(opt_skip, "grad_scale")
+            delattr(opt_skip, "found_inf")
+        self.assertTrue(torch.equal(p_skip.detach(), snap_p2))
+        self.assertTrue(torch.isfinite(opt_skip.state[p_skip]["momentum_buffer"]).all())
+        self.assertEqual(float(opt_skip.state[p_skip]["step"].item()), 2.0)
 
 
 if __name__ == "__main__":

@@ -112,6 +112,19 @@ _V9_DEEP_L8_SCHEDULE: tuple[tuple[bool, bool], ...] = (
     (False, True),   # L7 [SF]
 )
 
+_V9_DEEP_L10_SCHEDULE: tuple[tuple[bool, bool], ...] = (
+    (True, True),    # L0 [CSF]
+    (False, False),  # L1 [F]
+    (False, True),   # L2 [SF]
+    (True, False),   # L3 [CF]
+    (False, True),   # L4 [SF]
+    (False, False),  # L5 [F]
+    (False, True),   # L6 [SF]
+    (True, False),   # L7 [CF]
+    (False, False),  # L8 [F]
+    (False, True),   # L9 [SF]
+)
+
 _TRAIN_ONLY_EXPORT_PREFIXES = (
     "gts_encoder.",
     "critic_opp_hand_",
@@ -124,10 +137,13 @@ _TRAIN_ONLY_EXPORT_PREFIXES = (
 
 
 def layer_schedule_v9(layer: int, n_layers: int) -> tuple[bool, bool]:
-    """Explicit `3C+4S+8F` schedule for `L=8`; falls back to `Alt-A1-Fixed` (`2C`) otherwise.
+    """Explicit `3C+4S+8F` schedule for `L=8` and `3C+5S+10F` for `L=10`;
+    falls back to `Alt-A1-Fixed` (`2C`) otherwise.
     Any new non-8 `L` arm MUST be updated in lockstep in Burn and Metal `layer_schedule_v9`."""
     if n_layers == 8:
         return _V9_DEEP_L8_SCHEDULE[layer]
+    if n_layers == 10:
+        return _V9_DEEP_L10_SCHEDULE[layer]
     return layer_schedule(layer, n_layers)
 
 

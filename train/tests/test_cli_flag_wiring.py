@@ -7,7 +7,8 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from retaim_train.train import _build_net_cfg, preset_config
+from retaim_train.model_v9 import layer_schedule_v9
+from retaim_train.train import TrainConfig, _build_net_cfg, preset_config, validate_train_cfg
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_PY = REPO_ROOT / "train" / "retaim_train" / "train.py"
@@ -68,8 +69,56 @@ class TestCliFlagWiring(unittest.TestCase):
             "--r0-deck-compiler",
             "--adt-modes",
             "--simple-deck-pool",
+            "--max-precond-dim",
+            "--gpu-deferred-mc",
+            "--def-mc-max-pending",
+            "--compile-mode",
+            "--active-pfsp-opps",
+            "--select-ent-floor",
+            "--select-ent-target-ratio",
+            "--deck-temp-alpha",
+            "--min-char-card-floor",
+            "--cross-slice-sharp-prob",
         ):
             self.assertIn(f'"{flag}"', train_src, f"missing CLI flag {flag} in train.py")
+
+    def test_v12_probe_flags_validate_via_train_cfg(self) -> None:
+        # Defaults match baseline bit-for-bit and pass validation
+        validate_train_cfg(TrainConfig())
+        # Valid non-default values pass
+        validate_train_cfg(
+            TrainConfig(
+                active_pfsp_opps=4,
+                select_ent_floor=0.02,
+                select_ent_target_ratio=0.5,
+                deck_temp_alpha=0.7,
+                min_char_card_floor=True,
+                cross_slice_sharp_prob=0.15,
+            )
+        )
+        # Out-of-range values fail closed via V12ProbeConfig.validate()
+        with self.assertRaisesRegex(ValueError, "active_opps"):
+            validate_train_cfg(TrainConfig(active_pfsp_opps=5))
+        with self.assertRaisesRegex(ValueError, "select_ent_floor"):
+            validate_train_cfg(TrainConfig(select_ent_floor=-0.01))
+        with self.assertRaisesRegex(ValueError, "select_ent_target_ratio"):
+            validate_train_cfg(TrainConfig(select_ent_target_ratio=1.5))
+        with self.assertRaisesRegex(ValueError, "deck_temp_alpha"):
+            validate_train_cfg(TrainConfig(deck_temp_alpha=-0.1))
+        with self.assertRaisesRegex(ValueError, "cross_slice_sharp_prob"):
+            validate_train_cfg(TrainConfig(cross_slice_sharp_prob=1.2))
+
+    def test_zero_sync_skip_includes_sliced_muon(self) -> None:
+        train_src = TRAIN_PY.read_text(encoding="utf-8")
+        self.assertIn('cfg.optimizer in ("adamw", "sliced-soap", "sliced-muon")', train_src)
+
+    def test_v9_deep_l10_schedule_explicit(self) -> None:
+        sched = [layer_schedule_v9(i, 10) for i in range(10)]
+        self.assertEqual(len(sched), 10)
+        self.assertEqual(sched[0], (True, True))
+        self.assertEqual(sched[-1], (False, True))
+        self.assertEqual(sum(1 for c, _ in sched if c), 3)
+        self.assertEqual(sum(1 for _, s in sched if s), 5)
 
 
 if __name__ == "__main__":

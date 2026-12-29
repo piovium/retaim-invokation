@@ -8,7 +8,8 @@ import unittest
 
 import torch
 
-from retaim_train.deferred_mc import DeferredMcBuffer
+from retaim_train.deferred_mc import DeferredMcBuffer, GpuDeferredMcBuffer
+from retaim_train.train import TrainConfig, validate_train_cfg
 
 
 def _make_rollout(t: int, n: int, offset: float = 0.0) -> tuple[torch.Tensor, ...]:
@@ -163,6 +164,148 @@ class TestDeferredMcBuffer(unittest.TestCase):
         self.assertEqual(s5["dropped_ready_steps"], 6)  # 6-step chunk evicted to satisfy cap=3
         self.assertEqual(rbuf.dropped_ready_steps, 6)
         self.assertEqual(s5["ready_steps"], 0)
+
+
+class TestGpuDeferredMcBuffer(unittest.TestCase):
+    def test_exact_parity_with_cpu_buffer_multi_rollout_and_dual_mask(self) -> None:
+        cpu_buf = DeferredMcBuffer(num_envs=3, max_pending_per_env=64, max_ready_cap=64)
+        gpu_buf = GpuDeferredMcBuffer(
+            num_envs=3, max_pending_per_env=64, max_ready_cap=64, device="cpu"
+        )
+        valid_all = torch.ones((4, 3), dtype=torch.float32)
+
+        def _check_step(
+            o: torch.Tensor,
+            t: torch.Tensor,
+            e: torch.Tensor,
+            p: torch.Tensor,
+            a: torch.Tensor,
+            keep: torch.Tensor,
+            d: torch.Tensor,
+            w: torch.Tensor,
+            *,
+            valid_env_mask: torch.Tensor | None = None,
+            md: torch.Tensor | None = None,
+            oh: torch.Tensor | None = None,
+            msk: torch.Tensor | None = None,
+        ) -> None:
+            g_c, r_c, s_c = cpu_buf.ingest_rollout(
+                o, t, e, p, a, keep, d, w,
+                valid_env_mask=valid_env_mask, my_deck=md, opp_hand=oh, mask=msk,
+            )
+            g_g, r_g, s_g = gpu_buf.ingest_rollout(
+                o, t, e, p, a, keep, d, w,
+                valid_env_mask=valid_env_mask, my_deck=md, opp_hand=oh, mask=msk,
+            )
+            self.assertTrue(torch.equal(g_c, g_g))
+            self.assertEqual(s_c, s_g)
+            if r_c is None:
+                self.assertIsNone(r_g)
+            else:
+                assert r_g is not None
+                self.assertEqual(set(r_c.keys()), set(r_g.keys()))
+                for k in r_c:
+                    self.assertTrue(torch.equal(r_c[k], r_g[k]), f"mismatch on key {k}")
+
+        # Rollout 1: interleaved learner mask across all 3 envs with optional tensors
+        o1, t1, e1, p1, a1, _, d1, w1 = _make_rollout(4, 3, offset=0.0)
+        md1 = torch.arange(4 * 3 * 3, dtype=torch.int32).view(4, 3, 3)
+        oh1 = torch.arange(4 * 3 * 2, dtype=torch.int32).view(4, 3, 2)
+        msk1 = (torch.arange(4 * 3 * 5) % 2 == 0).view(4, 3, 5)
+        lm1 = torch.tensor(
+            [[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]]
+        )
+        _check_step(o1, t1, e1, p1, a1, lm1, d1, w1, valid_env_mask=valid_all, md=md1, oh=oh1, msk=msk1)
+
+        # Rollout 2: env 0 wins (seat 0) at t=1 (where lm==0), env 1 draws at t=2, env 2 continues
+        o2, t2, e2, p2, a2, _, d2, w2 = _make_rollout(4, 3, offset=100.0)
+        md2 = md1 + 100
+        oh2 = oh1 + 100
+        msk2 = ~msk1
+        lm2 = torch.zeros((4, 3), dtype=torch.float32)
+        lm2[3, 2] = 1.0
+        d2[1, 0] = 1
+        w2[1, 0] = 0
+        d2[2, 1] = 1
+        w2[2, 1] = 255
+        _check_step(o2, t2, e2, p2, a2, lm2, d2, w2, valid_env_mask=valid_all, md=md2, oh=oh2, msk=msk2)
+
+        # Rollout 3: env 2 wins (seat 1) at t=0, draining its buffered tail across rollouts 1+2
+        o3, t3, e3, p3, a3, _, d3, w3 = _make_rollout(4, 3, offset=200.0)
+        d3[0, 2] = 1
+        w3[0, 2] = 1
+        _check_step(o3, t3, e3, p3, a3, torch.ones((4, 3)), d3, w3, valid_env_mask=valid_all, md=md2 + 100, oh=oh2 + 100, msk=msk1)
+
+        # Rollout 4: PFSP switch drops stale pending env
+        o4, t4, e4, p4, a4, sp4, d4, w4 = _make_rollout(4, 3, offset=300.0)
+        sp4[:, 0] = 0.0
+        _check_step(o4, t4, e4, p4, a4, sp4, d4, w4, md=md2 + 200, oh=oh2 + 200, msk=msk2)
+        o5, t5, e5, p5, a5, sp5, d5, w5 = _make_rollout(4, 3, offset=400.0)
+        sp5[:, :] = 0.0
+        _check_step(o5, t5, e5, p5, a5, sp5, d5, w5, md=md2 + 300, oh=oh2 + 300, msk=msk1)
+
+    def test_ring_eviction_and_wraparound_counters(self) -> None:
+        buf = GpuDeferredMcBuffer(num_envs=1, max_pending_per_env=6, max_ready_cap=5, device="cpu")
+        o1, t1, e1, p1, a1, sp1, d1, w1 = _make_rollout(4, 1, offset=0.0)
+        _, _, s1 = buf.ingest_rollout(o1, t1, e1, p1, a1, sp1, d1, w1)
+        self.assertEqual(s1["pending_steps"], 4)
+        self.assertEqual(s1["dropped_pending_steps"], 0)
+
+        # Exceed pending cap=6 with 4 more steps -> FIFO drops oldest 2 steps, keeps newest 6
+        o2, t2, e2, p2, a2, sp2, d2, w2 = _make_rollout(4, 1, offset=10.0)
+        _, _, s2 = buf.ingest_rollout(o2, t2, e2, p2, a2, sp2, d2, w2)
+        self.assertEqual(s2["pending_steps"], 6)
+        self.assertEqual(s2["dropped_pending_steps"], 2)
+        self.assertEqual(buf.dropped_pending_steps, 2)
+
+        # Resolve 6 pending into ready cap=5 -> drops 1 oldest ready step, drains 2 (`T*N=2`)
+        o3, t3, e3, p3, a3, sp3, d3, w3 = _make_rollout(2, 1, offset=20.0)
+        d3[0, 0] = 1
+        w3[0, 0] = 0
+        _, r3, s3 = buf.ingest_rollout(o3, t3, e3, p3, a3, sp3, d3, w3)
+        assert r3 is not None
+        self.assertEqual(s3["dropped_ready_steps"], 1)
+        self.assertEqual(buf.dropped_ready_steps, 1)
+        self.assertEqual(s3["deferred_drained"], 2)
+        self.assertEqual(s3["ready_steps"], 3)
+        # Oldest kept step after dropping 2 pending (0, 1) + 1 ready (2) is obs=3.0, then obs=10.0!
+        self.assertEqual(r3["obs"].squeeze(-1).tolist(), [3.0, 10.0])
+
+        # Drain remaining 3 (wraparound exercise)
+        o4, t4, e4, p4, a4, sp4, d4, w4 = _make_rollout(4, 1, offset=30.0)
+        _, r4, s4 = buf.ingest_rollout(o4, t4, e4, p4, a4, sp4, d4, w4)
+        assert r4 is not None
+        self.assertEqual(s4["deferred_drained"], 3)
+        self.assertEqual(s4["ready_steps"], 0)
+        self.assertEqual(r4["obs"].squeeze(-1).tolist(), [11.0, 12.0, 13.0])
+
+    def test_hard_oom_guard_rejects_4096_and_32768(self) -> None:
+        with self.assertRaisesRegex(ValueError, "gpu_deferred_mc=True"):
+            validate_train_cfg(
+                TrainConfig(
+                    deferred_mc_value=True,
+                    gpu_deferred_mc=True,
+                    num_envs=4096,
+                    minibatch_size=32768,
+                )
+            )
+        # Safe configurations remain valid
+        validate_train_cfg(
+            TrainConfig(
+                deferred_mc_value=True,
+                gpu_deferred_mc=True,
+                num_envs=2048,
+                minibatch_size=16384,
+            )
+        )
+        validate_train_cfg(
+            TrainConfig(
+                deferred_mc_value=True,
+                gpu_deferred_mc=False,
+                num_envs=4096,
+                minibatch_size=32768,
+            )
+        )
 
 
 if __name__ == "__main__":

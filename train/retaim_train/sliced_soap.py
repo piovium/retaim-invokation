@@ -89,6 +89,91 @@ class SlicedSOAP(torch.optim.Optimizer):
         }
         super().__init__(params, defaults)
         self._cadence_steps: dict[int, int] = {}
+        self._slabs: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    def _ensure_bucket_slab(
+        self,
+        bkey: tuple[Any, ...],
+        entries: list[tuple[torch.nn.Parameter, dict[str, Any], int]],
+    ) -> dict[str, Any]:
+        """Ensure a persistent contiguous 3D slab exists for `bkey` and bind views in `self.state[p]`."""
+        _group_idx, dev, rows, cols, precond_l, precond_r = bkey
+        sig = tuple(id(p) for p, _, _ in entries)
+        slab = self._slabs.get(bkey)
+        reset_cadence = False
+        if slab is not None and slab["sig"] == sig:
+            bound_ptrs = tuple(st["exp_avg"].data_ptr() for _, st, _ in entries)
+            step_ptrs = tuple(st["step"].data_ptr() for _, st, _ in entries)
+            if bound_ptrs == slab["bound_ptrs"] and step_ptrs == slab["step_ptrs"]:
+                return slab
+            if step_ptrs != slab["step_ptrs"]:
+                reset_cadence = True
+
+        total_slices = sum(ns for _, _, ns in entries)
+        n_entries = len(entries)
+        m_slab = torch.empty((total_slices, rows, cols), dtype=torch.float32, device=dev)
+        v_slab = torch.empty((total_slices, rows, cols), dtype=torch.float32, device=dev)
+        step_slab = torch.empty((n_entries,), dtype=torch.float32, device=dev)
+        l_slab = (
+            torch.empty((total_slices, rows, rows), dtype=torch.float32, device=dev)
+            if precond_l
+            else None
+        )
+        ql_slab = (
+            torch.empty((total_slices, rows, rows), dtype=torch.float32, device=dev)
+            if precond_l
+            else None
+        )
+        r_slab = (
+            torch.empty((total_slices, cols, cols), dtype=torch.float32, device=dev)
+            if precond_r
+            else None
+        )
+        qr_slab = (
+            torch.empty((total_slices, cols, cols), dtype=torch.float32, device=dev)
+            if precond_r
+            else None
+        )
+
+        slice_to_param: list[int] = []
+        off = 0
+        for idx, (p, st, ns) in enumerate(entries):
+            m_slab[off : off + ns].copy_(st["exp_avg"].to(device=dev, dtype=torch.float32))
+            v_slab[off : off + ns].copy_(st["exp_avg_sq"].to(device=dev, dtype=torch.float32))
+            st["exp_avg"] = m_slab[off : off + ns]
+            st["exp_avg_sq"] = v_slab[off : off + ns]
+            step_slab[idx].copy_(st["step"].to(device=dev, dtype=torch.float32))
+            st["step"] = step_slab[idx]
+            if reset_cadence:
+                self._cadence_steps[id(p)] = int(st["step"].item())
+            if l_slab is not None and ql_slab is not None:
+                l_slab[off : off + ns].copy_(st["L"].to(device=dev, dtype=torch.float32))
+                ql_slab[off : off + ns].copy_(st["QL"].to(device=dev, dtype=torch.float32))
+                st["L"] = l_slab[off : off + ns]
+                st["QL"] = ql_slab[off : off + ns]
+            if r_slab is not None and qr_slab is not None:
+                r_slab[off : off + ns].copy_(st["R"].to(device=dev, dtype=torch.float32))
+                qr_slab[off : off + ns].copy_(st["QR"].to(device=dev, dtype=torch.float32))
+                st["R"] = r_slab[off : off + ns]
+                st["QR"] = qr_slab[off : off + ns]
+            slice_to_param.extend([idx] * ns)
+            off += ns
+
+        slab = {
+            "sig": sig,
+            "bound_ptrs": tuple(st["exp_avg"].data_ptr() for _, st, _ in entries),
+            "step_ptrs": tuple(st["step"].data_ptr() for _, st, _ in entries),
+            "exp_avg": m_slab,
+            "exp_avg_sq": v_slab,
+            "step": step_slab,
+            "L": l_slab,
+            "QL": ql_slab,
+            "R": r_slab,
+            "QR": qr_slab,
+            "slice_to_param": torch.tensor(slice_to_param, dtype=torch.long, device=dev),
+        }
+        self._slabs[bkey] = slab
+        return slab
 
     @torch.no_grad()
     def step(self, closure=None, found_inf: torch.Tensor | None = None):
@@ -127,14 +212,16 @@ class SlicedSOAP(torch.optim.Optimizer):
         shape_buckets: dict[tuple[Any, ...], list[tuple[torch.nn.Parameter, dict[str, Any], int]]] = (
             defaultdict(list)
         )
-        # Level-2 square-D refresh queues: `(device, D, qr_now)` -> list of `(stat, prev_q, target_state, key)`
-        refresh_queues: dict[tuple[Any, ...], list[tuple[torch.Tensor, torch.Tensor, dict[str, Any], str]]] = (
+        # Per-bucket refresh decision cache to enable whole-slab Level-2 batching
+        bucket_refresh_meta: dict[tuple[Any, ...], list[tuple[bool, bool, int, int]]] = defaultdict(list)
+        # Level-2 square-D refresh queues: `(device, D, qr_now)` -> list of `(stat_view, q_view)`
+        refresh_queues: dict[tuple[Any, ...], list[tuple[torch.Tensor, torch.Tensor]]] = (
             defaultdict(list)
         )
-        # Cache stacked Kronecker tensors per shape bucket to avoid re-stacking in Phase 3
-        bucket_data: dict[tuple[Any, ...], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = {}
+        bucket_grads: dict[tuple[Any, ...], torch.Tensor] = {}
+        bucket_slabs: dict[tuple[Any, ...], dict[str, Any]] = {}
 
-        # Phase 1: Init missing states, update device-side step, group into Level-1 buckets
+        # Phase 1: Init missing states, update cadence, group into Level-1 buckets
         for group_idx, group in enumerate(self.param_groups):
             freq: int = group["precondition_frequency"]
             max_dim: int = group["max_precond_dim"]
@@ -197,13 +284,6 @@ class SlicedSOAP(torch.optim.Optimizer):
                 cadence = self._cadence_steps[pid] + 1
                 self._cadence_steps[pid] = cadence
 
-                skip_b = _get_skip(p.device)
-                if skip_b is not None:
-                    inc = (~skip_b.reshape(())).to(dtype=torch.float32)
-                    state["step"].add_(inc)
-                else:
-                    state["step"].add_(1.0)
-
                 bkey = (group_idx, p.device, rows, cols, precond_l, precond_r)
                 shape_buckets[bkey].append((p, state, n_slices))
 
@@ -220,73 +300,101 @@ class SlicedSOAP(torch.optim.Optimizer):
                     do_refresh = False
                     qr_now = False
 
-                if do_refresh:
-                    if precond_l:
-                        refresh_queues[(p.device, rows, qr_now)].append(
-                            (state["L"], state["QL"], state, "QL")
-                        )
-                    if precond_r:
-                        refresh_queues[(p.device, cols, qr_now)].append(
-                            (state["R"], state["QR"], state, "QR")
-                        )
+                prev_off = (
+                    sum(m[2] for m in bucket_refresh_meta[bkey]) if bkey in bucket_refresh_meta else 0
+                )
+                bucket_refresh_meta[bkey].append((do_refresh, qr_now, n_slices, prev_off))
 
-        # Phase 1b: Level-1 batched Kronecker EMA updates per shape bucket
+        # Phase 1b: Ensure persistent 3D slabs, update steps & Kronecker EMA in-place
         for bkey, entries in shape_buckets.items():
             group_idx, dev, rows, cols, precond_l, precond_r = bkey
             shampoo_beta: float = self.param_groups[group_idx]["shampoo_beta"]
             skip_b = _get_skip(dev)
             scale_b = _get_scale(dev)
+            slab = self._ensure_bucket_slab(bkey, entries)
+            bucket_slabs[bkey] = slab
+
+            step_slab: torch.Tensor = slab["step"]
+            if skip_b is not None:
+                inc = (~skip_b.reshape(())).to(dtype=torch.float32)
+                step_slab.add_(inc)
+            else:
+                step_slab.add_(1.0)
+
             g_cat = torch.cat([p.grad.float().view(ns, rows, cols) for p, _, ns in entries], dim=0)
             if skip_b is not None:
                 # Zero out gradients on non-finite step BEFORE any matmul/QR/eigh so
                 # `NaN * 0` never leaks into Kronecker factors or triggers cusolver errors.
                 g_cat = torch.where(skip_b, torch.zeros_like(g_cat), g_cat)
             if scale_b is not None:
-                g_cat = g_cat / scale_b
-            m_cat = torch.cat([st["exp_avg"] for _, st, _ in entries], dim=0)
-            v_cat = torch.cat([st["exp_avg_sq"] for _, st, _ in entries], dim=0)
+                if skip_b is not None:
+                    safe_scale = torch.where(skip_b.reshape(()), torch.ones_like(scale_b), scale_b)
+                    g_cat = torch.where(skip_b, g_cat, g_cat / safe_scale)
+                else:
+                    g_cat = g_cat / scale_b
+            bucket_grads[bkey] = g_cat
 
-            l_cat: torch.Tensor | None = None
-            r_cat: torch.Tensor | None = None
-            if precond_l:
-                l_cat = torch.cat([st["L"] for _, st, _ in entries], dim=0)
+            l_slab: torch.Tensor | None = slab["L"]
+            ql_slab: torch.Tensor | None = slab["QL"]
+            r_slab: torch.Tensor | None = slab["R"]
+            qr_slab: torch.Tensor | None = slab["QR"]
+            if precond_l and l_slab is not None:
                 if skip_b is not None:
-                    l_new = torch.lerp(l_cat, torch.bmm(g_cat, g_cat.mT), 1.0 - shampoo_beta)
-                    l_cat = torch.where(skip_b, l_cat, l_new)
+                    l_new = torch.lerp(l_slab, torch.bmm(g_cat, g_cat.mT), 1.0 - shampoo_beta)
+                    l_slab.copy_(torch.where(skip_b, l_slab, l_new))
                 else:
-                    l_cat.lerp_(torch.bmm(g_cat, g_cat.mT), 1.0 - shampoo_beta)
-                off = 0
-                for _, st, ns in entries:
-                    st["L"].copy_(l_cat[off : off + ns])
-                    off += ns
-            if precond_r:
-                r_cat = torch.cat([st["R"] for _, st, _ in entries], dim=0)
+                    l_slab.lerp_(torch.bmm(g_cat, g_cat.mT), 1.0 - shampoo_beta)
+            if precond_r and r_slab is not None:
                 if skip_b is not None:
-                    r_new = torch.lerp(r_cat, torch.bmm(g_cat.mT, g_cat), 1.0 - shampoo_beta)
-                    r_cat = torch.where(skip_b, r_cat, r_new)
+                    r_new = torch.lerp(r_slab, torch.bmm(g_cat.mT, g_cat), 1.0 - shampoo_beta)
+                    r_slab.copy_(torch.where(skip_b, r_slab, r_new))
                 else:
-                    r_cat.lerp_(torch.bmm(g_cat.mT, g_cat), 1.0 - shampoo_beta)
-                off = 0
-                for _, st, ns in entries:
-                    st["R"].copy_(r_cat[off : off + ns])
-                    off += ns
-            bucket_data[bkey] = (g_cat, m_cat, v_cat, l_cat, r_cat)
+                    r_slab.lerp_(torch.bmm(g_cat.mT, g_cat), 1.0 - shampoo_beta)
+
+            rmeta = bucket_refresh_meta[bkey]
+            all_same = all(r[0] == rmeta[0][0] and r[1] == rmeta[0][1] for r in rmeta)
+            if all_same:
+                do_r, qr_r, _, _ = rmeta[0]
+                if do_r:
+                    if precond_l and l_slab is not None and ql_slab is not None:
+                        refresh_queues[(dev, rows, qr_r)].append((l_slab, ql_slab))
+                    if precond_r and r_slab is not None and qr_slab is not None:
+                        refresh_queues[(dev, cols, qr_r)].append((r_slab, qr_slab))
+            else:
+                for do_r, qr_r, ns, off in rmeta:
+                    if do_r:
+                        if precond_l and l_slab is not None and ql_slab is not None:
+                            refresh_queues[(dev, rows, qr_r)].append(
+                                (l_slab[off : off + ns], ql_slab[off : off + ns])
+                            )
+                        if precond_r and r_slab is not None and qr_slab is not None:
+                            refresh_queues[(dev, cols, qr_r)].append(
+                                (r_slab[off : off + ns], qr_slab[off : off + ns])
+                            )
 
         # Phase 2: Level-2 square-D batched eigenbasis refresh across ALL buckets
         for (dev, _dim_d, qr_now), items in refresh_queues.items():
             skip_b = _get_skip(dev)
-            stat_cat = torch.cat([s for s, _, _, _ in items], dim=0)
-            q_cat = torch.cat([q for _, q, _, _ in items], dim=0)
-            q_new_cat = _refresh_eigenbasis(stat_cat, q_cat, use_qr=qr_now)
-            if skip_b is not None:
-                q_new_cat = torch.where(skip_b, q_cat, q_new_cat)
-            off = 0
-            for _s, q_prev, st, key in items:
-                ns = q_prev.shape[0]
-                st[key].copy_(q_new_cat[off : off + ns])
-                off += ns
+            if len(items) == 1:
+                stat_s, q_s = items[0]
+                q_new = _refresh_eigenbasis(stat_s, q_s, use_qr=qr_now)
+                if skip_b is not None:
+                    q_s.copy_(torch.where(skip_b, q_s, q_new))
+                else:
+                    q_s.copy_(q_new)
+            else:
+                stat_cat = torch.cat([s for s, _ in items], dim=0)
+                q_cat = torch.cat([q for _, q in items], dim=0)
+                q_new_cat = _refresh_eigenbasis(stat_cat, q_cat, use_qr=qr_now)
+                if skip_b is not None:
+                    q_new_cat = torch.where(skip_b, q_cat, q_new_cat)
+                off = 0
+                for _s, q_view in items:
+                    ns = q_view.shape[0]
+                    q_view.copy_(q_new_cat[off : off + ns])
+                    off += ns
 
-        # Phase 3: Level-1 batched eigenbasis rotation, AdamW step, and scatter back
+        # Phase 3: Level-1 batched eigenbasis rotation, AdamW step on persistent slabs, weight update
         for bkey, entries in shape_buckets.items():
             group_idx, dev, _rows, _cols, precond_l, precond_r = bkey
             group = self.param_groups[group_idx]
@@ -296,54 +404,55 @@ class SlicedSOAP(torch.optim.Optimizer):
             weight_decay: float = group["weight_decay"]
             skip_b = _get_skip(dev)
 
-            g_cat, m_cat, v_cat, _, _ = bucket_data[bkey]
-            if skip_b is not None:
-                m_new = torch.lerp(m_cat, g_cat, 1.0 - beta1)
-                m_cat = torch.where(skip_b, m_cat, m_new)
-            else:
-                m_cat.lerp_(g_cat, 1.0 - beta1)
-            g_rot = g_cat
-            m_rot = m_cat
+            slab = bucket_slabs[bkey]
+            g_cat = bucket_grads[bkey]
+            m_slab: torch.Tensor = slab["exp_avg"]
+            v_slab: torch.Tensor = slab["exp_avg_sq"]
+            ql_slab: torch.Tensor | None = slab["QL"]
+            qr_slab: torch.Tensor | None = slab["QR"]
 
-            ql_cat: torch.Tensor | None = None
-            qr_cat: torch.Tensor | None = None
-            if precond_l:
-                ql_cat = torch.cat([st["QL"] for _, st, _ in entries], dim=0)
-                ql_t = ql_cat.mT
+            if skip_b is not None:
+                m_new = torch.lerp(m_slab, g_cat, 1.0 - beta1)
+                m_slab.copy_(torch.where(skip_b, m_slab, m_new))
+            else:
+                m_slab.lerp_(g_cat, 1.0 - beta1)
+            g_rot = g_cat
+            m_rot = m_slab
+
+            if precond_l and ql_slab is not None:
+                ql_t = ql_slab.mT
                 g_rot = torch.bmm(ql_t, g_rot)
                 m_rot = torch.bmm(ql_t, m_rot)
-            if precond_r:
-                qr_cat = torch.cat([st["QR"] for _, st, _ in entries], dim=0)
-                g_rot = torch.bmm(g_rot, qr_cat)
-                m_rot = torch.bmm(m_rot, qr_cat)
+            if precond_r and qr_slab is not None:
+                g_rot = torch.bmm(g_rot, qr_slab)
+                m_rot = torch.bmm(m_rot, qr_slab)
 
             if skip_b is not None:
-                v_new = torch.lerp(v_cat, g_rot.square(), 1.0 - beta2)
-                v_cat = torch.where(skip_b, v_cat, v_new)
+                v_new = torch.lerp(v_slab, g_rot.square(), 1.0 - beta2)
+                v_slab.copy_(torch.where(skip_b, v_slab, v_new))
             else:
-                v_cat.lerp_(g_rot.square(), 1.0 - beta2)
+                v_slab.lerp_(g_rot.square(), 1.0 - beta2)
 
             # Zero-sync device-side bias correction (supports mixed step counts & skipped step 1).
             step_vec = (
-                torch.cat([st["step"].reshape(1).expand(ns) for _, st, ns in entries], dim=0)
+                slab["step"]
+                .index_select(0, slab["slice_to_param"])
                 .clamp_min(1.0)
                 .view(-1, 1, 1)
             )
             bc1 = 1.0 - (beta1**step_vec)
             bc2 = 1.0 - (beta2**step_vec)
-            u_rot = (m_rot / bc1) / ((v_cat / bc2).sqrt() + eps)
+            u_rot = (m_rot / bc1) / ((v_slab / bc2).sqrt() + eps)
 
             u_cat = u_rot
-            if ql_cat is not None:
-                u_cat = torch.bmm(ql_cat, u_cat)
-            if qr_cat is not None:
-                u_cat = torch.bmm(u_cat, qr_cat.mT)
+            if precond_l and ql_slab is not None:
+                u_cat = torch.bmm(ql_slab, u_cat)
+            if precond_r and qr_slab is not None:
+                u_cat = torch.bmm(u_cat, qr_slab.mT)
 
             skip_p = skip_b.reshape(1, 1) if skip_b is not None else None
             off = 0
-            for p, st, ns in entries:
-                st["exp_avg"].copy_(m_cat[off : off + ns])
-                st["exp_avg_sq"].copy_(v_cat[off : off + ns])
+            for p, _st, ns in entries:
                 u_slice = u_cat[off : off + ns]
                 if skip_p is not None:
                     p_new = p.mul(1.0 - lr * weight_decay) if weight_decay != 0.0 else p

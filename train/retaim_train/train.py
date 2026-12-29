@@ -42,7 +42,7 @@ from torch import nn
 
 from . import _retaim_native as native
 from .cuda_arena import load_eval_net, measure_on_policy_1ply_markout
-from .deferred_mc import DeferredMcBuffer
+from .deferred_mc import DeferredMcBuffer, GpuDeferredMcBuffer
 from .eval import (
     evaluate_focus_vs_pool,
     evaluate_generalization_suite,
@@ -50,7 +50,13 @@ from .eval import (
     evaluate_pool_detailed,
 )
 from .gts_ir_net import GtsIrNet, load_gts_encoder_sidecar
-from .health_gate import HealthGateConfig, HealthGateState, check_trunk_rms_ratio, preflight_ratio_probe
+from .health_gate import (
+    HealthGateConfig,
+    HealthGateState,
+    RedoDeadFfnMonitor,
+    check_trunk_rms_ratio,
+    preflight_ratio_probe,
+)
 from .model import (
     ACTION_SPACE_SIZE,
     ACTOR_OBS_DIM,
@@ -110,6 +116,11 @@ from .spot_ops import (
     SpotPreemptionWatcher,
     load_optimizer_safetensors,
     save_optimizer_safetensors,
+)
+from .v12_probes import (
+    MultiSlotPfspManager,
+    V12ProbeConfig,
+    select_card_entropy_floor_loss,
 )
 
 PPO_TARGET_KL = 0.025
@@ -556,6 +567,8 @@ class TrainConfig:
     pwin_z_weight: float = 0.50
     use_critic_opp_hand: bool = False
     deferred_mc_value: bool = False
+    gpu_deferred_mc: bool | None = None  # None = auto (ON on CUDA when num_envs <= 2048)
+    def_mc_max_pending: int = 256
     frozen_opp_path: str | None = None
     frozen_opp_ratio: float = 1.0
     hp_shaping: float = 0.015
@@ -573,6 +586,7 @@ class TrainConfig:
     optimizer: str = "adamw"  # "adamw" | "muon" | "sliced-muon" | "sliced-soap"
     muon_momentum: float = 0.95
     soap_freq: int = 10
+    max_precond_dim: int = 0  # 0 = cfg.d_model
     weight_decay: float = 1e-4
     warmup_updates: int = 25
     muon_include_qkv: bool = False
@@ -648,6 +662,13 @@ class TrainConfig:
     pfsp_fp32_snapshots: bool = False
     schema_version: int = 9
     use_v10_bus_tables: bool = False
+    # Wave-2 v12 exploration probe controls (defaults reproduce baseline bit-for-bit)
+    active_pfsp_opps: int = 1
+    select_ent_floor: float = 0.0
+    select_ent_target_ratio: float = 0.0
+    deck_temp_alpha: float = 1.0
+    min_char_card_floor: bool = False
+    cross_slice_sharp_prob: float = 0.0
     seed: int = 42
     profile: bool = False
 
@@ -663,6 +684,27 @@ def parse_v9_slice_probs(raw: str) -> tuple[float, float, float, float]:
             f"--v9-slice-probs values must be finite, non-negative, and sum > 0, got {vals!r}"
         )
     return (vals[0], vals[1], vals[2], vals[3])
+
+
+def _estimate_gpu_deferred_mc_bytes(cfg: TrainConfig) -> int:
+    """Estimate peak GPU bytes for `GpuDeferredMcBuffer` (`pending + ready + drain clone`)."""
+    n = cfg.num_envs
+    t_steps = cfg.rollout_steps
+    p = cfg.def_mc_max_pending
+    r = max(262_144, t_steps * n)
+    drain = min(r, t_steps * n)
+    obs_item = 4 if cfg.precision == "f32" else 2
+    priv_dim = int(native.V10_PRIVILEGED_DIM) if cfg.schema_version == 10 else PRIVILEGED_DIM
+    base_bytes = (
+        ACTOR_OBS_DIM * obs_item
+        + priv_dim * obs_item
+        + NUM_ENTITY_TOKENS * 4
+        + CHAR_EQUIP_SLOTS * 4
+        + (MY_DECK_SLOTS * 4 if cfg.arch == "v9" else 0)
+        + (OPP_HAND_SLOTS * 4 if cfg.use_critic_opp_hand else 0)
+        + (ACTION_SPACE_SIZE if cfg.ppg_deferred_anchor else 0)
+    )
+    return n * p * (base_bytes + 1) + (r + drain) * (base_bytes + 4)
 
 
 def validate_train_cfg(cfg: TrainConfig) -> None:
@@ -718,6 +760,35 @@ def validate_train_cfg(cfg: TrainConfig) -> None:
             raise ValueError(f"{name} must be in [0.0, 1.0), got {val}")
     if cfg.lethal_mine_cap < 0:
         raise ValueError(f"lethal_mine_cap must be >= 0, got {cfg.lethal_mine_cap}")
+    if cfg.max_precond_dim < 0:
+        raise ValueError(f"max_precond_dim must be >= 0, got {cfg.max_precond_dim}")
+    if cfg.def_mc_max_pending < 1:
+        raise ValueError(f"def_mc_max_pending must be >= 1, got {cfg.def_mc_max_pending}")
+    if cfg.gpu_deferred_mc is True:
+        if cfg.num_envs >= 4096 and cfg.minibatch_size >= 32768:
+            raise ValueError(
+                f"gpu_deferred_mc=True with num_envs={cfg.num_envs} >= 4096 and "
+                f"minibatch_size={cfg.minibatch_size} >= 32768 exceeds 96 GiB Blackwell VRAM; "
+                "pass --no-gpu-deferred-mc or reduce --num-envs / --minibatch."
+            )
+        est_bytes = _estimate_gpu_deferred_mc_bytes(cfg)
+        limit_bytes = 10 * 1024**3
+        if est_bytes > limit_bytes:
+            raise ValueError(
+                f"gpu_deferred_mc=True estimated peak {est_bytes / (1024**3):.2f} GiB > "
+                f"{limit_bytes / (1024**3):.1f} GiB limit "
+                f"(num_envs={cfg.num_envs}, rollout_steps={cfg.rollout_steps}, "
+                f"def_mc_max_pending={cfg.def_mc_max_pending}, precision={cfg.precision}); "
+                "pass --no-gpu-deferred-mc or reduce --def-mc-max-pending / --num-envs."
+            )
+    V12ProbeConfig(
+        active_opps=cfg.active_pfsp_opps,
+        select_ent_floor=cfg.select_ent_floor,
+        select_ent_target_ratio=cfg.select_ent_target_ratio,
+        deck_temp_alpha=cfg.deck_temp_alpha,
+        min_char_card_floor=cfg.min_char_card_floor,
+        cross_slice_sharp_prob=cfg.cross_slice_sharp_prob,
+    ).validate()
     if (
         len(cfg.v9_slice_probs) != 4
         or not all(math.isfinite(x) and x >= 0.0 for x in cfg.v9_slice_probs)
@@ -1670,6 +1741,7 @@ def build_optimizers(
                 for grp in muon_groups_raw
             ]
             if soap_groups:
+                eff_max_precond_dim = cfg.max_precond_dim if cfg.max_precond_dim > 0 else cfg.d_model
                 opts.append(
                     # Widening `max_precond_dim` to `2d=768` covers `ffn_mult=2` (`d_ff=768`) but leaves
                     # `ffn_mult=3` (`d_ff=1152`) 1-sided (1152 QR is ~3.375x slower / 2.25x VRAM).
@@ -1678,14 +1750,15 @@ def build_optimizers(
                         lr=cfg.lr,
                         weight_decay=cfg.weight_decay,
                         precondition_frequency=cfg.soap_freq,
-                        max_precond_dim=cfg.d_model,
+                        max_precond_dim=eff_max_precond_dim,
                     )
                 )
             if v9_adam_groups:
                 opts.append(torch.optim.AdamW(v9_adam_groups, lr=cfg.lr, fused=fused))
             cov = sliced_muon_coverage(model, muon_groups_raw)
+            eff_max_precond_dim = cfg.max_precond_dim if cfg.max_precond_dim > 0 else cfg.d_model
             print(
-                f"[Retaim-PT] v9 SlicedSOAP(freq={cfg.soap_freq}, max_dim={cfg.d_model}) coverage: "
+                f"[Retaim-PT] v9 SlicedSOAP(freq={cfg.soap_freq}, max_dim={eff_max_precond_dim}) coverage: "
                 f"{cov['muon_params']:,}/{cov['total_params']:,} ({cov['coverage_frac'] * 100:.1f}%) "
                 f"| slices={cov['slice_tensor_counts']} | gts_lr_scale={cfg.gts_encoder_lr_scale} id_wd={cfg.id_emb_wd}"
             )
@@ -1742,13 +1815,14 @@ def build_optimizers(
         ]
         opts: list[torch.optim.Optimizer] = []
         if soap_groups:
+            eff_max_precond_dim = cfg.max_precond_dim if cfg.max_precond_dim > 0 else cfg.d_model
             opts.append(
                 SlicedSOAP(
                     soap_groups,
                     lr=cfg.lr,
                     weight_decay=cfg.weight_decay,
                     precondition_frequency=cfg.soap_freq,
-                    max_precond_dim=cfg.d_model,
+                    max_precond_dim=eff_max_precond_dim,
                 )
             )
         if adam_groups:
@@ -2453,6 +2527,8 @@ def _compute_ppo_loss(
     my_deck: torch.Tensor | None = None,
     use_iaac_pwin_teacher: bool = False,
     mask_adt_entropy: bool = False,
+    select_ent_floor: float = 0.0,
+    select_ent_target_ratio: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     use_amp = amp_dtype is not None and obs.is_cuda
     raw_m = model._orig_mod if hasattr(model, "_orig_mod") else model
@@ -2618,6 +2694,14 @@ def _compute_ppo_loss(
             total_loss = total_loss + rnad_kl * lambda_kl
         else:
             rnad_kl = torch.zeros((), device=lp.device, dtype=torch.float32)
+
+    if select_ent_floor > 0.0:
+        total_loss = total_loss + select_card_entropy_floor_loss(
+            lp,
+            mask,
+            select_ent_floor,
+            target_ent_ratio=select_ent_target_ratio,
+        )
 
     # Detached metrics vector (14 scalars, zero mid-loop sync)
     with torch.no_grad():
@@ -3489,6 +3573,22 @@ def run_training(cfg: TrainConfig) -> None:
             f"[Retaim-PT] Configured v9 4-slice curriculum (sharp={sharp_spec or 'default'}, "
             f"slices={list(cfg.v9_slice_probs)}, sharp_mirror_prob={cfg.v9_sharp_mirror_prob:.3f})"
         )
+    has_deck_deskew = (
+        cfg.deck_temp_alpha != 1.0
+        or cfg.min_char_card_floor
+        or cfg.cross_slice_sharp_prob > 0.0
+    )
+    if has_deck_deskew:
+        env.configure_deck_deskew(
+            float(cfg.deck_temp_alpha),
+            bool(cfg.min_char_card_floor),
+            float(cfg.cross_slice_sharp_prob),
+        )
+        print(
+            f"[Retaim-PT] Configured deck de-skew "
+            f"(temp_alpha={cfg.deck_temp_alpha:.3f}, min_char_card_floor={cfg.min_char_card_floor}, "
+            f"cross_slice_sharp_prob={cfg.cross_slice_sharp_prob:.3f}) | ess={env.deck_pool_ess()}"
+        )
     use_lethal_mine = is_v9 and cfg.lethal_mine_cap > 0
     if use_lethal_mine:
         env.enable_lethal_capture(cfg.lethal_mine_cap)
@@ -3600,25 +3700,62 @@ def run_training(cfg: TrainConfig) -> None:
     pfsp_opp_seats_cpu = torch.tensor([(i & 1) ^ 1 for i in range(pfsp_envs_total)], dtype=torch.uint8)
     env_opp_seat = [(i & 1) ^ 1 for i in range(n)]
 
-    # Optional cross-rollout deferred exact-MC value supervision (0% self-bootstrap + 0% T=128 bias).
-    deferred_buf = (
-        DeferredMcBuffer(n, max_ready_cap=max(262_144, t_steps * n))
-        if cfg.deferred_mc_value
+    def _make_shadow_opp_net() -> AnyNet:
+        net = _build_net(opp_net_cfg).to(device).eval()
+        for p in net.parameters():
+            p.requires_grad_(False)
+        return net
+
+    pfsp_mgr: MultiSlotPfspManager | None = (
+        MultiSlotPfspManager(
+            cfg.active_pfsp_opps,
+            pfsp_envs_total,
+            primary_opp_net=opp_net,
+            net_factory=_make_shadow_opp_net,
+            switch_every=cfg.pfsp_switch_every,
+        )
+        if (cfg.active_pfsp_opps > 1 and not frozen_opp_active and pfsp_envs_total > 0)
         else None
     )
-    h_obs_def = torch.empty((t_steps, n, ACTOR_OBS_DIM), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
-    h_tok_def = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32) if cfg.deferred_mc_value else None
-    h_eq_def = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32) if cfg.deferred_mc_value else None
-    h_priv_def = torch.empty((t_steps, n, priv_dim), dtype=obs_gpu_dtype) if cfg.deferred_mc_value else None
-    h_md_def = torch.empty((t_steps, n, MY_DECK_SLOTS), dtype=torch.int32) if (cfg.deferred_mc_value and is_v9) else None
+
+    # Optional cross-rollout deferred exact-MC value supervision (0% self-bootstrap + 0% T=128 bias).
+    use_gpu_deferred_mc = False
+    if cfg.deferred_mc_value:
+        if cfg.gpu_deferred_mc is True and not use_cuda:
+            print("[Retaim-PT] --gpu-deferred-mc requested on non-CUDA device; falling back to CPU DeferredMcBuffer.")
+        elif cfg.gpu_deferred_mc is None:
+            use_gpu_deferred_mc = bool(use_cuda and n <= 2048)
+        else:
+            use_gpu_deferred_mc = bool(cfg.gpu_deferred_mc and use_cuda)
+    if use_gpu_deferred_mc:
+        deferred_buf: DeferredMcBuffer | GpuDeferredMcBuffer | None = GpuDeferredMcBuffer(
+            n,
+            max_pending_per_env=cfg.def_mc_max_pending,
+            max_ready_cap=max(262_144, t_steps * n),
+            device=device,
+        )
+    elif cfg.deferred_mc_value:
+        deferred_buf = DeferredMcBuffer(
+            n,
+            max_pending_per_env=512,
+            max_ready_cap=max(262_144, t_steps * n),
+        )
+    else:
+        deferred_buf = None
+    use_cpu_def_stage = cfg.deferred_mc_value and not use_gpu_deferred_mc
+    h_obs_def = torch.empty((t_steps, n, ACTOR_OBS_DIM), dtype=obs_gpu_dtype) if use_cpu_def_stage else None
+    h_tok_def = torch.empty((t_steps, n, NUM_ENTITY_TOKENS), dtype=torch.int32) if use_cpu_def_stage else None
+    h_eq_def = torch.empty((t_steps, n, CHAR_EQUIP_SLOTS), dtype=torch.int32) if use_cpu_def_stage else None
+    h_priv_def = torch.empty((t_steps, n, priv_dim), dtype=obs_gpu_dtype) if use_cpu_def_stage else None
+    h_md_def = torch.empty((t_steps, n, MY_DECK_SLOTS), dtype=torch.int32) if (use_cpu_def_stage and is_v9) else None
     h_oh_def = (
         torch.empty((t_steps, n, OPP_HAND_SLOTS), dtype=torch.int32)
-        if (cfg.deferred_mc_value and cfg.use_critic_opp_hand)
+        if (use_cpu_def_stage and cfg.use_critic_opp_hand)
         else None
     )
     h_mask_def = (
         torch.empty((t_steps, n, ACTION_SPACE_SIZE), dtype=torch.bool)
-        if (cfg.deferred_mc_value and cfg.ppg_deferred_anchor)
+        if (use_cpu_def_stage and cfg.ppg_deferred_anchor)
         else None
     )
     in_mc_weight_t = torch.ones((), device=device, dtype=torch.float32)
@@ -3969,6 +4106,8 @@ def run_training(cfg: TrainConfig) -> None:
             my_deck=md_m,
             use_iaac_pwin_teacher=cfg.use_iaac_pwin_teacher,
             mask_adt_entropy=cfg.mask_adt_entropy,
+            select_ent_floor=cfg.select_ent_floor,
+            select_ent_target_ratio=cfg.select_ent_target_ratio,
         )
         (loss * inv_ga).backward()
         return metrics.clone()
@@ -4036,13 +4175,22 @@ def run_training(cfg: TrainConfig) -> None:
     )
 
     copy_stream = torch.cuda.Stream(device=device) if use_cuda else None
+    rnad_stream = torch.cuda.Stream(device=device) if use_cuda else None
+    copy_events = (
+        (torch.cuda.Event(enable_timing=False), torch.cuda.Event(enable_timing=False))
+        if use_cuda
+        else None
+    )
+    copy_pending = [False, False]
+    roll_done_ev = torch.cuda.Event(enable_timing=False) if use_cuda else None
+    rnad_done_ev = torch.cuda.Event(enable_timing=False) if use_cuda else None
     executor = ThreadPoolExecutor(max_workers=1) if use_ping_pong else None
 
     peg_helper = PastExtragradientHelper(beta=cfg.peg_beta) if cfg.peg_beta > 0.0 else None
     aa_acc = AndersonAccelerator(m=cfg.aa_window) if cfg.aa_window >= 2 else None
     spot_watcher = SpotPreemptionWatcher(poll_interval_s=1.0, enable_gcp_poll=use_cuda)
     spot_watcher.start()
-    use_zero_sync_skip = use_cuda and cfg.optimizer in ("adamw", "sliced-soap")
+    use_zero_sync_skip = use_cuda and cfg.optimizer in ("adamw", "sliced-soap", "sliced-muon")
     zero_sync_scale_one = (
         torch.ones((), device=device, dtype=torch.float32) if use_zero_sync_skip else None
     )
@@ -4177,8 +4325,10 @@ def run_training(cfg: TrainConfig) -> None:
                 gpu_opp_hand[t, sl].copy_(buf["opp_hand"], non_blocking=use_cuda)
             gpu_priv[t, sl].copy_(buf["priv"], non_blocking=use_cuda)
             gpu_mask[t, sl].copy_(buf["mask"], non_blocking=use_cuda)
-        if copy_stream is not None:
-            torch.cuda.current_stream(device).wait_stream(copy_stream)
+        if copy_stream is not None and copy_events is not None:
+            is_b = 1 if (sl.start or 0) >= half else 0
+            copy_events[is_b].record(copy_stream)
+            copy_pending[is_b] = True
         if h_obs_def is not None and h_tok_def is not None and h_eq_def is not None and h_priv_def is not None:
             h_obs_def[t, sl].copy_(buf["obs"])
             h_tok_def[t, sl].copy_(buf["tok"])
@@ -4292,6 +4442,10 @@ def run_training(cfg: TrainConfig) -> None:
                 if is_focus:
                     pfsp_f_cnt += 1
                     pfsp_f_wins += l_score
+                if pfsp_mgr is not None:
+                    ep_pfsp_done_envs.append(gi)
+                    ep_pfsp_done_scores.append(l_score)
+                    ep_pfsp_done_focus.append(is_focus)
             else:
                 sp_s0_done += 1
                 if w == 0:
@@ -4396,6 +4550,17 @@ def run_training(cfg: TrainConfig) -> None:
             if frozen_opp_active:
                 active_entry = None
                 opp_idx = -1
+            elif pfsp_mgr is not None:
+                active_entry = None
+                active_ids = pfsp_mgr.refresh(
+                    pfsp_pool,
+                    py_rng,
+                    update_idx=upd,
+                    start_update=start_update,
+                    exploiter_ratio=cfg.exploiter_ratio,
+                    use_focus=use_focus,
+                )
+                opp_idx = active_ids[0] if active_ids else None
             else:
                 active_entry = pfsp_pool.find_by_id(active_opp_id) if active_opp_id is not None else None
                 switch_due = (
@@ -4418,6 +4583,9 @@ def run_training(cfg: TrainConfig) -> None:
             ep_pfsp_wins = 0.0
             ep_pfsp_f_cnt = 0
             ep_pfsp_f_wins = 0.0
+            ep_pfsp_done_envs: list[int] = []
+            ep_pfsp_done_scores: list[float] = []
+            ep_pfsp_done_focus: list[bool] = []
             ep_sp_s0_done = 0
             ep_sp_s0_wins = 0
             ep_round_bins = [0, 0, 0, 0]
@@ -4437,8 +4605,108 @@ def run_training(cfg: TrainConfig) -> None:
                 return dst_gpu
 
             def _run_half_infer(t: int, sl: slice, om, is_half_b: bool = False):
+                if copy_events is not None:
+                    ev_idx = 1 if is_half_b else 0
+                    if copy_pending[ev_idx]:
+                        torch.cuda.current_stream(device).wait_event(copy_events[ev_idx])
+                        copy_pending[ev_idx] = False
                 oh_sl = gpu_opp_hand[t, sl] if gpu_opp_hand is not None else None
                 md_sl = gpu_my_deck[t, sl] if gpu_my_deck is not None else None
+                if pfsp_mgr is not None and om is not None:
+                    obs_sl = gpu_obs[t, sl]
+                    tok_sl = gpu_tok[t, sl]
+                    eq_sl = gpu_eq[t, sl]
+                    priv_sl = gpu_priv[t, sl]
+                    msk_sl = gpu_mask[t, sl]
+                    sl_base = sl.start or 0
+                    sl_end = sl_base + int(om.shape[0])
+                    if use_lethal_mine:
+                        assert md_sl is not None
+                        if gpu_old_lp is None:
+                            assert rollout_infer_lethal is not None
+                            acts, clp, v, pw, argmax_out = rollout_infer_lethal(
+                                obs_sl, tok_sl, eq_sl, priv_sl, msk_sl, oh_sl, md_sl
+                            )
+                        else:
+                            assert rollout_infer_lethal_save_old is not None
+                            acts, clp, v, pw, argmax_out, old_lp_s = rollout_infer_lethal_save_old(
+                                obs_sl, tok_sl, eq_sl, priv_sl, msk_sl, oh_sl, md_sl
+                            )
+                            gpu_old_lp[t, sl].copy_(old_lp_s)
+                        acts = acts.clone()
+                        clp = clp.clone()
+                        argmax_out = argmax_out.clone()
+                    else:
+                        if gpu_old_lp is None:
+                            acts, clp, v, pw = rollout_infer(
+                                obs_sl, tok_sl, eq_sl, priv_sl, msk_sl, oh_sl, md_sl
+                            )
+                        else:
+                            acts, clp, v, pw, old_lp_s = rollout_infer_save_old(
+                                obs_sl, tok_sl, eq_sl, priv_sl, msk_sl, oh_sl, md_sl
+                            )
+                            gpu_old_lp[t, sl].copy_(old_lp_s)
+                        acts = acts.clone()
+                        clp = clp.clone()
+                        argmax_out = None
+
+                    def _infer_slot_slice(
+                        slot_net,
+                        s_start: int,
+                        s_end: int,
+                        _obs_sl=obs_sl,
+                        _tok_sl=tok_sl,
+                        _eq_sl=eq_sl,
+                        _msk_sl=msk_sl,
+                        _md_sl=md_sl,
+                        _om=om,
+                        _acts=acts,
+                        _clp=clp,
+                        _argmax_out=argmax_out,
+                        _sl_base=sl_base,
+                        _sl_end=sl_end,
+                    ):
+                        ov_start = max(s_start, _sl_base)
+                        ov_end = min(s_end, _sl_end)
+                        if ov_end <= ov_start:
+                            return
+                        lo = ov_start - _sl_base
+                        hi = ov_end - _sl_base
+                        with torch.no_grad(), torch.amp.autocast(
+                            "cuda", dtype=amp_dtype, enabled=use_infer_amp
+                        ):
+                            if _md_sl is not None and isinstance(slot_net, RetaimNetV9):
+                                lp_o, _ = slot_net.forward_policy(
+                                    _obs_sl[lo:hi],
+                                    _tok_sl[lo:hi],
+                                    _eq_sl[lo:hi],
+                                    _msk_sl[lo:hi],
+                                    my_deck_ids=_md_sl[lo:hi],
+                                )
+                            else:
+                                lp_o, _ = slot_net.forward_policy(
+                                    _obs_sl[lo:hi],
+                                    _tok_sl[lo:hi],
+                                    _eq_sl[lo:hi],
+                                    _msk_sl[lo:hi],
+                                )
+                            acts_o, clp_o = _sample_gumbel_argmax(lp_o)
+                        om_sub = _om[lo:hi]
+                        _acts[lo:hi] = torch.where(om_sub, acts_o, _acts[lo:hi])
+                        _clp[lo:hi] = torch.where(om_sub, clp_o, _clp[lo:hi])
+                        if _argmax_out is not None:
+                            _argmax_out[lo:hi] = torch.where(
+                                om_sub,
+                                torch.full_like(_argmax_out[lo:hi], -1),
+                                _argmax_out[lo:hi],
+                            )
+                        return
+
+                    pfsp_mgr.run_shadow_infer_by_slice(_infer_slot_slice)
+                    if use_lethal_mine and argmax_out is not None:
+                        dst_buf = buf_b if is_half_b else buf_a
+                        dst_buf["argmax_in"].copy_(argmax_out, non_blocking=use_cuda)
+                    return acts, clp, v, pw
                 if use_lethal_mine:
                     assert md_sl is not None
                     if gpu_old_lp is None:
@@ -4621,7 +4889,11 @@ def run_training(cfg: TrainConfig) -> None:
                     for bi in range(4):
                         ep_round_bins[bi] += rb[bi]
 
-            if active_entry is not None and ep_pfsp_cnt > 0:
+            if pfsp_mgr is not None and ep_pfsp_done_envs:
+                pfsp_mgr.record_env_outcomes(
+                    pfsp_pool, ep_pfsp_done_envs, ep_pfsp_done_scores, ep_pfsp_done_focus
+                )
+            elif active_entry is not None and ep_pfsp_cnt > 0:
                 active_entry.record_batch(
                     ep_pfsp_cnt, ep_pfsp_wins, ep_pfsp_f_cnt, ep_pfsp_f_wins
                 )
@@ -4689,8 +4961,14 @@ def run_training(cfg: TrainConfig) -> None:
                 next_vals_cpu = nv_a.cpu().contiguous()
                 next_pwins_cpu = npw_a.cpu().contiguous()
 
-            if use_cuda:
-                torch.cuda.synchronize(device)
+            if copy_events is not None:
+                cur_s = torch.cuda.current_stream(device)
+                for ev_i in (0, 1):
+                    if copy_pending[ev_i]:
+                        cur_s.wait_event(copy_events[ev_i])
+                        copy_pending[ev_i] = False
+            if roll_done_ev is not None:
+                roll_done_ev.record(torch.cuda.current_stream(device))
             prof_roll_ms = (time.perf_counter() - t_roll0) * 1000.0
 
             # Start 1u-fresh idle-CPU 9-ply lethal mining overlapped with GPU PPO!
@@ -4758,45 +5036,140 @@ def run_training(cfg: TrainConfig) -> None:
                     if skip_pfsp:
                         reg_3d[:, :sp_start, :].zero_()
                     if sp_n > 0:
-                        obs_sp = gpu_obs[:, sp_start:, :].reshape(t_steps * sp_n, ACTOR_OBS_DIM)
-                        tok_sp = gpu_tok[:, sp_start:, :].reshape(t_steps * sp_n, NUM_ENTITY_TOKENS)
-                        eq_sp = gpu_eq[:, sp_start:, :].reshape(t_steps * sp_n, CHAR_EQUIP_SLOTS)
-                        msk_sp = gpu_mask[:, sp_start:, :].reshape(t_steps * sp_n, ACTION_SPACE_SIZE)
-                        md_sp = gpu_my_deck[:, sp_start:, :].reshape(t_steps * sp_n, MY_DECK_SLOTS) if gpu_my_deck is not None else None
-                        old_sp = gpu_old_lp[:, sp_start:, :].reshape(t_steps * sp_n, ACTION_SPACE_SIZE)
                         sp_total = t_steps * sp_n
-                        kt_all = torch.empty((sp_total,), device=device, dtype=torch.float32)
-                        reg_sp_flat = torch.empty((sp_total, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
                         chunk = cfg.minibatch_size
-                        for start in range(0, sp_total, chunk):
-                            end = min(start + chunk, sp_total)
-                            m_c = msk_sp[start:end]
-                            md_c = md_sp[start:end] if md_sp is not None else None
-                            if end - start == chunk:
-                                mark_step()
-                                reg_lp_c = rnad_chunk(obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, md_c)
-                            else:
-                                # Tail chunk (e.g. 75% self-play not multiple of mb): eager avoids recompile
-                                with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
-                                    if md_c is not None:
-                                        reg_lp_c, _ = reg_net.forward_policy(
-                                            obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, my_deck_ids=md_c
-                                        )
+                        kt_all = torch.empty((sp_total,), device=device, dtype=torch.float32)
+
+                        def _fill_sp_chunk(
+                            src: torch.Tensor,
+                            dst: torch.Tensor,
+                            start_i: int,
+                            end_i: int,
+                            _sp_start: int = sp_start,
+                            _sp_n: int = sp_n,
+                        ) -> None:
+                            pos = start_i
+                            out_off = 0
+                            while pos < end_i:
+                                t_i = pos // _sp_n
+                                c_i = pos % _sp_n
+                                take_i = min(_sp_n - c_i, end_i - pos)
+                                dst[out_off : out_off + take_i].copy_(
+                                    src[t_i, _sp_start + c_i : _sp_start + c_i + take_i]
+                                )
+                                pos += take_i
+                                out_off += take_i
+
+                        def _scatter_sp_chunk(
+                            src_f: torch.Tensor,
+                            dst_3d: torch.Tensor,
+                            start_i: int,
+                            end_i: int,
+                            _sp_start: int = sp_start,
+                            _sp_n: int = sp_n,
+                        ) -> None:
+                            pos = start_i
+                            in_off = 0
+                            while pos < end_i:
+                                t_i = pos // _sp_n
+                                c_i = pos % _sp_n
+                                take_i = min(_sp_n - c_i, end_i - pos)
+                                dst_3d[t_i, _sp_start + c_i : _sp_start + c_i + take_i].copy_(
+                                    src_f[in_off : in_off + take_i]
+                                )
+                                pos += take_i
+                                in_off += take_i
+
+                        rnad_ctx = torch.cuda.stream(rnad_stream) if rnad_stream is not None else nullcontext()
+                        if rnad_stream is not None and roll_done_ev is not None:
+                            rnad_stream.wait_event(roll_done_ev)
+                        with rnad_ctx:
+                            if skip_pfsp:
+                                # Chunk-sized reusable staging buffers eliminate the ~1.2 GiB
+                                # non-contiguous `[:, sp_start:, :].reshape()` full-rollout copy!
+                                st_sz = min(chunk, sp_total)
+                                obs_c_buf = torch.empty((st_sz, ACTOR_OBS_DIM), device=device, dtype=obs_gpu_dtype)
+                                tok_c_buf = torch.empty((st_sz, NUM_ENTITY_TOKENS), device=device, dtype=torch.int32)
+                                eq_c_buf = torch.empty((st_sz, CHAR_EQUIP_SLOTS), device=device, dtype=torch.int32)
+                                msk_c_buf = torch.empty((st_sz, ACTION_SPACE_SIZE), device=device, dtype=torch.float32)
+                                md_c_buf = (
+                                    torch.empty((st_sz, MY_DECK_SLOTS), device=device, dtype=torch.int32)
+                                    if gpu_my_deck is not None
+                                    else None
+                                )
+                                old_c_buf = torch.empty((st_sz, ACTION_SPACE_SIZE), device=device, dtype=reg_gpu_dtype)
+                                for start in range(0, sp_total, chunk):
+                                    end = min(start + chunk, sp_total)
+                                    c_len = end - start
+                                    _fill_sp_chunk(gpu_obs, obs_c_buf, start, end)
+                                    _fill_sp_chunk(gpu_tok, tok_c_buf, start, end)
+                                    _fill_sp_chunk(gpu_eq, eq_c_buf, start, end)
+                                    _fill_sp_chunk(gpu_mask, msk_c_buf, start, end)
+                                    _fill_sp_chunk(gpu_old_lp, old_c_buf, start, end)
+                                    if md_c_buf is not None and gpu_my_deck is not None:
+                                        _fill_sp_chunk(gpu_my_deck, md_c_buf, start, end)
+                                    o_c = obs_c_buf[:c_len]
+                                    t_c = tok_c_buf[:c_len]
+                                    e_c = eq_c_buf[:c_len]
+                                    m_c = msk_c_buf[:c_len]
+                                    md_c = md_c_buf[:c_len] if md_c_buf is not None else None
+                                    old_c = old_c_buf[:c_len]
+                                    if c_len == chunk:
+                                        mark_step()
+                                        reg_lp_c = rnad_chunk(o_c, t_c, e_c, m_c, md_c)
                                     else:
-                                        reg_lp_c, _ = reg_net.forward_policy(
-                                            obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c
-                                        )
-                            reg_f32 = torch.where(m_c > 0.5, reg_lp_c.float(), 0.0)
-                            old_f32 = torch.where(m_c > 0.5, old_sp[start:end].float(), 0.0)
-                            probs_old = torch.exp(old_f32) * m_c
-                            kt_all[start:end] = (probs_old * (old_f32 - reg_f32)).sum(dim=1)
-                            reg_sp_flat[start:end] = reg_f32.to(reg_gpu_dtype)
-                        reg_3d[:, sp_start:, :].copy_(reg_sp_flat.view(t_steps, sp_n, ACTION_SPACE_SIZE))
+                                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+                                            if md_c is not None:
+                                                reg_lp_c, _ = reg_net.forward_policy(
+                                                    o_c, t_c, e_c, m_c, my_deck_ids=md_c
+                                                )
+                                            else:
+                                                reg_lp_c, _ = reg_net.forward_policy(o_c, t_c, e_c, m_c)
+                                    reg_f32 = torch.where(m_c > 0.5, reg_lp_c.float(), 0.0)
+                                    old_f32 = torch.where(m_c > 0.5, old_c.float(), 0.0)
+                                    probs_old = torch.exp(old_f32) * m_c
+                                    kt_all[start:end] = (probs_old * (old_f32 - reg_f32)).sum(dim=1)
+                                    _scatter_sp_chunk(reg_f32.to(reg_gpu_dtype), reg_3d, start, end)
+                            else:
+                                # Zero-copy contiguous views when `sp_start == 0`!
+                                obs_sp = gpu_obs.view(batch_total, ACTOR_OBS_DIM)
+                                tok_sp = gpu_tok.view(batch_total, NUM_ENTITY_TOKENS)
+                                eq_sp = gpu_eq.view(batch_total, CHAR_EQUIP_SLOTS)
+                                msk_sp = gpu_mask.view(batch_total, ACTION_SPACE_SIZE)
+                                md_sp = gpu_my_deck.view(batch_total, MY_DECK_SLOTS) if gpu_my_deck is not None else None
+                                old_sp = gpu_old_lp.view(batch_total, ACTION_SPACE_SIZE)
+                                reg_flat_dst = gpu_reg_lp.view(batch_total, ACTION_SPACE_SIZE)
+                                for start in range(0, sp_total, chunk):
+                                    end = min(start + chunk, sp_total)
+                                    m_c = msk_sp[start:end]
+                                    md_c = md_sp[start:end] if md_sp is not None else None
+                                    if end - start == chunk:
+                                        mark_step()
+                                        reg_lp_c = rnad_chunk(obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, md_c)
+                                    else:
+                                        with torch.no_grad(), torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_infer_amp):
+                                            if md_c is not None:
+                                                reg_lp_c, _ = reg_net.forward_policy(
+                                                    obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c, my_deck_ids=md_c
+                                                )
+                                            else:
+                                                reg_lp_c, _ = reg_net.forward_policy(
+                                                    obs_sp[start:end], tok_sp[start:end], eq_sp[start:end], m_c
+                                                )
+                                    reg_f32 = torch.where(m_c > 0.5, reg_lp_c.float(), 0.0)
+                                    old_f32 = torch.where(m_c > 0.5, old_sp[start:end].float(), 0.0)
+                                    probs_old = torch.exp(old_f32) * m_c
+                                    kt_all[start:end] = (probs_old * (old_f32 - reg_f32)).sum(dim=1)
+                                    reg_flat_dst[start:end].copy_(reg_f32.to(reg_gpu_dtype))
+                            if rnad_stream is not None and rnad_done_ev is not None:
+                                rnad_done_ev.record(rnad_stream)
+                        if rnad_stream is not None and rnad_done_ev is not None:
+                            torch.cuda.current_stream(device).wait_event(rnad_done_ev)
                         kt_cpu = kt_all.view(t_steps, sp_n).cpu()
                         kt_clean = torch.where(torch.isfinite(kt_cpu), kt_cpu.clamp(0.0, 20.0), torch.zeros_like(kt_cpu))
                         h_rew[:, sp_start:].sub_(cur_rnad_eta * kt_clean)
-            if cfg.profile and use_cuda:
-                torch.cuda.synchronize(device)
+            if cfg.profile and use_cuda and rnad_done_ev is not None:
+                rnad_done_ev.synchronize()
             prof_rnad_ms = (time.perf_counter() - t_rnad0) * 1000.0
 
             # ---- 3. Exact Rust GAE / EOR / HL-Gauss Targets ----
@@ -4861,23 +5234,48 @@ def run_training(cfg: TrainConfig) -> None:
             }
             def_mc_weight = 0.0
             if deferred_buf is not None:
-                assert h_obs_def is not None and h_tok_def is not None and h_eq_def is not None and h_priv_def is not None
                 def_keep_mask = h_sp if cfg.sp_only_value_loss else h_lm
-                def_valid_env_mask = h_sp if cfg.sp_only_value_loss else torch.ones_like(h_lm)
-                mcg_cpu, def_ready_batch, def_stats = deferred_buf.ingest_rollout(
-                    h_obs_def,
-                    h_tok_def,
-                    h_eq_def,
-                    h_priv_def,
-                    h_actor,
-                    def_keep_mask,
-                    h_done,
-                    h_win,
-                    valid_env_mask=def_valid_env_mask,
-                    my_deck=h_md_def,
-                    opp_hand=h_oh_def,
-                    mask=h_mask_def,
-                )
+                def_valid_env_mask = def_keep_mask if cfg.sp_only_value_loss else torch.ones_like(h_lm)
+                if isinstance(deferred_buf, GpuDeferredMcBuffer):
+                    def_keep_g = def_keep_mask.to(device, non_blocking=use_cuda)
+                    def_valid_g = (
+                        def_keep_g
+                        if cfg.sp_only_value_loss
+                        else torch.ones((t_steps, n), dtype=torch.float32, device=device)
+                    )
+                    gpu_mask_def = (gpu_mask > 0.5) if cfg.ppg_deferred_anchor else None
+                    mcg_dev, def_ready_batch, def_stats = deferred_buf.ingest_rollout(
+                        gpu_obs,
+                        gpu_tok,
+                        gpu_eq,
+                        gpu_priv,
+                        h_actor.to(device, non_blocking=use_cuda),
+                        def_keep_g,
+                        h_done.to(device, non_blocking=use_cuda),
+                        h_win.to(device, non_blocking=use_cuda),
+                        valid_env_mask=def_valid_g,
+                        my_deck=gpu_my_deck,
+                        opp_hand=gpu_opp_hand,
+                        mask=gpu_mask_def,
+                    )
+                    all_mc_grounded = mcg_dev.view(batch_total)
+                else:
+                    assert h_obs_def is not None and h_tok_def is not None and h_eq_def is not None and h_priv_def is not None
+                    mcg_cpu, def_ready_batch, def_stats = deferred_buf.ingest_rollout(
+                        h_obs_def,
+                        h_tok_def,
+                        h_eq_def,
+                        h_priv_def,
+                        h_actor,
+                        def_keep_mask,
+                        h_done,
+                        h_win,
+                        valid_env_mask=def_valid_env_mask,
+                        my_deck=h_md_def,
+                        opp_hand=h_oh_def,
+                        mask=h_mask_def,
+                    )
+                    all_mc_grounded = mcg_cpu.view(batch_total).to(device, non_blocking=use_cuda)
                 if def_stats["dropped_pending_steps"] > 0 or def_stats["dropped_ready_steps"] > 0:
                     print(
                         f"[warn] upd={update} deferred_mc dropped "
@@ -4892,7 +5290,6 @@ def run_training(cfg: TrainConfig) -> None:
                 in_mc_weight_t.fill_(float(n_in) / float(tot_mc))
                 def_mc_weight = float(n_def) / float(tot_mc)
                 def_mc_weight_t.fill_(def_mc_weight)
-                all_mc_grounded = mcg_cpu.view(batch_total).to(device, non_blocking=use_cuda)
             else:
                 in_mc_weight_t.fill_(1.0)
                 def_mc_weight_t.zero_()
@@ -5543,6 +5940,7 @@ def run_training(cfg: TrainConfig) -> None:
 
             should_log = (done_upd % max(1, cfg.log_every) == 0) or done_upd == start_update + 1 or done_upd == loop_end_upd
             trunk_rms: float | None = None
+            redo_dead_ffn_pct: float | None = None
             if should_log:
                 m = (metrics_acc / max(1, mb_count)).cpu().tolist()
                 gn_val = (gnorm_acc / max(1, opt_step_count)).item()
@@ -5596,10 +5994,13 @@ def run_training(cfg: TrainConfig) -> None:
                         try:
                             s_n = min(256, int(all_obs.shape[0]))
                             s_md = all_md[:s_n] if all_md is not None else None
-                            with torch.amp.autocast(
-                                "cuda",
-                                dtype=amp_dtype,
-                                enabled=use_cuda and amp_dtype is not None,
+                            with (
+                                RedoDeadFfnMonitor(raw_model) as redo_mon,
+                                torch.amp.autocast(
+                                    "cuda",
+                                    dtype=amp_dtype,
+                                    enabled=use_cuda and amp_dtype is not None,
+                                ),
                             ):
                                 trunk_rms = raw_model.measure_trunk_rms(
                                     all_obs[:s_n],
@@ -5608,6 +6009,7 @@ def run_training(cfg: TrainConfig) -> None:
                                     my_deck_ids=s_md,
                                     allow_empty_deck=(s_md is None),
                                 )
+                            redo_dead_ffn_pct = redo_mon.dead_pct
                         finally:
                             raw_model.train(was_tr)
                 row = {
@@ -5637,6 +6039,7 @@ def run_training(cfg: TrainConfig) -> None:
                     "max_param_norm": max_param_norm,
                     "trunk_weight_norm": trunk_weight_norm,
                     "trunk_rms": trunk_rms,
+                    "redo_dead_ffn_pct": redo_dead_ffn_pct,
                     "v_oracle_ev": m[10],
                     "v_pub_ev": m[11],
                     "pwin_brier": pwin_brier,
@@ -6102,6 +6505,17 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         help="Enable cross-rollout deferred exact-MC value supervision (0%% self-bootstrap & 0%% T=128 bias)",
     )
+    parser.add_argument(
+        "--gpu-deferred-mc",
+        default=None,
+        action=argparse.BooleanOptionalAction,
+        help="Use GPU-resident GpuDeferredMcBuffer (default ON on CUDA when num_envs <= 2048)",
+    )
+    parser.add_argument(
+        "--def-mc-max-pending",
+        type=int,
+        help="Max pending steps per env for GpuDeferredMcBuffer (default 256)",
+    )
     parser.add_argument("--iaac-pwin-teacher", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--r0-balance-seats", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--ppg-deferred-anchor", default=None, action=argparse.BooleanOptionalAction)
@@ -6112,6 +6526,12 @@ def main() -> None:
     parser.add_argument("--pfsp-fp32-snapshots", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--schema-version", type=int, choices=[9, 10])
     parser.add_argument("--v10-bus-tables", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--active-pfsp-opps", type=int, help="Concurrent PFSP shadow-net opponent slots (1..=4, default 1)")
+    parser.add_argument("--select-ent-floor", type=float, help="Extra SelectCard entropy floor coefficient (default 0.0)")
+    parser.add_argument("--select-ent-target-ratio", type=float, help="Target entropy ratio * log(k) for SelectCard hinge floor (default 0.0)")
+    parser.add_argument("--deck-temp-alpha", type=float, help="Deck sampling weight tempering exponent (default 1.0)")
+    parser.add_argument("--min-char-card-floor", default=None, action=argparse.BooleanOptionalAction, help="Enforce minimum char/card representation floor during deck sampling")
+    parser.add_argument("--cross-slice-sharp-prob", type=float, help="Probability of sharp deck cross-slice pairing (default 0.0)")
     parser.add_argument("--frozen-opp", type=str, help="Frozen v6/v7/v9 .safetensors opponent for BR exploiter probes")
     parser.add_argument("--frozen-opp-ratio", type=float, help="Fraction of envs playing --frozen-opp (default 1.0)")
     parser.add_argument("--hp-shaping", type=float)
@@ -6129,10 +6549,11 @@ def main() -> None:
     parser.add_argument("--critic-h3-blocks", type=int, choices=[0, 1, 2, 3])
     parser.add_argument("--id-dropout", type=float)
     parser.add_argument("--attn", choices=["hybrid", "efficient", "sdpa", "flex", "math"])
-    parser.add_argument("--compile", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
+    parser.add_argument("--compile", "--compile-mode", dest="compile_mode", choices=["none", "default", "reduce-overhead", "max-autotune-no-cudagraphs"])
     parser.add_argument("--precision", choices=["bf16", "f16", "f32"])
     parser.add_argument("--optimizer", choices=["adamw", "muon", "sliced-muon", "sliced-soap"])
     parser.add_argument("--soap-freq", type=int)
+    parser.add_argument("--max-precond-dim", type=int, help="Max SlicedSOAP precondition dim (0 = d_model)")
     parser.add_argument("--muon-momentum", type=float)
     parser.add_argument("--muon-include-qkv", action="store_true")
     parser.add_argument("--simba-proj", action="store_true")
@@ -6240,6 +6661,8 @@ def main() -> None:
         ("precision", "precision"),
         ("optimizer", "optimizer"),
         ("soap_freq", "soap_freq"),
+        ("max_precond_dim", "max_precond_dim"),
+        ("def_mc_max_pending", "def_mc_max_pending"),
         ("muon_momentum", "muon_momentum"),
         ("ema_decay", "ema_decay"),
         ("exploiter_ratio", "exploiter_ratio"),
@@ -6284,6 +6707,11 @@ def main() -> None:
         ("ppg_id_dropout", "ppg_id_dropout"),
         ("ppg_char_id_dropout", "ppg_char_id_dropout"),
         ("ppg_ir_slot_dropout", "ppg_ir_slot_dropout"),
+        ("active_pfsp_opps", "active_pfsp_opps"),
+        ("select_ent_floor", "select_ent_floor"),
+        ("select_ent_target_ratio", "select_ent_target_ratio"),
+        ("deck_temp_alpha", "deck_temp_alpha"),
+        ("cross_slice_sharp_prob", "cross_slice_sharp_prob"),
         ("seed", "seed"),
     ):
         val = getattr(args, cli)
@@ -6307,6 +6735,8 @@ def main() -> None:
         cfg.use_critic_opp_hand = bool(args.critic_opp_hand)
     if args.deferred_mc_value is not None:
         cfg.deferred_mc_value = bool(args.deferred_mc_value)
+    if args.gpu_deferred_mc is not None:
+        cfg.gpu_deferred_mc = bool(args.gpu_deferred_mc)
     for field_name, arg_name in (
         ("use_iaac_pwin_teacher", "iaac_pwin_teacher"),
         ("r0_balance_seats", "r0_balance_seats"),
@@ -6348,6 +6778,8 @@ def main() -> None:
         cfg.schema_version = int(args.schema_version)
     if args.v10_bus_tables is not None:
         cfg.use_v10_bus_tables = bool(args.v10_bus_tables)
+    if args.min_char_card_floor is not None:
+        cfg.min_char_card_floor = bool(args.min_char_card_floor)
     if args.swiglu:
         cfg.use_relu_sq = False
     elif args.relu_sq:

@@ -8,6 +8,7 @@ import unittest
 import torch
 from torch import nn
 
+from retaim_train.health_gate import RedoDeadFfnMonitor
 from retaim_train.train import (
     TrainConfig,
     _check_nan_skips_abort,
@@ -15,6 +16,7 @@ from retaim_train.train import (
     _record_nan_grad_skip,
     _warn_dead_focus_ratio,
     _zero_sync_step_optimizers,
+    validate_train_cfg,
 )
 
 
@@ -84,6 +86,129 @@ class TrainGuardsTest(unittest.TestCase):
             )
         self.assertFalse(hasattr(opt, "found_inf"))
         self.assertFalse(hasattr(non_amp_opt, "found_inf"))
+
+    def test_validate_train_cfg_wave1a_guards(self) -> None:
+        with self.assertRaisesRegex(ValueError, "max_precond_dim"):
+            validate_train_cfg(TrainConfig(max_precond_dim=-1))
+        with self.assertRaisesRegex(ValueError, "def_mc_max_pending"):
+            validate_train_cfg(TrainConfig(def_mc_max_pending=0))
+        # Blocks N=4096 even with smaller minibatch (11.18+ GiB > 10 GiB)
+        with self.assertRaisesRegex(ValueError, "gpu_deferred_mc=True"):
+            validate_train_cfg(
+                TrainConfig(
+                    deferred_mc_value=True,
+                    gpu_deferred_mc=True,
+                    num_envs=4096,
+                    rollout_steps=128,
+                    minibatch_size=16384,
+                    def_mc_max_pending=256,
+                    precision="bf16",
+                )
+            )
+        # Blocks FP32 N=2048 P=512 (15.65+ GiB > 10 GiB)
+        with self.assertRaisesRegex(ValueError, "gpu_deferred_mc=True"):
+            validate_train_cfg(
+                TrainConfig(
+                    deferred_mc_value=True,
+                    gpu_deferred_mc=True,
+                    num_envs=2048,
+                    rollout_steps=128,
+                    def_mc_max_pending=512,
+                    precision="f32",
+                )
+            )
+        # Allows BF16 N=2048 P=256 and P=512 (<= 10 GiB peak)
+        validate_train_cfg(
+            TrainConfig(
+                deferred_mc_value=True,
+                gpu_deferred_mc=True,
+                num_envs=2048,
+                rollout_steps=128,
+                def_mc_max_pending=256,
+                precision="bf16",
+                use_critic_opp_hand=True,
+                ppg_deferred_anchor=True,
+            )
+        )
+        validate_train_cfg(
+            TrainConfig(
+                deferred_mc_value=True,
+                gpu_deferred_mc=True,
+                num_envs=2048,
+                rollout_steps=128,
+                def_mc_max_pending=512,
+                precision="bf16",
+                use_critic_opp_hand=True,
+                ppg_deferred_anchor=True,
+            )
+        )
+
+    def test_ppg_aux_raw_signature_matches_compute_ppg_aux_loss(self) -> None:
+        import inspect
+        from pathlib import Path
+
+        from retaim_train.train import _compute_ppg_aux_loss
+
+        ppg_sig = inspect.signature(_compute_ppg_aux_loss)
+        self.assertNotIn("select_ent_floor", ppg_sig.parameters)
+        self.assertNotIn("select_ent_target_ratio", ppg_sig.parameters)
+        train_src = Path(__file__).resolve().parents[1] / "retaim_train" / "train.py"
+        text = train_src.read_text(encoding="utf-8")
+        idx = text.index("def _ppg_aux_raw(")
+        block = text[idx : text.index("raw_model = model._orig_mod", idx)]
+        self.assertNotIn("select_ent_floor", block)
+        self.assertNotIn("select_ent_target_ratio", block)
+
+    def test_redo_dead_ffn_monitor_readonly(self) -> None:
+        class _DummyReluBlk(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.relu_fc1 = nn.Linear(4, 4, bias=False)
+                with torch.no_grad():
+                    self.relu_fc1.weight.zero_()
+                    # Half of neurons strictly active, half strictly dead
+                    self.relu_fc1.weight[0, 0] = 1.0
+                    self.relu_fc1.weight[1, 1] = 1.0
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                return torch.relu(self.relu_fc1(x)).square()
+
+        class _DummySwiGluBlk(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.gate_up = nn.Linear(4, 8, bias=False)
+                with torch.no_grad():
+                    self.gate_up.weight.zero_()
+                    self.gate_up.weight[0, 0] = 1.0
+                    self.gate_up.weight[4, 0] = 1.0  # unit 0 active; units 1,2,3 dead
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                g, u = self.gate_up(x).chunk(2, dim=-1)
+                return torch.nn.functional.silu(g) * u
+
+        class _DummyModel(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = nn.ModuleList([_DummyReluBlk(), _DummySwiGluBlk()])
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                for b in self.blocks:
+                    _ = b(x)
+                return x
+
+        m = _DummyModel()
+        w0_before = m.blocks[0].relu_fc1.weight.detach().clone()
+        w1_before = m.blocks[1].gate_up.weight.detach().clone()
+        x = torch.ones((8, 4))
+        with RedoDeadFfnMonitor(m) as mon:
+            _ = m(x)
+        # 2/4 dead in blk0 + 3/4 dead in blk1 = 5/8 = 62.5%
+        self.assertAlmostEqual(mon.dead_pct, 62.5, places=3)
+        # 100% read-only: zero weight mutations and hooks removed
+        self.assertTrue(torch.equal(m.blocks[0].relu_fc1.weight, w0_before))
+        self.assertTrue(torch.equal(m.blocks[1].gate_up.weight, w1_before))
+        self.assertEqual(len(m.blocks[0].relu_fc1._forward_hooks), 0)
+        self.assertEqual(len(m.blocks[1].gate_up._forward_hooks), 0)
 
 
 if __name__ == "__main__":

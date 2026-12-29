@@ -115,6 +115,8 @@ def _zeropower_via_newtonschulz5(
 class SlicedMuon(torch.optim.Optimizer):
     """Self-contained Muon optimizer supporting per-projection `dim=0` slicing."""
 
+    _step_supports_amp_scaling = True
+
     def __init__(
         self,
         params: Iterable[torch.nn.Parameter] | Iterable[dict[str, Any]],
@@ -151,11 +153,37 @@ class SlicedMuon(torch.optim.Optimizer):
         super().__init__(params, defaults)
 
     @torch.no_grad()
-    def step(self, closure=None):
+    def step(self, closure=None, found_inf: torch.Tensor | None = None):
         loss = None
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+
+        eff_found_inf = found_inf if found_inf is not None else getattr(self, "found_inf", None)
+        eff_grad_scale = getattr(self, "grad_scale", None)
+        skip_flags: dict[torch.device, torch.Tensor] = {}
+        scale_cache: dict[torch.device, torch.Tensor] = {}
+
+        def _get_skip(dev: torch.device) -> torch.Tensor | None:
+            if eff_found_inf is None:
+                return None
+            sk = skip_flags.get(dev)
+            if sk is None:
+                if eff_found_inf.dtype == torch.bool:
+                    sk = eff_found_inf.to(device=dev, non_blocking=True).reshape(1, 1)
+                else:
+                    sk = (eff_found_inf.to(device=dev, non_blocking=True) != 0).reshape(1, 1)
+                skip_flags[dev] = sk
+            return sk
+
+        def _get_scale(dev: torch.device) -> torch.Tensor | None:
+            if eff_grad_scale is None:
+                return None
+            sc = scale_cache.get(dev)
+            if sc is None:
+                sc = eff_grad_scale.to(device=dev, dtype=torch.float32, non_blocking=True)
+                scale_cache[dev] = sc
+            return sc
 
         for group in self.param_groups:
             lr: float = group["lr"]
@@ -181,12 +209,44 @@ class SlicedMuon(torch.optim.Optimizer):
 
                 state = self.state[p]
                 if len(state) == 0:
+                    state["step"] = torch.zeros((), dtype=torch.float32, device=p.device)
                     state["momentum_buffer"] = torch.zeros_like(
                         p, memory_format=torch.preserve_format
                     )
+                elif "step" not in state:
+                    state["step"] = torch.zeros((), dtype=torch.float32, device=p.device)
+                elif state["step"].dtype != torch.float32 or state["step"].device != p.device:
+                    state["step"] = state["step"].to(device=p.device, dtype=torch.float32)
+
+                skip_p = _get_skip(p.device)
+                scale_p = _get_scale(p.device)
+                if skip_p is not None:
+                    state["step"].add_((~skip_p.reshape(())).to(dtype=torch.float32))
+                else:
+                    state["step"].add_(1.0)
+
+                g = grad
+                if skip_p is not None:
+                    # Zero out non-finite grads BEFORE momentum & NS-5 matmuls so `NaN * 0` never leaks.
+                    g = torch.where(skip_p, torch.zeros_like(g), g)
+                if scale_p is not None:
+                    if skip_p is not None:
+                        safe_scale = torch.where(
+                            skip_p.reshape(()), torch.ones_like(scale_p), scale_p
+                        )
+                        g = torch.where(skip_p, g, g / safe_scale.to(dtype=g.dtype))
+                    else:
+                        g = g / scale_p.to(dtype=g.dtype)
+
                 buf: torch.Tensor = state["momentum_buffer"]
-                buf.lerp_(grad, 1.0 - momentum)
-                update = grad.lerp(buf, momentum) if nesterov else buf
+                if skip_p is not None:
+                    buf_new = torch.lerp(buf, g, 1.0 - momentum)
+                    buf_eff = torch.where(skip_p, buf, buf_new)
+                    buf.copy_(buf_eff)
+                else:
+                    buf.lerp_(g, 1.0 - momentum)
+                    buf_eff = buf
+                update = g.lerp(buf_eff, momentum) if nesterov else buf_eff
 
                 n_slices = slice_dim0 if (slice_dim0 > 1 and p.shape[0] % slice_dim0 == 0) else 1
                 sub_rows = p.shape[0] // n_slices
@@ -194,17 +254,23 @@ class SlicedMuon(torch.optim.Optimizer):
                 key = (sub_rows, sub_cols, update.dtype, update.device)
                 buckets.setdefault(key, []).append((p, n_slices, update.view(n_slices, sub_rows, sub_cols)))
 
-            for (sub_rows, sub_cols, _dt, _dev), items in buckets.items():
+            for (sub_rows, sub_cols, _dt, dev), items in buckets.items():
                 scale = 0.2 * math.sqrt(max(sub_rows, sub_cols))
                 stacked = torch.cat([u for _, _, u in items], dim=0)  # [N_tot, R, C]
                 ortho_all = _zeropower_via_newtonschulz5(stacked, steps=ns_steps, eps=eps) * scale
+                skip_p = _get_skip(dev)
                 offset = 0
                 for p, n_slices, _ in items:
                     ortho = ortho_all[offset : offset + n_slices].reshape_as(p)
                     offset += n_slices
-                    if weight_decay != 0.0:
-                        p.mul_(1.0 - lr * weight_decay)
-                    p.add_(ortho.to(dtype=p.dtype), alpha=-lr)
+                    if skip_p is not None:
+                        p_new = p.mul(1.0 - lr * weight_decay) if weight_decay != 0.0 else p
+                        p_new = p_new.add(ortho.to(dtype=p.dtype), alpha=-lr)
+                        p.copy_(torch.where(skip_p, p, p_new))
+                    else:
+                        if weight_decay != 0.0:
+                            p.mul_(1.0 - lr * weight_decay)
+                        p.add_(ortho.to(dtype=p.dtype), alpha=-lr)
 
         return loss
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Self
 
 
 @dataclass
@@ -440,3 +441,72 @@ def check_trunk_rms_ratio(
             if not math.isfinite(rms) or rms > aux_ceiling:
                 issues.append(f"{attr} weight RMS {rms:.2f} > ceiling {aux_ceiling:.2f}")
     return issues
+
+
+class RedoDeadFfnMonitor:
+    """Read-only context manager measuring ReDo dormant/dead FFN neuron percentage.
+
+    Attaches temporary forward hooks to `blocks.*.relu_fc1` (ReLU^2) and `blocks.*.gate_up`
+    (SwiGLU) during a single `no_grad()` eval pass and performs zero weight resets.
+    """
+
+    def __init__(self, model: object, *, threshold: float = 0.025) -> None:
+        self._model = model
+        self._threshold = float(threshold)
+        self._handles: list[object] = []
+        self._dead_count: int = 0
+        self._total_count: int = 0
+
+    def _record_activations(self, act: object) -> None:
+        import torch
+
+        t = act.detach()  # type: ignore[attr-defined]
+        if t.numel() == 0:
+            return
+        col_mean = t.float().reshape(-1, t.shape[-1]).mean(dim=0)
+        layer_mean = col_mean.mean()
+        n_units = int(col_mean.numel())
+        if not torch.isfinite(layer_mean) or float(layer_mean.item()) <= 0.0:
+            self._dead_count += n_units
+        else:
+            self._dead_count += int((col_mean <= (self._threshold * layer_mean)).sum().item())
+        self._total_count += n_units
+
+    def __enter__(self) -> Self:
+        import torch.nn.functional as F
+
+        self._dead_count = 0
+        self._total_count = 0
+        self._handles = []
+        blocks = getattr(self._model, "blocks", None)
+        if blocks is None:
+            return self
+        for blk in blocks:
+            relu_fc1 = getattr(blk, "relu_fc1", None)
+            if relu_fc1 is not None and hasattr(relu_fc1, "register_forward_hook"):
+
+                def _hook_relu(_mod: object, _inp: object, out: object) -> None:
+                    self._record_activations(F.relu(out).square())  # type: ignore[arg-type]
+
+                self._handles.append(relu_fc1.register_forward_hook(_hook_relu))
+                continue
+            gate_up = getattr(blk, "gate_up", None)
+            if gate_up is not None and hasattr(gate_up, "register_forward_hook"):
+
+                def _hook_swiglu(_mod: object, _inp: object, out: object) -> None:
+                    gate, up = out.chunk(2, dim=-1)  # type: ignore[attr-defined]
+                    self._record_activations((F.silu(gate.float()) * up.float()).abs())
+
+                self._handles.append(gate_up.register_forward_hook(_hook_swiglu))
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        for h in self._handles:
+            h.remove()  # type: ignore[attr-defined]
+        self._handles.clear()
+
+    @property
+    def dead_pct(self) -> float:
+        if self._total_count <= 0:
+            return 0.0
+        return 100.0 * (self._dead_count / self._total_count)

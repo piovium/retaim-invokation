@@ -109,9 +109,15 @@ class GameCatalog:
     char_sem_mat: np.ndarray  # [N_chars, 64] unit-normed
     site_max_copies: np.ndarray  # [L] int64 (1 or 2)
     site_is_legend: np.ndarray  # [L] bool
+    v3_special_energy: bool = False
 
 
-def load_catalog(repo_root: Path) -> GameCatalog:
+def load_catalog(
+    repo_root: Path,
+    *,
+    static_sem_path: Path | None = None,
+    v3_special_energy: bool = False,
+) -> GameCatalog:
     s_txt = (repo_root / "crates/retaim-core/src/generated_share_ids.rs").read_text()
     m_tbl = re.search(r"SHARE_ID_TO_OFFICIAL.*?=\s*&\[(.*?)\];", s_txt, re.DOTALL)
     assert m_tbl is not None
@@ -126,7 +132,7 @@ def load_catalog(repo_root: Path) -> GameCatalog:
     assert m_tb is not None
     tag_bits = {
         name: 1 << int(shift)
-        for name, shift in re.findall(r"pub const (\w+): u64 = 1 << (\d+);", m_tb.group(1))
+        for name, shift in re.findall(r"pub const (\w+): u(?:64|128) = 1 << (\d+);", m_tb.group(1))
     }
 
     def parse_tags(expr: str) -> int:
@@ -151,7 +157,12 @@ def load_catalog(repo_root: Path) -> GameCatalog:
     char_vocab_ids = [int(x) for x in re.findall(r"\d+", m_cv.group(1))]
     ent_vocab_ids = [int(x) for x in re.findall(r"\d+", m_ev.group(1))]
 
-    sem_bin = (repo_root / "crates/retaim-core/src/v2/generated/static_sem.bin").read_bytes()
+    sem_path = (
+        static_sem_path
+        if static_sem_path is not None
+        else (repo_root / "crates/retaim-core/src/v2/generated/static_sem.bin")
+    )
+    sem_bin = sem_path.read_bytes()
     rec_bytes = 2 + 64 * 4
     sem_table: dict[int, np.ndarray] = {}
     for off in range(0, len(sem_bin), rec_bytes):
@@ -175,6 +186,8 @@ def load_catalog(repo_root: Path) -> GameCatalog:
         tags = parse_tags(re.search(r"tags:\s*([^,]+),", b).group(1))
         hp = int(re.search(r"max_health:\s*(\d+)", b).group(1))
         en = int(re.search(r"max_energy:\s*(\d+)", b).group(1))
+        m_sp = re.search(r"special_energy_max:\s*(\d+)", b)
+        sp_en = int(m_sp.group(1)) if m_sp is not None else 0
         lunar = int(re.search(r"enabled_lunar_mask:\s*(\d+)", b).group(1))
         vid = char_vocab_ids[ci] if ci < len(char_vocab_ids) else 0
         sem = sem_table.get(vid, np.zeros(64, dtype=np.float32))
@@ -182,6 +195,7 @@ def load_catalog(repo_root: Path) -> GameCatalog:
             "tags": tags,
             "hp": hp,
             "energy": en,
+            "special_energy_max": sp_en,
             "lunar": lunar,
             "idx": len(char_ids),
             "sem": sem,
@@ -316,6 +330,7 @@ def load_catalog(repo_root: Path) -> GameCatalog:
         char_sem_mat=char_sem_mat,
         site_max_copies=site_max_copies,
         site_is_legend=site_is_legend,
+        v3_special_energy=bool(v3_special_energy),
     )
 
 
@@ -428,7 +443,12 @@ def legal_mask_for_team(cat: GameCatalog, trio: tuple[int, int, int], filter_wea
     return mask
 
 
-def team_features_np(cat: GameCatalog, trio: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray]:
+def team_features_np(
+    cat: GameCatalog,
+    trio: tuple[int, int, int],
+    *,
+    v3_special_energy: bool | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     """Return `(char_indices [3], dense_team_feats [D])` invariant to char ordering."""
     c_idx = np.array([cat.char_to_idx[c] for c in trio], dtype=np.int64)
     ttags = [cat.chars[c]["tags"] for c in trio]
@@ -458,11 +478,19 @@ def team_features_np(cat: GameCatalog, trio: tuple[int, int, int]) -> tuple[np.n
 
     # 5. Special mechanics & stats (9)
     hps = [cat.chars[c]["hp"] for c in trio]
-    ens = [cat.chars[c]["energy"] for c in trio]
+    use_v3_energy = cat.v3_special_energy if v3_special_energy is None else bool(v3_special_energy)
+    if use_v3_energy:
+        ens = [
+            max(cat.chars[c]["energy"], cat.chars[c].get("special_energy_max", 0)) for c in trio
+        ]
+        en_sum_denom, en_max_denom = 15.0, 7.0
+    else:
+        ens = [cat.chars[c]["energy"] for c in trio]
+        en_sum_denom, en_max_denom = 9.0, 4.0
     feats.append(sum(hps) / 36.0)
     feats.append(max(hps) / 15.0)
-    feats.append(sum(ens) / 9.0)
-    feats.append(max(ens) / 4.0)
+    feats.append(sum(ens) / en_sum_denom)
+    feats.append(max(ens) / en_max_denom)
     for mech in ("NIGHTSOULS_BLESSING", "OUSIA", "PNEUMA", "BOND_OF_LIFE"):
         feats.append(sum(1 for t in ttags if t & cat.tag_bits[mech]) / 3.0)
     feats.append(sum(1 for c in trio if cat.chars[c]["lunar"] > 0) / 3.0)
@@ -2056,12 +2084,28 @@ def main() -> None:
         action="store_true",
         help="Train ONLY Full-MPS (--chi, --char-id-dropout) on full universal_v6, export --export-bin, and exit.",
     )
+    parser.add_argument(
+        "--v3-special-energy",
+        action="store_true",
+        help="Use max(max_energy, special_energy_max) with /15.0 and /7.0 denominators (default False keeps v2 exact).",
+    )
+    parser.add_argument(
+        "--static-sem",
+        type=str,
+        default="",
+        help="Optional override path for static_sem*.bin (default: crates/retaim-core/src/v2/generated/static_sem.bin).",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[2]
     device = torch.device(args.device)
+    static_sem_path = Path(args.static_sem).resolve() if args.static_sem else None
     print(f"Loading catalog & deck pools from {repo_root} (device={device})...", flush=True)
-    cat = load_catalog(repo_root)
+    cat = load_catalog(
+        repo_root,
+        static_sem_path=static_sem_path,
+        v3_special_energy=args.v3_special_energy,
+    )
     univ_decks = load_deck_pool(cat, repo_root / "decks/universal_v6.toml")
     live_decks = load_deck_pool(cat, repo_root / "decks/live_meta.toml")
     print(

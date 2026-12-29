@@ -27,7 +27,7 @@ from .model_v9 import (
 AnyPfspNet = RetaimNet | RetaimNetV7 | RetaimNetV9
 AnyPfspCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
 
-MAX_ACTIVE_PFSP_OPPS = 1
+MAX_ACTIVE_PFSP_OPPS = 4
 PFSP_ANCHOR_SLOTS = 6
 PFSP_RECENT_SLOTS = 6
 PFSP_ANCHOR_MILESTONES = (
@@ -309,6 +309,52 @@ class StratifiedPfspPool:
             if acc >= u:
                 return i
         return total - 1
+
+    def sample_active_opponents(
+        self,
+        k: int,
+        rng: random.Random,
+        exploiter_ratio: float = 0.0,
+        use_focus: bool = False,
+    ) -> list[PfspEntry]:
+        """Sample up to `min(k, MAX_ACTIVE_PFSP_OPPS, len(self))` distinct opponents without replacement.
+
+        Preserves the existing PFSP priority rule (`(1 - ema_wr)^2 + 0.015`, with uniform fallback
+        when total weight is degenerate) and optional exploiter pick for slot 0.
+        """
+        total = len(self)
+        target_k = min(max(0, int(k)), MAX_ACTIVE_PFSP_OPPS, total)
+        if target_k == 0:
+            return []
+
+        remaining = list(range(total))
+        chosen: list[PfspEntry] = []
+
+        if exploiter_ratio > 0.0 and rng.random() < exploiter_ratio:
+            hardest = self.pick_hardest_opponent(use_focus)
+            if hardest is not None:
+                self.picks_exploiter += 1
+                chosen.append(self.get(hardest))
+                remaining.remove(hardest)
+
+        while len(chosen) < target_k and remaining:
+            self.picks_priority += 1
+            weights = [self.get(i).priority() for i in remaining]
+            wsum = sum(weights)
+            if wsum <= 1e-8:
+                pos = rng.randrange(len(remaining))
+            else:
+                u = rng.random() * wsum
+                acc = 0.0
+                pos = len(remaining) - 1
+                for idx, w in enumerate(weights):
+                    acc += w
+                    if acc >= u:
+                        pos = idx
+                        break
+            chosen.append(self.get(remaining.pop(pos)))
+
+        return chosen
 
     def save_to_dir(self, stem: str, cfg: AnyPfspCfg) -> dict[str, Any]:
         pdir = Path(f"{stem}.pfsp")

@@ -491,6 +491,44 @@ class TestPfspV6(unittest.TestCase):
             self.assertEqual(len(pool), 24)
             self.assertEqual(pool.next_anchor_milestone, 6)
 
+    def test_sample_active_opponents_distinct_and_small_pools(self) -> None:
+        self.assertEqual(self.pfsp.MAX_ACTIVE_PFSP_OPPS, 4)
+        rng = random.Random(7)
+
+        # Empty pool -> []
+        empty = self.pfsp.StratifiedPfspPool(max_total=8)
+        self.assertEqual(empty.sample_active_opponents(4, rng), [])
+
+        # Small pools (1..3) return all entries with distinct IDs.
+        for sz in (1, 2, 3):
+            small = self.pfsp.StratifiedPfspPool(max_total=8)
+            small.recent = [
+                self.pfsp.PfspEntry(i + 1, (i + 1) * 100, {}, ema_wr=0.3 + 0.1 * i, games=20.0)
+                for i in range(sz)
+            ]
+            picks = small.sample_active_opponents(4, rng)
+            self.assertEqual(len(picks), sz)
+            self.assertEqual(len({e.entry_id for e in picks}), sz)
+
+        # Larger pool (6 entries): requesting 4 returns 4 distinct; requesting 8 caps at MAX_ACTIVE_PFSP_OPPS=4.
+        pool = self.pfsp.StratifiedPfspPool(max_total=12)
+        pool.recent = [
+            self.pfsp.PfspEntry(i + 1, (i + 1) * 100, {}, ema_wr=0.2 + 0.1 * i, games=30.0)
+            for i in range(6)
+        ]
+        picks4 = pool.sample_active_opponents(4, rng)
+        self.assertEqual(len(picks4), 4)
+        self.assertEqual(len({e.entry_id for e in picks4}), 4)
+        picks_cap = pool.sample_active_opponents(8, rng)
+        self.assertEqual(len(picks_cap), self.pfsp.MAX_ACTIVE_PFSP_OPPS)
+        self.assertEqual(len({e.entry_id for e in picks_cap}), self.pfsp.MAX_ACTIVE_PFSP_OPPS)
+
+        # Exploiter pick places hardest entry in slot 0 while keeping all picks distinct.
+        picks_exp = pool.sample_active_opponents(4, rng, exploiter_ratio=1.0, use_focus=False)
+        self.assertEqual(len(picks_exp), 4)
+        self.assertEqual(picks_exp[0].entry_id, 1)
+        self.assertEqual(len({e.entry_id for e in picks_exp}), 4)
+
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed in this environment")
 class TestSchedulesAndPresets(unittest.TestCase):
