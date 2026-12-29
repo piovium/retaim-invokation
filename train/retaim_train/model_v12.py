@@ -1040,7 +1040,7 @@ class RetaimNetV12(nn.Module):
             my_pile_bag_ids=my_pile_bag_ids,
             opp_played_bag_ids=opp_played_bag_ids,
         )
-        return out.log_probs, self._v_oracle_expected(out.v_oracle_logits), out.p_win_logit
+        return out.log_probs, self._v_oracle_expected(out.v_oracle_logits), torch.sigmoid(out.p_win_logit)
 
     def forward_bootstrap(
         self,
@@ -1064,7 +1064,7 @@ class RetaimNetV12(nn.Module):
             my_pile_bag_ids=my_pile_bag_ids,
             opp_played_bag_ids=opp_played_bag_ids,
         )
-        return self._v_oracle_expected(out.v_oracle_logits), out.p_win_logit
+        return self._v_oracle_expected(out.v_oracle_logits), torch.sigmoid(out.p_win_logit)
 
     def forward_win_heads(
         self,

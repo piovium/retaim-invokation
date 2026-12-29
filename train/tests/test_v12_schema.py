@@ -511,6 +511,28 @@ class TestV12Schema(unittest.TestCase):
         self.assertTrue((ready1["my_pile_bag"] == 11).all())
         self.assertTrue((ready1["opp_played_bag"] == 22).all())
 
+    def test_v12_forward_rollout_and_bootstrap_return_pwin_probs(self) -> None:
+        cfg = RetaimNetV12Config(d_model=64, n_heads=4, n_layers=2)
+        net = RetaimNetV12(cfg).eval()
+        with torch.no_grad():
+            net.pwin_fc2.bias.fill_(6.0)
+        obs = torch.zeros((2, V12_ACTOR_OBS_DIM), dtype=torch.float32)
+        tok = torch.zeros((2, V12_NUM_ENTITY_TOKENS), dtype=torch.long)
+        eq = torch.zeros((2, int(native.CHAR_EQUIP_SLOTS)), dtype=torch.long)
+        priv = torch.zeros((2, V12_PRIVILEGED_DIM), dtype=torch.float32)
+        mask = torch.ones((2, int(native.ACTION_SPACE_SIZE)), dtype=torch.float32)
+        with torch.no_grad():
+            _lp, _vo, pw_roll = net.forward_rollout(obs, tok, eq, priv, mask)
+            _vb, pw_boot = net.forward_bootstrap(obs, tok, eq, priv)
+            _owl, pw_logit = net.forward_win_heads(obs, tok, eq, priv)
+            _lps, v_search = net.forward_search(obs, tok, eq, mask)
+        self.assertTrue((pw_logit > 5.0).all())
+        self.assertTrue(((pw_roll > 0.99) & (pw_roll <= 1.0)).all())
+        self.assertTrue(((pw_boot > 0.99) & (pw_boot <= 1.0)).all())
+        self.assertTrue(torch.allclose(pw_roll, torch.sigmoid(pw_logit), atol=1e-6))
+        self.assertTrue(torch.allclose(pw_boot, torch.sigmoid(pw_logit), atol=1e-6))
+        self.assertTrue(torch.allclose(v_search, 2.0 * pw_roll - 1.0, atol=1e-6))
+
     def test_v12_train_py_cpu_smoke(self) -> None:
         with self.assertRaisesRegex(ValueError, "factored-mulligan"):
             validate_train_cfg(
