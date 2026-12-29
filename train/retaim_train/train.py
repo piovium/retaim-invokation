@@ -618,6 +618,7 @@ class TrainConfig:
     use_sheaf_equip: bool = True
     use_simple_deck_pool: bool = False
     use_isotropic_96: bool = False
+    use_peri_ln: bool = False
     deck_dropout: float = 0.10
     id_soft_cap_radius: float = 1.5
     id_emb_wd: float = 0.08
@@ -1225,6 +1226,7 @@ def _build_net_cfg(cfg: TrainConfig) -> AnyNetCfg:
             use_sheaf_equip=cfg.use_sheaf_equip,
             use_simple_deck_pool=cfg.use_simple_deck_pool,
             use_isotropic_96=cfg.use_isotropic_96,
+            use_peri_ln=cfg.use_peri_ln,
             deck_dropout=cfg.deck_dropout,
             id_soft_cap_radius=cfg.id_soft_cap_radius,
             use_critic_opp_hand=cfg.use_critic_opp_hand,
@@ -1582,7 +1584,10 @@ def build_optimizers(
             if not p.requires_grad or id(p) in muon_ids:
                 continue
             lname = name.lower()
-            is_decay = p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname
+            is_post_norm = "post_norm" in lname
+            is_decay = is_post_norm or (
+                p.ndim >= 2 and "emb" not in lname and "norm" not in lname and "bias" not in lname
+            )
             if name.startswith("gts_encoder."):
                 (enc_decay if is_decay else enc_nodecay).append(p)
             elif name == "id_emb.weight":
@@ -2775,6 +2780,7 @@ def _save_full_checkpoint(
                 "use_sheaf_equip": net_cfg.use_sheaf_equip,
                 "use_simple_deck_pool": net_cfg.use_simple_deck_pool,
                 "use_isotropic_96": net_cfg.use_isotropic_96,
+                "use_peri_ln": net_cfg.use_peri_ln,
                 "deck_dropout": net_cfg.deck_dropout,
                 "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
                 "bus_channels": net_cfg.bus_channels,
@@ -2823,6 +2829,7 @@ def _save_full_checkpoint(
             "markout_consec_fails": health_gate.markout_consec_fails,
             "pg_losses_window": [float(x) for x in health_gate.pg_losses_window],
             "pg_window_checked": bool(health_gate.pg_window_checked),
+            "trunk_rms_base": health_gate.trunk_rms_base,
         }
     write_json_atomic(Path(f"{write_stem}.state.json"), state_json)
     commit, gi_ver = native.upstream_info()
@@ -2868,6 +2875,7 @@ def _save_full_checkpoint(
                 "use_sheaf_equip": net_cfg.use_sheaf_equip,
                 "use_simple_deck_pool": net_cfg.use_simple_deck_pool,
                 "use_isotropic_96": net_cfg.use_isotropic_96,
+                "use_peri_ln": net_cfg.use_peri_ln,
                 "deck_dropout": net_cfg.deck_dropout,
                 "id_soft_cap_radius": net_cfg.id_soft_cap_radius,
                 "id_emb_wd": cfg.id_emb_wd,
@@ -3064,6 +3072,7 @@ def run_training(cfg: TrainConfig) -> None:
     global_steps = 0
     ema_adv_std = 0.5
     restored_markout_consec_fails = 0
+    restored_trunk_rms_base: float | None = None
     restored_pg_losses_window: list[float] = []
     restored_pg_window_checked = False
 
@@ -3204,6 +3213,11 @@ def run_training(cfg: TrainConfig) -> None:
                 if isinstance(raw_pg_win, list):
                     restored_pg_losses_window = [float(x) for x in raw_pg_win]
                 restored_pg_window_checked = bool(hg_st.get("pg_window_checked", False))
+                raw_tr_base = hg_st.get("trunk_rms_base")
+                if raw_tr_base is not None:
+                    tr_base_val = float(raw_tr_base)
+                    if math.isfinite(tr_base_val) and tr_base_val > 0.0:
+                        restored_trunk_rms_base = tr_base_val
             if "pfsp_pool" in st:
                 pfsp_pool.load_from_state(pfsp_root_stem, st["pfsp_pool"], net_cfg)
         opt_st_path = Path(f"{stem}.opt.safetensors")
@@ -4247,6 +4261,7 @@ def run_training(cfg: TrainConfig) -> None:
         pg_losses_window=restored_pg_losses_window,
         pg_window_checked=restored_pg_window_checked,
         markout_consec_fails=restored_markout_consec_fails,
+        trunk_rms_base=restored_trunk_rms_base,
     )
     try:
         for upd in range(start_update, loop_end_upd):
@@ -5457,6 +5472,7 @@ def run_training(cfg: TrainConfig) -> None:
             sps = batch_total / (upd_ms / 1000.0)
 
             should_log = (done_upd % max(1, cfg.log_every) == 0) or done_upd == start_update + 1 or done_upd == loop_end_upd
+            trunk_rms: float | None = None
             if should_log:
                 m = (metrics_acc / max(1, mb_count)).cpu().tolist()
                 gn_val = (gnorm_acc / max(1, opt_step_count)).item()
@@ -5504,6 +5520,21 @@ def run_training(cfg: TrainConfig) -> None:
                         trunk_weight_norm = float(torch.linalg.vector_norm(t_norms_f).item())
                     else:
                         trunk_weight_norm = 0.0
+                    if hasattr(raw_model, "measure_trunk_rms"):
+                        was_tr = raw_model.training
+                        raw_model.eval()
+                        try:
+                            s_n = min(256, int(all_obs.shape[0]))
+                            s_md = all_md[:s_n] if all_md is not None else None
+                            trunk_rms = raw_model.measure_trunk_rms(
+                                all_obs[:s_n],
+                                all_tok[:s_n],
+                                all_eq[:s_n],
+                                my_deck_ids=s_md,
+                                allow_empty_deck=(s_md is None),
+                            )
+                        finally:
+                            raw_model.train(was_tr)
                 row = {
                     "type": "train",
                     "update": done_upd,
@@ -5530,6 +5561,7 @@ def run_training(cfg: TrainConfig) -> None:
                     "param_l2_norm": param_l2_norm,
                     "max_param_norm": max_param_norm,
                     "trunk_weight_norm": trunk_weight_norm,
+                    "trunk_rms": trunk_rms,
                     "v_oracle_ev": m[10],
                     "v_pub_ev": m[11],
                     "pwin_brier": pwin_brier,
@@ -5591,6 +5623,43 @@ def run_training(cfg: TrainConfig) -> None:
 
             # Run Gate 4 (u50..100 pg_loss window) & Gate 5 (u20+ sp_s0_wr warn-only) on EVERY update,
             # independent of `--log-every`, so coarse logging can never skip or alias health gates.
+            if done_upd >= 20:
+                _hg_metrics: dict[str, float] = {"ep_sp_s0_done": float(ep_sp_s0_done)}
+                if ep_sp_s0_done > 0:
+                    _hg_metrics["sp_s0_wr"] = float(ep_sp_s0_wins / ep_sp_s0_done)
+                if should_log:
+                    _hg_metrics["pg_loss"] = float(m[1])
+                elif health_gate.cfg.pg_loss_window_start <= done_upd <= health_gate.cfg.pg_loss_window_end:
+                    _hg_metrics["pg_loss"] = float((metrics_acc[1] / max(1, mb_count)).item())
+                _mc_g = float(gae_sum["mc_grounded_frac"])
+                _b_r3p = float(gae_sum["pwin_brier_mc_r3p"])
+                _b_r02 = float(gae_sum["pwin_brier_mc_r0_2"])
+                if _mc_g > 0.0 and _b_r02 > 0.0 and _b_r3p > 0.0 and math.isfinite(_b_r3p) and math.isfinite(_b_r02):
+                    _hg_metrics["pwin_brier_mc_r3p"] = _b_r3p
+                    _hg_metrics["pwin_brier_mc_r0_2"] = _b_r02
+                if should_log:
+                    for _rms_warn in check_trunk_rms_ratio(raw_model):
+                        print(f"[health_gate] WARN at upd={done_upd}: {_rms_warn}")
+            if should_log and trunk_rms is not None:
+                _tr_warns, _tr_viols = health_gate.check_trunk_rms_explosion(done_upd, trunk_rms)
+                for _tw in _tr_warns:
+                    print(f"[health_gate] WARN at upd={done_upd}: {_tw}")
+                if _tr_viols:
+                    if cfg.save_every > 0:
+                        save_p_obj = Path(save_stem)
+                        abort_stem = str(
+                            save_p_obj.parent / ".aborted" / f"{save_p_obj.name}_u{done_upd}"
+                        )
+                        _save_full_checkpoint(
+                            model, ema_params, reg_net, reg_ema_params, optimizers, pfsp_pool,
+                            cfg, net_cfg, done_upd, global_steps, ema_adv_std,
+                            raw_decks_spec=raw_decks_spec, git_sha=git_sha,
+                            health_gate=health_gate, save_stem_override=abort_stem,
+                        )
+                        print(f"  [CKPT] Saved abort snapshot to {abort_stem}.*")
+                    raise RuntimeError(
+                        f"[health_gate] FAIL at upd={done_upd}: " + " | ".join(_tr_viols)
+                    )
             if done_upd >= 20:
                 _hg_metrics: dict[str, float] = {"ep_sp_s0_done": float(ep_sp_s0_done)}
                 if ep_sp_s0_done > 0:
@@ -6048,6 +6117,7 @@ def main() -> None:
     parser.add_argument("--simple-deck-pool", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--adt-modes", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--isotropic-96", default=None, action=argparse.BooleanOptionalAction)
+    parser.add_argument("--peri-ln", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--attnres-groups", type=int)
     parser.add_argument("--v9-curriculum", default=None, action=argparse.BooleanOptionalAction)
     parser.add_argument("--v9-slice-probs", type=str)
@@ -6205,6 +6275,7 @@ def main() -> None:
         ("use_simple_deck_pool", "simple_deck_pool"),
         ("use_adt_modes", "adt_modes"),
         ("use_isotropic_96", "isotropic_96"),
+        ("use_peri_ln", "peri_ln"),
     ):
         val = getattr(args, arg_name)
         if val is not None:

@@ -9670,3 +9670,131 @@ fn support_play_overflow_counts_once_and_nested_consume_does_not_leak_fast_actio
         "nested Consume must not leave stale post_consume_dice_len (5); must use live tracked_dice_len (7)"
     );
 }
+
+#[test]
+fn opp_hidden_removed_stolen_card_upgrades_to_seen_initial_on_own_hand_sync() {
+    use retaim_proto::bridge::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 2;
+    st.current_turn = 0;
+
+    let mut sess = ShadowSession::new(0, None);
+    // Simulate opponent->me hidden MoveEntity (e.g. 332044 hand swap) for two entities.
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 501,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                        pb::MoveEntityEm {
+                            from_who: 1,
+                            from_where: pb::EntityArea::Hand as i32,
+                            to_who: 0,
+                            to_where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 502,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    let (seen0, hidden0) = sess.opp_seen_initial_counts();
+    assert!(seen0.is_empty());
+    assert_eq!(hidden0, 2);
+
+    // Next pb::State reveals both cards in our own hand: 332005 is deck-legal, 303239 is a combat-status token (non-obtainable action card).
+    let mut st2 = st;
+    st2.player[0].hand_card.push(pb::EntityState {
+        id: 501,
+        definition_id: 332005,
+        ..Default::default()
+    });
+    st2.player[0].hand_card.push(pb::EntityState {
+        id: 502,
+        definition_id: 303239,
+        ..Default::default()
+    });
+    let note2 = pb::Notification {
+        state: Some(st2),
+        mutation: vec![],
+    };
+    sess.observe_notification(&note2, 0);
+    let (seen1, hidden1) = sess.opp_seen_initial_counts();
+    assert_eq!(
+        hidden1, 0,
+        "revealed stolen cards must clear hidden_removed"
+    );
+    assert_eq!(seen1, vec![(332005, 1)]);
+
+    // Second sync must be idempotent (no double-counting or underflow).
+    sess.observe_notification(&note2, 0);
+    let (seen2, hidden2) = sess.opp_seen_initial_counts();
+    assert_eq!(hidden2, 0);
+    assert_eq!(seen2, vec![(332005, 1)]);
+
+    // Duplicate hidden MoveEntity for same pb_id (503) counts once; pb_id == 0 always increments.
+    let dup_ev = pb::ExposedMutation {
+        mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+            pb::MoveEntityEm {
+                from_who: 1,
+                from_where: pb::EntityArea::Hand as i32,
+                to_who: 0,
+                to_where: pb::EntityArea::Hand as i32,
+                entity: Some(pb::EntityState {
+                    id: 503,
+                    definition_id: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+    };
+    let zero_ev = pb::ExposedMutation {
+        mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+            pb::MoveEntityEm {
+                from_who: 1,
+                from_where: pb::EntityArea::Hand as i32,
+                to_who: 0,
+                to_where: pb::EntityArea::Hand as i32,
+                entity: Some(pb::EntityState {
+                    id: 0,
+                    definition_id: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+    };
+    sess.observe_notification(
+        &pb::Notification {
+            state: None,
+            mutation: vec![dup_ev.clone(), dup_ev, zero_ev],
+        },
+        0,
+    );
+    assert_eq!(sess.opp_seen_initial_counts().1, 2);
+}

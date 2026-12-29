@@ -34,6 +34,8 @@ class HealthGateConfig:
     r3p_brier_min_update: int = 200
     r3p_brier_max_excess: float = 0.03
     r3p_brier_consec_required: int = 3
+    trunk_rms_warn_mult: float = 4.0
+    trunk_rms_fail_mult: float = 8.0
     ignored_dead_param_substrings: tuple[str, ...] = (
         "pmp_lambda_head",
         "gts_encoder.aux_",
@@ -55,6 +57,30 @@ class HealthGateState:
     lp_consistency_checked: bool = False
     markout_consec_fails: int = 0
     r3p_brier_consec_fails: int = 0
+    trunk_rms_base: float | None = None
+
+    def check_trunk_rms_explosion(self, update: int, trunk_rms: float) -> tuple[list[str], list[str]]:
+        """Gate 8: latch first finite positive RMS as baseline; warn > 4x, fail > 8x or non-finite."""
+        warnings: list[str] = []
+        violations: list[str] = []
+        if not math.isfinite(trunk_rms) or trunk_rms <= 0.0:
+            violations.append(f"u{update} non-finite/non-positive trunk_rms={trunk_rms}")
+            return warnings, violations
+        if self.trunk_rms_base is None:
+            self.trunk_rms_base = trunk_rms
+            return warnings, violations
+        ratio = trunk_rms / self.trunk_rms_base
+        if ratio > self.cfg.trunk_rms_fail_mult:
+            violations.append(
+                f"u{update} trunk_rms={trunk_rms:.3f} > {self.cfg.trunk_rms_fail_mult:.1f}x baseline "
+                f"({self.trunk_rms_base:.3f}, ratio={ratio:.2f}x)"
+            )
+        elif ratio > self.cfg.trunk_rms_warn_mult:
+            warnings.append(
+                f"u{update} trunk_rms={trunk_rms:.3f} > {self.cfg.trunk_rms_warn_mult:.1f}x baseline "
+                f"({self.trunk_rms_base:.3f}, ratio={ratio:.2f}x)"
+            )
+        return warnings, violations
 
     def check_zero_grad(self, named_parameters: Iterable[tuple[str, object]]) -> list[str]:
         """Update-1 gate: verify 100% of active `requires_grad` parameters received non-zero grad."""

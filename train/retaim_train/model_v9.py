@@ -253,6 +253,7 @@ class RetaimNetV9Config:
     use_sheaf_equip: bool = True
     use_simple_deck_pool: bool = False
     use_isotropic_96: bool = False
+    use_peri_ln: bool = False
     deck_dropout: float = 0.10
     id_soft_cap_radius: float = 1.5
     bus_channels: int = BUS_CHANNELS
@@ -376,6 +377,8 @@ class RetaimNetV9Config:
             meta["use_simple_deck_pool"] = "true"
         if self.use_isotropic_96:
             meta["use_isotropic_96"] = "true"
+        if self.use_peri_ln:
+            meta["use_peri_ln"] = "true"
         return meta
 
 
@@ -562,6 +565,17 @@ class R0DeckCompiler(nn.Module):
         return MatchupCacheV9(z_char=z_char, z_matchup=z_matchup, z_deck=z_deck, z_speed=z_speed)
 
 
+class _PostRmsNorm(nn.Module):
+    """Weighted RMSNorm used on residual branches when `use_peri_ln=True`."""
+
+    def __init__(self, d: int, init_scale: float) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.full((d,), float(init_scale)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return rms_norm(x) * self.weight.to(x.dtype)
+
+
 class HybridBlockV9(nn.Module):
     """Bias-free QK-Norm hybrid Transformer block (`cross`, `self`, `ReLU²`/`SwiGLU` FFN + ADT)."""
 
@@ -574,6 +588,8 @@ class HybridBlockV9(nn.Module):
         has_cross: bool,
         has_self: bool,
         attn_backend: str,
+        use_peri_ln: bool = False,
+        peri_init_scale: float = 1.0,
     ) -> None:
         super().__init__()
         self.n_heads = max(1, n_heads)
@@ -588,19 +604,27 @@ class HybridBlockV9(nn.Module):
             self.cross_q: nn.Linear | None = nn.Linear(d, d, bias=False)
             self.cross_gate: nn.Linear | None = nn.Linear(d, self.n_heads, bias=False)
             self.cross_o: nn.Linear | None = nn.Linear(d, d, bias=False)
+            self.cross_post_norm: _PostRmsNorm | None = (
+                _PostRmsNorm(d, peri_init_scale) if use_peri_ln else None
+            )
         else:
             self.cross_q = None
             self.cross_gate = None
             self.cross_o = None
+            self.cross_post_norm = None
 
         if has_self:
             self.qkv: nn.Linear | None = nn.Linear(d, d * 3, bias=False)
             self.self_gate: nn.Linear | None = nn.Linear(d, self.n_heads, bias=False)
             self.o_proj: nn.Linear | None = nn.Linear(d, d, bias=False)
+            self.self_post_norm: _PostRmsNorm | None = (
+                _PostRmsNorm(d, peri_init_scale) if use_peri_ln else None
+            )
         else:
             self.qkv = None
             self.self_gate = None
             self.o_proj = None
+            self.self_post_norm = None
 
         if use_relu_sq:
             self.gate_up: nn.Linear | None = None
@@ -612,6 +636,9 @@ class HybridBlockV9(nn.Module):
             self.down = nn.Linear(d_ff, d, bias=False)
             self.relu_fc1 = None
             self.relu_fc2 = None
+        self.ffn_post_norm: _PostRmsNorm | None = (
+            _PostRmsNorm(d, peri_init_scale) if use_peri_ln else None
+        )
 
     def forward(
         self,
@@ -631,7 +658,10 @@ class HybridBlockV9(nn.Module):
             q_c = rms_norm(self.cross_q(h_c).view(bsz, seq, self.n_heads, self.head_dim)).transpose(1, 2)
             cross_out = _cross_attention(q_c, k_ctx, v_ctx, ctx_bias, self.attn_backend).transpose(1, 2)
             c_gate = torch.sigmoid(self.cross_gate(h_c)).unsqueeze(-1)
-            x = x + self.cross_o((cross_out * c_gate).reshape(bsz, seq, d))
+            c_upd = self.cross_o((cross_out * c_gate).reshape(bsz, seq, d))
+            if self.cross_post_norm is not None:
+                c_upd = self.cross_post_norm(c_upd)
+            x = x + c_upd
 
         kv_out: tuple[torch.Tensor, torch.Tensor] | None = None
         if self.qkv is not None and self.self_gate is not None and self.o_proj is not None:
@@ -647,7 +677,10 @@ class HybridBlockV9(nn.Module):
             else:
                 self_out = _cross_attention(q, k, v, self_bias, self.attn_backend).transpose(1, 2)
             s_gate = torch.sigmoid(self.self_gate(h_s)).unsqueeze(-1)
-            x = x + self.o_proj((self_out * s_gate).reshape(bsz, seq, d))
+            s_upd = self.o_proj((self_out * s_gate).reshape(bsz, seq, d))
+            if self.self_post_norm is not None:
+                s_upd = self.self_post_norm(s_upd)
+            x = x + s_upd
 
         h_f = rms_norm(x)
         if self.use_relu_sq:
@@ -660,6 +693,8 @@ class HybridBlockV9(nn.Module):
             ff = self.down(F.silu(gate) * up)
         if ffn_mod is not None:
             ff = ff * ffn_mod.unsqueeze(1)
+        if self.ffn_post_norm is not None:
+            ff = self.ffn_post_norm(ff)
         return x + ff, kv_out
 
 
@@ -818,6 +853,12 @@ class RetaimNetV9(nn.Module):
             else None
         )
 
+        block_sched = [
+            (False, True) if cfg.use_isotropic_96 else layer_schedule_v9(i, cfg.n_layers)
+            for i in range(cfg.n_layers)
+        ]
+        n_sub = sum(int(hc) + int(hs) + 1 for hc, hs in block_sched)
+        peri_init_scale = 1.0 / math.sqrt(max(1, n_sub))
         self.blocks = nn.ModuleList(
             [
                 HybridBlockV9(
@@ -825,9 +866,11 @@ class RetaimNetV9(nn.Module):
                     n_heads=n_heads,
                     use_relu_sq=cfg.use_relu_sq,
                     ffn_mult=cfg.ffn_mult,
-                    has_cross=False if cfg.use_isotropic_96 else layer_schedule_v9(i, cfg.n_layers)[0],
-                    has_self=True if cfg.use_isotropic_96 else layer_schedule_v9(i, cfg.n_layers)[1],
+                    has_cross=block_sched[i][0],
+                    has_self=block_sched[i][1],
                     attn_backend=cfg.attn_backend,
+                    use_peri_ln=cfg.use_peri_ln,
+                    peri_init_scale=peri_init_scale,
                 )
                 for i in range(cfg.n_layers)
             ]
@@ -1311,6 +1354,10 @@ class RetaimNetV9(nn.Module):
                 bsz, len(self.blocks), self.cfg.d_model
             )
 
+        if self.cfg.use_peri_ln:
+            core = rms_norm(core)
+            ctx_tok = rms_norm(ctx_tok)
+
         n_blocks = len(self.blocks)
         if self.cfg.use_isotropic_96:
             x_all = torch.cat((core, ctx_tok), dim=1)
@@ -1550,6 +1597,28 @@ class RetaimNetV9(nn.Module):
 
     def _belief(self, ctx_h3: torch.Tensor) -> torch.Tensor:
         return self.belief_fc2(F.silu(rms_norm(self.belief_fc1(ctx_h3)))).float()
+
+    @torch.no_grad()
+    def measure_trunk_rms(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        *,
+        my_deck_ids: torch.Tensor | None = None,
+        allow_empty_deck: bool = False,
+    ) -> float:
+        """Compute unnormalized activation RMS of post-block `core` residual tokens."""
+        _, core, *_ = self.encode_backbone(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            True,
+            my_deck_ids=my_deck_ids,
+            allow_empty_deck=allow_empty_deck,
+        )
+        assert core is not None
+        return float(core.float().pow(2).mean().sqrt().item())
 
     def forward_policy(
         self,
@@ -2177,6 +2246,7 @@ def load_and_verify_safetensors_v9(
                 ("use_sheaf_equip", "true", "true" if cfg.use_sheaf_equip else "false"),
                 ("use_simple_deck_pool", "false", "true" if cfg.use_simple_deck_pool else "false"),
                 ("use_isotropic_96", "false", "true" if cfg.use_isotropic_96 else "false"),
+                ("use_peri_ln", "false", "true" if cfg.use_peri_ln else "false"),
             ):
                 got_opt = meta.get(opt_key, opt_default)
                 if got_opt != opt_val:

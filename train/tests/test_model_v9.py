@@ -898,6 +898,93 @@ class TestExp112StripDownToggles(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             load_and_verify_safetensors_v9(ckpt, bad_cfg, strict_meta=True)
 
+    def test_peri_ln_init_wd_routing_and_backward_compat(self) -> None:
+        import math
+
+        from retaim_train.cuda_arena import load_eval_net
+        from retaim_train.train import TrainConfig, build_optimizers
+
+        # 1. Default use_peri_ln=False must omit metadata key and post_norm params.
+        cfg_off = RetaimNetV9Config.v9_deep(
+            d_model=64,
+            n_heads=4,
+            n_layers=8,
+            use_gts_ir_net=False,
+            use_block_attnres=False,
+            use_full_bus96=False,
+            use_r0_deck_compiler=False,
+            use_adt_modes=False,
+            use_sheaf_equip=False,
+            use_simple_deck_pool=True,
+            attn_backend="math",
+        )
+        net_off = RetaimNetV9(cfg_off)
+        self.assertNotIn("use_peri_ln", cfg_off.metadata_dict())
+        self.assertFalse(any("post_norm" in k for k in net_off.state_dict()))
+
+        # 2. L=8 (3C+4S+8F=15 sublayers) and L=4 (2C+2S+4F=8 sublayers) init scales.
+        for n_layers, expected_nsub in ((8, 15), (4, 8)):
+            cfg_on = RetaimNetV9Config(
+                **{**cfg_off.__dict__, "n_layers": n_layers, "use_peri_ln": True}
+            )
+            net_on = RetaimNetV9(cfg_on)
+            self.assertEqual(cfg_on.metadata_dict().get("use_peri_ln"), "true")
+            expected_scale = 1.0 / math.sqrt(expected_nsub)
+            post_norm_params = [
+                (n, p) for n, p in net_on.named_parameters() if "post_norm" in n
+            ]
+            self.assertEqual(len(post_norm_params), expected_nsub)
+            for name, p in post_norm_params:
+                self.assertTrue(
+                    torch.allclose(p.detach(), torch.full_like(p, expected_scale), atol=1e-6),
+                    name,
+                )
+
+            if n_layers == 4:
+                tcfg = TrainConfig(
+                    arch="v9",
+                    d_model=64,
+                    n_heads=4,
+                    n_layers=4,
+                    optimizer="sliced-soap",
+                    weight_decay=0.01,
+                    use_peri_ln=True,
+                )
+                opts, trunk_2d = build_optimizers(net_on, tcfg, torch.device("cpu"))
+                trunk_ids = {id(p) for p in trunk_2d}
+                decay_ids = set()
+                nodecay_ids = set()
+                for opt in opts:
+                    for pg in opt.param_groups:
+                        wd = float(pg.get("weight_decay", 0.0))
+                        for p in pg["params"]:
+                            if wd > 0.0:
+                                decay_ids.add(id(p))
+                            else:
+                                nodecay_ids.add(id(p))
+                for name, p in post_norm_params:
+                    self.assertNotIn(id(p), trunk_ids, name)
+                    self.assertIn(id(p), decay_ids, f"{name} must receive weight decay")
+                    self.assertNotIn(id(p), nodecay_ids, name)
+
+                batch = _sample_real_v9_batch(4)
+                rms = net_on.eval().measure_trunk_rms(
+                    batch["actor_obs"],
+                    batch["token_ids"],
+                    batch["char_equip_ids"],
+                    my_deck_ids=batch["my_deck_ids"],
+                )
+                self.assertTrue(math.isfinite(rms) and rms > 0.0)
+                with tempfile.TemporaryDirectory(prefix="retaim_peri_ln_") as td:
+                    ckpt = Path(td) / "model.safetensors"
+                    export_safetensors_v9(net_on, ckpt, cfg_on, bake_serving=True)
+                    reloaded, _ = load_eval_net(ckpt, torch.device("cpu"), attn_backend="math")
+                    self.assertIsInstance(reloaded, RetaimNetV9)
+                    assert isinstance(reloaded, RetaimNetV9)
+                    self.assertTrue(reloaded.cfg.use_peri_ln)
+                    with self.assertRaises(ValueError):
+                        load_and_verify_safetensors_v9(ckpt, RetaimNetV9Config(**{**cfg_on.__dict__, "use_peri_ln": False}), strict_meta=True)
+
 
 if __name__ == "__main__":
     unittest.main()

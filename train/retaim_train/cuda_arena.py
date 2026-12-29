@@ -167,6 +167,7 @@ def load_eval_net(
             use_sheaf_equip=_meta_bool(meta, "use_sheaf_equip", defaults9.use_sheaf_equip),
             use_simple_deck_pool=_meta_bool(meta, "use_simple_deck_pool", defaults9.use_simple_deck_pool),
             use_isotropic_96=_meta_bool(meta, "use_isotropic_96", defaults9.use_isotropic_96),
+            use_peri_ln=_meta_bool(meta, "use_peri_ln", defaults9.use_peri_ln),
             bus_channels=int(meta.get("bus_channels", defaults9.bus_channels)),
             r0_d_model=int(meta.get("r0_d_model", defaults9.r0_d_model)),
             r0_n_heads=int(meta.get("r0_n_heads", defaults9.r0_n_heads)),

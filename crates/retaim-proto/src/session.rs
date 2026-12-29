@@ -736,6 +736,7 @@ pub struct ShadowSession {
     own_deck: OwnDeckTracker,
     opp_seen_initial_by_pb_id: HashMap<i32, u32>,
     opp_hidden_initial_removed: u8,
+    opp_hidden_removed_pb_ids: HashSet<i32>,
     opp_hand_candidates: HashMap<i32, Vec<u32>>,
     /// Conservative per-lane lower bound on opponent's remaining dice (`0=Omni, 1..=7=Cryo..=Dendro`).
     opp_min_known_dice: [u8; 8],
@@ -811,6 +812,7 @@ impl ShadowSession {
             own_deck: OwnDeckTracker::new(own_deck),
             opp_seen_initial_by_pb_id: HashMap::new(),
             opp_hidden_initial_removed: 0,
+            opp_hidden_removed_pb_ids: HashSet::new(),
             opp_hand_candidates: HashMap::new(),
             opp_min_known_dice: [0; 8],
             opp_init_slot0_pb_id: None,
@@ -1054,6 +1056,9 @@ impl ShadowSession {
                 .find_entity(def_id)
                 .is_some_and(|di| is_obtainable_action_card(&REGISTRY_V2.entities[di as usize]))
         {
+            if self.opp_hidden_removed_pb_ids.remove(&pb_id) {
+                self.opp_hidden_initial_removed = self.opp_hidden_initial_removed.saturating_sub(1);
+            }
             self.opp_seen_initial_by_pb_id
                 .entry(pb_id)
                 .or_insert(def_id);
@@ -1066,8 +1071,29 @@ impl ShadowSession {
             prev_origin,
             CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
         );
-        if !non_initial && (pb_id == 0 || !self.opp_seen_initial_by_pb_id.contains_key(&pb_id)) {
+        if non_initial {
+            return;
+        }
+        if pb_id == 0
+            || (!self.opp_seen_initial_by_pb_id.contains_key(&pb_id)
+                && self.opp_hidden_removed_pb_ids.insert(pb_id))
+        {
             self.opp_hidden_initial_removed = self.opp_hidden_initial_removed.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    fn upgrade_opp_hidden_removed(&mut self, pb_id: i32, def_id: u32) {
+        if pb_id != 0 && def_id != 0 && self.opp_hidden_removed_pb_ids.remove(&pb_id) {
+            self.opp_hidden_initial_removed = self.opp_hidden_initial_removed.saturating_sub(1);
+            if REGISTRY_V2
+                .find_entity(def_id)
+                .is_some_and(|di| is_obtainable_action_card(&REGISTRY_V2.entities[di as usize]))
+            {
+                self.opp_seen_initial_by_pb_id
+                    .entry(pb_id)
+                    .or_insert(def_id);
+            }
         }
     }
 
@@ -1334,6 +1360,7 @@ impl ShadowSession {
                         let rec = self.entities.entry(ent.id).or_default();
                         rec.def_id = did;
                         let origin = rec.origin;
+                        self.upgrade_opp_hidden_removed(ent.id, did);
                         if pi == me {
                             self.own_deck.record_initial_seen(ent.id, did, origin);
                         } else if reg
@@ -1353,6 +1380,7 @@ impl ShadowSession {
                         let did = hc.definition_id as u32;
                         rec.def_id = did;
                         let origin = rec.origin;
+                        self.upgrade_opp_hidden_removed(hc.id, did);
                         if pi == me {
                             self.own_deck.record_initial_seen(hc.id, did, origin);
                         } else if reg
@@ -1370,6 +1398,7 @@ impl ShadowSession {
                     let rec = self.entities.entry(sp.id).or_default();
                     rec.def_id = did;
                     let origin = rec.origin;
+                    self.upgrade_opp_hidden_removed(sp.id, did);
                     if pi == me {
                         self.own_deck.record_initial_seen(sp.id, did, origin);
                     } else if reg
@@ -1382,14 +1411,18 @@ impl ShadowSession {
             }
             for sm in &p.summon {
                 if sm.id != 0 && sm.definition_id != 0 {
+                    let did = sm.definition_id as u32;
                     let rec = self.entities.entry(sm.id).or_default();
-                    rec.def_id = sm.definition_id as u32;
+                    rec.def_id = did;
+                    self.upgrade_opp_hidden_removed(sm.id, did);
                 }
             }
             for cs in &p.combat_status {
                 if cs.id != 0 && cs.definition_id != 0 {
+                    let did = cs.definition_id as u32;
                     let rec = self.entities.entry(cs.id).or_default();
-                    rec.def_id = cs.definition_id as u32;
+                    rec.def_id = did;
+                    self.upgrade_opp_hidden_removed(cs.id, did);
                 }
             }
         }

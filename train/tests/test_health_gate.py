@@ -366,6 +366,27 @@ class TestHealthGate(unittest.TestCase):
         diff = preflight_search_policy_parity(net, is_v9=True, device=torch.device("cpu"))
         self.assertLess(diff, 1e-4)
 
+    def test_gate8_trunk_rms_explosion(self) -> None:
+        st = HealthGateState(HealthGateConfig())
+        w, v = st.check_trunk_rms_explosion(1, 1.5)
+        self.assertEqual((w, v), ([], []))
+        self.assertEqual(st.trunk_rms_base, 1.5)
+        # Flat RMS stays silent.
+        self.assertEqual(st.check_trunk_rms_explosion(50, 2.0), ([], []))
+        # >4x warns without failing.
+        w4, v4 = st.check_trunk_rms_explosion(100, 7.0)
+        self.assertEqual(len(w4), 1)
+        self.assertEqual(v4, [])
+        # >8x fails.
+        _, v8 = st.check_trunk_rms_explosion(120, 13.0)
+        self.assertEqual(len(v8), 1)
+        self.assertIn("trunk_rms", v8[0])
+        # Non-finite / zero / negative fail immediately.
+        for bad_val in (float("nan"), float("inf"), 0.0, -1.0):
+            _, vbad = st.check_trunk_rms_explosion(130, bad_val)
+            self.assertEqual(len(vbad), 1)
+            self.assertIn("non-finite", vbad[0])
+
 
 if __name__ == "__main__":
     unittest.main()
