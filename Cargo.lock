@@ -5524,6 +5524,8 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "retaim-core",
+ "retaim-sdk-core",
+ "retaim-sdk-search",
 ]
 
 [[package]]
@@ -5553,6 +5555,23 @@ dependencies = [
  "retaim-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "retaim-sdk-core"
+version = "0.1.0"
+source = "git+https://github.com/piovium/retaim-sdk.git?branch=main#6eeee0c64ae9dd6afd99f9343a113dc7b72b5036"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
+name = "retaim-sdk-search"
+version = "0.1.0"
+source = "git+https://github.com/piovium/retaim-sdk.git?branch=main#6eeee0c64ae9dd6afd99f9343a113dc7b72b5036"
+dependencies = [
+ "rayon",
+ "retaim-sdk-core",
 ]
 
 [[package]]

@@ -36,6 +36,8 @@ retaim-env = { path = "crates/retaim-env" }
 retaim-infer-metal = { path = "crates/retaim-infer-metal" }
 retaim-search = { path = "crates/retaim-search" }
 retaim-proto = { path = "crates/retaim-proto" }
+retaim-sdk-core = { git = "https://github.com/piovium/retaim-sdk.git", branch = "main" }
+retaim-sdk-search = { git = "https://github.com/piovium/retaim-sdk.git", branch = "main" }
 rayon = "1.10"
 half = "2.7.1"
 serde = { version = "1.0", features = ["derive"] }

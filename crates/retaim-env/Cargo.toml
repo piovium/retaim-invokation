@@ -9,4 +9,8 @@ workspace = true
 
 [dependencies]
 retaim-core = { workspace = true }
+retaim-sdk-core = { workspace = true }
 rayon = { workspace = true }
+
+[dev-dependencies]
+retaim-sdk-search = { workspace = true }

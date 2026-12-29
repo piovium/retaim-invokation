@@ -50,6 +50,7 @@ fn print_usage() {
            check-upstream           Verify UPSTREAM.toml, submodule HEAD, proto/ byte-parity, and generated_share_ids.rs\n  \
            regen-share-ids          Regenerate crates/retaim-core/src/generated_share_ids.rs from UPSTREAM.toml commit\n  \
            verify                   Run fmt, clippy (-D warnings), cargo test --workspace, check-spdx, check-agents, codegen --check, check-upstream, check-decks\n  \
+           update-sdk               Update pinned piovium/retaim-sdk git commits in both root and retaim-py Cargo.lock\n  \
            sync [--apply] [--rev R] Print (or apply) submodule + UPSTREAM.toml + proto/ sync workflow"
     );
 }
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
         "check-upstream" => check_upstream(&root),
         "regen-share-ids" => regen_share_ids(&root),
         "verify" => run_verify(&root),
+        "update-sdk" => run_update_sdk(&root),
         "sync" => run_sync(&root, &args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -92,6 +94,70 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn extract_locked_sdk_sha(lock_path: &Path, pkg_name: &str) -> Result<String, String> {
+    let text = fs::read_to_string(lock_path)
+        .map_err(|e| format!("failed to read {}: {e}", lock_path.display()))?;
+    let needle = format!("name = \"{pkg_name}\"");
+    let mut in_pkg = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t == "[[package]]" {
+            in_pkg = false;
+        } else if t == needle {
+            in_pkg = true;
+        } else if in_pkg
+            && let Some(rest) = t.strip_prefix("source = \"")
+            && rest.contains("github.com/piovium/retaim-sdk")
+            && let Some((_, sha_part)) = rest.trim_end_matches('"').rsplit_once('#')
+        {
+            return Ok(sha_part.to_string());
+        }
+    }
+    Err(format!(
+        "could not locate pinned git SHA for `{pkg_name}` in {}",
+        lock_path.display()
+    ))
+}
+
+fn run_update_sdk(root: &Path) -> Result<(), String> {
+    let commands: [&[&str]; 2] = [
+        &["update", "-p", "retaim-sdk-core", "-p", "retaim-sdk-search"],
+        &[
+            "update",
+            "--manifest-path",
+            "crates/retaim-py/Cargo.toml",
+            "-p",
+            "retaim-sdk-core",
+        ],
+    ];
+    for args in commands {
+        println!("[update-sdk] $ cargo {}", args.join(" "));
+        let status = Command::new("cargo")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .map_err(|e| format!("failed to run cargo {}: {e}", args.join(" ")))?;
+        if !status.success() {
+            return Err(format!(
+                "cargo {} failed with status {status}",
+                args.join(" ")
+            ));
+        }
+    }
+    let root_sha = extract_locked_sdk_sha(&root.join("Cargo.lock"), "retaim-sdk-core")?;
+    let py_sha =
+        extract_locked_sdk_sha(&root.join("crates/retaim-py/Cargo.lock"), "retaim-sdk-core")?;
+    if root_sha != py_sha {
+        return Err(format!(
+            "lockfile skew detected after update-sdk: root Cargo.lock={root_sha} vs crates/retaim-py/Cargo.lock={py_sha}"
+        ));
+    }
+    println!(
+        "[update-sdk] OK synced root Cargo.lock and crates/retaim-py/Cargo.lock to piovium/retaim-sdk#{root_sha}"
+    );
+    Ok(())
 }
 
 /// Validate every deck in `decks/{meta,classic,community,focus_linnea,live_meta,cold_96,universal,universal_v6,v6_curriculum}.toml`.

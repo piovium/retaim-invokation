@@ -7,6 +7,7 @@
 pub mod checkpoint_meta;
 pub mod decks;
 pub mod rl_targets;
+pub mod sdk_adapter;
 pub mod vec_env;
 
 pub use retaim_core::generated_schema::{ARCH_NAME, SAFETENSORS_DIMS_STR};
