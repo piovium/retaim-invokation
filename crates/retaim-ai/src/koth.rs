@@ -3142,6 +3142,14 @@ pub fn run_koth_server(args: &[String]) {
         fatal_shared.reclaim_stopped_idle_rooms("Fatal inference worker exit");
     });
     let (infer_server, infer_client) = if cfg.native_metal {
+        if let Some(p) = init_prec.as_deref()
+            && p != "f16"
+        {
+            eprintln!(
+                "[RetaimAI koth] --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+            );
+            std::process::exit(1);
+        }
         println!(
             "[RetaimAI koth] Using native Apple Silicon Metal backend (zero Burn dispatch overhead, fast_leaf={}).",
             cfg.fast_leaf_ckpt.is_some()

@@ -5009,9 +5009,11 @@ impl<'a> LethalSolverCtx<'a> {
                             && let Some(char_slot) = tslot.checked_sub(1)
                             && let Some(ch) = p_me.characters.get(usize::from(char_slot))
                         {
-                            let not_full = u16::from(ch.energy < ch.max_energy);
+                            let (disp_en, disp_max) =
+                                retaim_core::encoder::char_disp_energy(self.reg, ch);
+                            let not_full = u16::from(disp_en < disp_max);
                             let not_active = u16::from(ch.uid != p_me.active_char_uid);
-                            let inv_e = 15u16.saturating_sub(ch.energy.clamp(0, 15) as u16);
+                            let inv_e = 15u16.saturating_sub(disp_en.clamp(0, 15) as u16);
                             (not_full << 5) | (not_active << 4) | inv_e
                         } else {
                             0u16
@@ -6355,6 +6357,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     external_carryover: Option<&mut SearchCarryover>,
     exit_c_scale: Option<f32>,
 ) -> (SearchDecision, Option<SearchExitTarget>) {
+    let deadline = deadline.or_else(|| {
+        cfg.deadline_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| Instant::now() + Duration::from_millis(ms))
+    });
     let raw_root_bits = game.legal_action_bits(reg);
     let mut root_bits = raw_root_bits;
     if let Some(mb) = root_mask_bits {

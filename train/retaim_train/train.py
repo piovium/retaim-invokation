@@ -4951,7 +4951,8 @@ def run_training(cfg: TrainConfig) -> None:
                     f"mean_abs_lr={probe['mean_abs_lr']:.6f} approx_kl={probe['approx_kl']:.6f} "
                     f"clip_frac={probe['clip_frac']:.4f} jensen_pg={probe['jensen_pg_loss']:.6f}"
                 )
-                if cfg.id_dropout == 0.0 and cfg.peg_beta == 0.0:
+                effective_ppo_id_dropout = 0.0 if cfg.arch == "v9" else cfg.id_dropout
+                if effective_ppo_id_dropout == 0.0 and cfg.peg_beta == 0.0:
                     if probe["mean_abs_lr"] > 0.10 or probe["approx_kl"] > 0.02:
                         raise RuntimeError(
                             f"[preflight] catastrophic ratio divergence at upd={update}: {probe}"
@@ -5041,7 +5042,7 @@ def run_training(cfg: TrainConfig) -> None:
                             _malr,
                             is_amp=use_infer_amp,
                             approx_kl=_akl0,
-                            has_id_dropout=(cfg.id_dropout > 0.0),
+                            has_id_dropout=((0.0 if cfg.arch == "v9" else cfg.id_dropout) > 0.0),
                         )
                         if not _ok_lp:
                             raise RuntimeError(f"[health_gate] {_msg_lp}")
@@ -5063,7 +5064,7 @@ def run_training(cfg: TrainConfig) -> None:
                             update, _akl_p, is_amp=use_infer_amp, mean_abs_lp_diff=_malr_p
                         )
                         if not _ok_p:
-                            if cfg.id_dropout == 0.0:
+                            if (0.0 if cfg.arch == "v9" else cfg.id_dropout) == 0.0:
                                 if cfg.save_every > 0:
                                     save_p_obj = Path(save_stem)
                                     abort_stem = str(
@@ -5933,7 +5934,7 @@ def run_training(cfg: TrainConfig) -> None:
                                 ppath,
                                 plabel,
                                 num_games=cfg.champ_eval_games,
-                                seed=cfg.seed + done_upd,
+                                seed=cfg.seed,
                                 amp_dtype=amp_dtype,
                             )
                             champ_rows.append(

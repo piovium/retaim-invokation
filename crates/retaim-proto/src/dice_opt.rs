@@ -72,7 +72,7 @@ fn parse_cost(required_cost: &[pb::DiceRequirement]) -> ParsedCost {
                 let idx = (req.r#type - 1) as usize;
                 parsed.exact[idx] = parsed.exact[idx].saturating_add(req.count as u16);
             }
-            8 => {
+            8 if req.count > 0 => {
                 parsed.has_aligned = true;
                 parsed.aligned_count = parsed.aligned_count.saturating_add(req.count);
             }
@@ -539,6 +539,9 @@ fn synthesize_target_char_skills_with_pv(
     else {
         return false;
     };
+    if ch.defeated || ch.health <= 0 {
+        return false;
+    }
     let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
         return false;
     };
@@ -558,11 +561,14 @@ fn synthesize_target_char_skills_with_pv(
         let slot_idx = visible_slot;
         visible_slot += 1;
         let req_energy = cfg.required_cost.counts[DiceKind::Energy as usize];
-        if req_energy > 0 && ch.energy < i32::from(req_energy) {
+        if req_energy > 0 && cdef.special_energy_var == u8::MAX && ch.energy < i32::from(req_energy)
+        {
             continue;
         }
         let req_special = cfg.required_cost.counts[DiceKind::SpecialEnergy as usize];
-        if req_special > 0 && (ch.max_energy <= 0 || ch.energy < ch.max_energy) {
+        // Upstream io.ts populates `pb::CharacterState.energy = ch.variables[specialEnergyName]`
+        // and `max_energy = slotSize` (e.g. Skirk 1116: req_special=2, max_energy=7).
+        if req_special > 0 && ch.energy < i32::from(req_special) {
             continue;
         }
         let req_legend = cfg.required_cost.counts[DiceKind::Legend as usize];
@@ -728,12 +734,36 @@ fn collect_other_valid_actions(
     others
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SupportCarryoverBonus {
+    /// Number of additional distinct non-zero die colors needed by Liben (`322008`, `val < 3`).
+    liben_needed: u8,
+    /// Whether Vanarana (`321011`) is on board to carry over up to 2 unused dice.
+    has_vanarana: bool,
+}
+
+fn support_carryover_bonus(p_me: &pb::PlayerState) -> SupportCarryoverBonus {
+    let mut out = SupportCarryoverBonus::default();
+    for sup in &p_me.support {
+        match sup.definition_id {
+            322008 => {
+                let cur = sup.variable_value.unwrap_or(0).clamp(0, 3) as u8;
+                out.liben_needed = out.liben_needed.max(3u8.saturating_sub(cur));
+            }
+            321011 => out.has_vanarana = true,
+            _ => {}
+        }
+    }
+    out
+}
+
 fn score_remaining_dice(
     avail: &[u8; NUM_DICE_COLORS],
     used: &[u8; NUM_DICE_COLORS],
     tuning_target_idx: Option<usize>,
     other_actions: &[(ParsedCost, i64)],
     elem_info: PlayerElemInfo,
+    support_bonus: SupportCarryoverBonus,
 ) -> i64 {
     let mut rem = [0u8; NUM_DICE_COLORS];
     for (r, (&a, &u)) in rem.iter_mut().zip(avail.iter().zip(used.iter())) {
@@ -754,11 +784,24 @@ fn score_remaining_dice(
     if let Some(active_idx) = elem_info.active_idx {
         score += i64::from(rem[active_idx]) * BONUS_ACTIVE_ELEM_DIE;
     }
+    let mut distinct_colors = u8::from(rem[OMNI_IDX] > 0);
+    let mut rem_total = rem[OMNI_IDX];
     for (idx, &cnt) in rem[..7].iter().enumerate() {
+        if cnt > 0 {
+            distinct_colors = distinct_colors.saturating_add(1);
+            rem_total = rem_total.saturating_add(cnt);
+        }
         if (elem_info.standby_mask & (1u8 << idx)) != 0 {
             score += i64::from(cnt) * BONUS_STANDBY_ELEM_DIE;
         }
         score += i64::from(cnt / 2) * BONUS_COLOR_PAIR;
+    }
+    // Tiebreaks strictly below WEIGHT_SWITCH_ACTIVE (20).
+    if support_bonus.liben_needed > 0 {
+        score += i64::from(distinct_colors.min(support_bonus.liben_needed)) * 12;
+    }
+    if support_bonus.has_vanarana {
+        score += i64::from(rem_total.min(2)) * 6;
     }
     score
 }
@@ -849,6 +892,7 @@ fn choose_optimal_used_dice_inner(
     let other_actions =
         collect_other_valid_actions(p_me, p_opp, act_req, chosen, pv_followup_rl_idx);
 
+    let support_bonus = support_carryover_bonus(p_me);
     // Candidate 0 is always `auto_counts`; strictly-greater replacement keeps auto on ties.
     let mut best_counts = candidates[0];
     let mut best_score = score_remaining_dice(
@@ -857,6 +901,7 @@ fn choose_optimal_used_dice_inner(
         tuning_target_idx,
         &other_actions,
         elem_info,
+        support_bonus,
     );
 
     for &cand in &candidates[1..] {
@@ -866,6 +911,7 @@ fn choose_optimal_used_dice_inner(
             tuning_target_idx,
             &other_actions,
             elem_info,
+            support_bonus,
         );
         if s > best_score {
             best_score = s;
@@ -1271,10 +1317,11 @@ mod tests {
         let pyro = pb::DiceType::Pyro as i32;
         let geo = pb::DiceType::Geo as i32;
         let p_me = player_with_dice(vec![cryo, geo]);
+        // Put Cryo first as auto_selected so the optimizer MUST actually enumerate & switch to Geo!
         let tune = pb::Action {
             validity: pb::ActionValidity::Valid as i32,
-            required_cost: vec![],
-            auto_selected_dice: vec![geo],
+            required_cost: vec![req(pb::DiceRequirementType::Void, 1)],
+            auto_selected_dice: vec![cryo],
             action: Some(pb::action::Action::ElementalTuning(
                 pb::ElementalTuningAction {
                     removed_card_id: 9001,
@@ -1693,5 +1740,91 @@ mod tests {
             .map(|&(_, w)| w);
         assert_eq!(cryo_weight, Some(WEIGHT_PLAY_CARD + WEIGHT_PV_FOLLOWUP));
         assert_eq!(hydro_weight, Some(WEIGHT_PLAY_CARD));
+    }
+
+    #[test]
+    fn special_energy_skirk_and_mavuika_synthesis_checks_req_special_not_max_energy() {
+        // Skirk (1116): max_energy=7 on wire, Burst 11163 needs req_special=2 (< 7).
+        let skirk_me = pb::PlayerState {
+            character: vec![pb::CharacterState {
+                id: 10,
+                definition_id: 1116,
+                health: 10,
+                max_health: 10,
+                energy: 2,
+                max_energy: 7,
+                special_energy_name: Some("serpentsSubtlety".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (mut keys, mut others) = (Vec::new(), Vec::new());
+        synthesize_target_char_skills_with_pv(&skirk_me, 10, None, &mut keys, &mut others);
+        assert!(
+            keys.contains(&(0, 11163)),
+            "Skirk Burst 11163 must synthesize at 2/7 special energy, got {keys:?}"
+        );
+
+        // Mavuika (1315): Burst 13153 needs req_special=3 (must reject 2/3, accept 3/3).
+        let mut mavuika_me = pb::PlayerState {
+            character: vec![pb::CharacterState {
+                id: 11,
+                definition_id: 1315,
+                health: 10,
+                max_health: 10,
+                energy: 2,
+                max_energy: 3,
+                special_energy_name: Some("fightingSpirit".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (mut k2, mut o2) = (Vec::new(), Vec::new());
+        synthesize_target_char_skills_with_pv(&mavuika_me, 11, None, &mut k2, &mut o2);
+        assert!(!k2.contains(&(0, 13153)), "Mavuika Burst must reject 2/3");
+        mavuika_me.character[0].energy = 3;
+        let (mut k3, mut o3) = (Vec::new(), Vec::new());
+        synthesize_target_char_skills_with_pv(&mavuika_me, 11, None, &mut k3, &mut o3);
+        assert!(k3.contains(&(0, 13153)), "Mavuika Burst must accept 3/3");
+    }
+
+    #[test]
+    fn aligned_zero_does_not_clobber_void_or_exact_cost() {
+        let parsed = parse_cost(&[
+            req(pb::DiceRequirementType::Aligned, 0),
+            req(pb::DiceRequirementType::Void, 2),
+        ]);
+        assert!(!parsed.has_aligned);
+        assert_eq!(parsed.void_count, 2);
+    }
+
+    #[test]
+    fn liben_support_prefers_preserving_distinct_colors() {
+        let cryo = pb::DiceType::Cryo as i32;
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let p_me = pb::PlayerState {
+            dice: vec![cryo, pyro, hydro, hydro],
+            support: vec![pb::EntityState {
+                definition_id: 322008,
+                variable_value: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Paying 1 Hydro keeps 3 distinct colors (Cryo, Pyro, Hydro) vs paying Cryo keeps 2.
+        let chosen = card_action(
+            1,
+            None,
+            vec![req(pb::DiceRequirementType::Void, 1)],
+            vec![cryo],
+        );
+        let act_req = pb::ActionRequest {
+            action: vec![chosen.clone()],
+        };
+        assert_eq!(
+            choose_optimal_used_dice(&p_me, &act_req, &chosen),
+            vec![hydro]
+        );
     }
 }

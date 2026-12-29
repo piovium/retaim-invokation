@@ -1262,9 +1262,9 @@ pub fn infer_played_action(
         p_after.characters[2].hp,
     ];
     let target_my_en: [i32; 3] = [
-        p_after.characters[0].energy,
-        p_after.characters[1].energy,
-        p_after.characters[2].energy,
+        retaim_core::encoder::char_disp_energy(reg, &p_after.characters[0]).0,
+        retaim_core::encoder::char_disp_energy(reg, &p_after.characters[1]).0,
+        retaim_core::encoder::char_disp_energy(reg, &p_after.characters[2]).0,
     ];
     let target_opp_hp: [i32; 3] = [
         o_after.characters[0].hp,
@@ -1312,9 +1312,9 @@ pub fn infer_played_action(
             }
             if [p.characters[0].hp, p.characters[1].hp, p.characters[2].hp] != target_my_hp
                 || [
-                    p.characters[0].energy,
-                    p.characters[1].energy,
-                    p.characters[2].energy,
+                    retaim_core::encoder::char_disp_energy(reg, &p.characters[0]).0,
+                    retaim_core::encoder::char_disp_energy(reg, &p.characters[1]).0,
+                    retaim_core::encoder::char_disp_energy(reg, &p.characters[2]).0,
                 ] != target_my_en
                 || [o.characters[0].hp, o.characters[1].hp, o.characters[2].hp] != target_opp_hp
                 || [

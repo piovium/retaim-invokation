@@ -350,11 +350,10 @@ fn verify_replay_chars_match(
             if ch.alive != pb_alive || ch.hp != pb_hp || ch.aura != pb_aura {
                 return false;
             }
-            if pb_ch.special_energy_name.is_none() {
-                let pb_energy = pb_ch.energy.clamp(0, pb_ch.max_energy.max(0));
-                if ch.energy != pb_energy {
-                    return false;
-                }
+            let (disp_energy, _) = retaim_core::encoder::char_disp_energy(&REGISTRY_V2, ch);
+            let pb_energy = pb_ch.energy.clamp(0, pb_ch.max_energy.max(0));
+            if disp_energy != pb_energy {
+                return false;
             }
         }
     }
@@ -4040,21 +4039,34 @@ impl ShadowSession {
                         if (replayed.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
                             && let Some(action) = Action::from_index(rl_idx, false)
                         {
-                            let _ = replayed.step_rl(reg, action);
-                            if matches!(
-                                replayed.state.waiting,
-                                WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
-                            ) && replayed.state.round == expected_round
-                                && replayed.state.phase == expected_phase
-                                && verify_replay_chars_match(&replayed.state, me, pb_me, pb_opp)
-                                && verify_choose_active_candidates(
-                                    &replayed.state,
-                                    me,
-                                    pb_me,
-                                    &ca.candidate_ids,
+                            let mut subs = [0u8; 4];
+                            let n_subs = if replayed.has_multi_rl_target_action(reg, opp as u8) {
+                                replayed.legal_sub_targets_for_rl_action(
+                                    reg, opp as u8, rl_idx, &mut subs,
                                 )
-                            {
-                                return Some(replayed);
+                            } else {
+                                0
+                            };
+                            let sub_slice: &[u8] =
+                                if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+                            for &sub in sub_slice {
+                                let mut cand = replayed;
+                                let _ = cand.step_rl_sub(reg, action, sub);
+                                if matches!(
+                                    cand.state.waiting,
+                                    WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
+                                ) && cand.state.round == expected_round
+                                    && cand.state.phase == expected_phase
+                                    && verify_replay_chars_match(&cand.state, me, pb_me, pb_opp)
+                                    && verify_choose_active_candidates(
+                                        &cand.state,
+                                        me,
+                                        pb_me,
+                                        &ca.candidate_ids,
+                                    )
+                                {
+                                    return Some(cand);
+                                }
                             }
                         }
                     }

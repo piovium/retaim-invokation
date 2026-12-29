@@ -680,7 +680,7 @@ fn entity_elem_feat<const V10: bool>(
 }
 
 #[inline(always)]
-pub(crate) fn char_disp_energy(reg: &RegistryV2, ch: &crate::v2::state::CharInst) -> (i32, i32) {
+pub fn char_disp_energy(reg: &RegistryV2, ch: &crate::v2::state::CharInst) -> (i32, i32) {
     let valid_def = usize::from(ch.def_idx) < reg.characters.len();
     if valid_def && reg.characters[ch.def_idx as usize].special_energy_var != u8::MAX {
         let cdef = &reg.characters[ch.def_idx as usize];
@@ -1364,7 +1364,7 @@ pub(crate) fn encode_actor_features_impl<const V10: bool>(
     // 2c. My active character's 4 innate skills + slot 4 Technique [16..21]
     let eff_skill_cost_delta =
         crate::v2::game::GameV2::compute_legal_skill_cost_deltas(reg, state, me as u8, legal_bits);
-    encode_my_active_skills(
+    encode_my_active_skills::<V10>(
         reg,
         p_me,
         legal_bits,
@@ -1484,7 +1484,7 @@ pub(crate) fn encode_actor_features_impl<const V10: bool>(
     );
 
     // 3d. Opp active character's 4 innate skills [45..49] (REGISTRY_V2 only, NO opp-dice check!)
-    encode_opp_active_skills(
+    encode_opp_active_skills::<V10>(
         reg,
         p_opp,
         is_v2_reg,
@@ -1863,6 +1863,7 @@ pub(crate) fn write_skill_token(
     is_alive: bool,
     eff_cost_delta: i8,
     is_v2_reg: bool,
+    suppress_gain_energy: bool,
     actor_out: &mut [f32; ACTOR_OBS_DIM],
     token_ids_out: &mut [i32; NUM_ENTITY_TOKENS],
     tok: usize,
@@ -1903,7 +1904,11 @@ pub(crate) fn write_skill_token(
         f32::from(u8::from(skind == SkillKind::Elemental as u8)),
         f32::from(u8::from(skind == SkillKind::Burst as u8)),
         f32::from(u8::from(skind == SkillKind::Technique as u8)),
-        bit_f32(flags, SKF_GAIN_ENERGY),
+        if suppress_gain_energy {
+            0.0
+        } else {
+            bit_f32(flags, SKF_GAIN_ENERGY)
+        },
         bit_f32(flags, SKF_FAST),
         bit_f32(flags, SKF_SPECIAL_ENERGY),
         bit_f32(flags, SKF_ONCE_PER_ROUND),
@@ -1924,7 +1929,7 @@ pub(crate) fn write_skill_token(
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn encode_my_active_skills(
+fn encode_my_active_skills<const V10: bool>(
     reg: &RegistryV2,
     p: &PlayerStateV2,
     legal_bits: u128,
@@ -1945,6 +1950,7 @@ fn encode_my_active_skills(
     };
     let act = &p.characters[act_slot];
     let cdef = &reg.characters[act.def_idx as usize];
+    let has_special_energy = cdef.special_energy_var != u8::MAX;
     let mut skill_slots = [INVALID_SKILL; MAX_ACTIVE_SKILLS];
     let mut n_innate = 0usize;
     for &si in cdef.declared_skills {
@@ -1972,6 +1978,7 @@ fn encode_my_active_skills(
             crate::action::IDX_TECHNIQUE
         };
         let is_legal = ((legal_bits >> legal_bit_idx) & 1) != 0;
+        let suppress_gain_energy = V10 && (s >= 4 || has_special_energy);
         write_skill_token(
             reg,
             sidx,
@@ -1981,6 +1988,7 @@ fn encode_my_active_skills(
             act.alive,
             eff_skill_cost_delta[s],
             is_v2_reg,
+            suppress_gain_energy,
             actor_out,
             token_ids_out,
             tok_start + s,
@@ -1991,7 +1999,7 @@ fn encode_my_active_skills(
 /// Encode opponent active character's 4 innate visible skills strictly from `REGISTRY_V2`
 /// (zero opponent-dice check -> 0.0 ULP zero-leak parity!).
 #[inline]
-fn encode_opp_active_skills(
+fn encode_opp_active_skills<const V10: bool>(
     reg: &RegistryV2,
     p_opp: &PlayerStateV2,
     is_v2_reg: bool,
@@ -2010,6 +2018,7 @@ fn encode_opp_active_skills(
     };
     let act = &p_opp.characters[act_slot];
     let cdef = &reg.characters[act.def_idx as usize];
+    let has_special_energy = cdef.special_energy_var != u8::MAX;
     let mut skill_slots = [INVALID_SKILL; MAX_OPP_ACTIVE_SKILLS];
     let mut n_innate = 0usize;
     for &si in cdef.declared_skills {
@@ -2033,6 +2042,7 @@ fn encode_opp_active_skills(
             act.alive,
             0,
             is_v2_reg,
+            V10 && has_special_energy,
             actor_out,
             token_ids_out,
             tok_start + s,

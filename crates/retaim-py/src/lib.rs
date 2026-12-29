@@ -869,30 +869,39 @@ impl PyBatchEnv {
                         if am_u < ACTION_SPACE_SIZE && ((cand.legal_bits >> am_u) & 1) != 0
                             && let Some(alt_act) = Action::from_index(am_u, false)
                         {
-                            let mut alt = stripped;
-                            alt.step_rl(reg, alt_act);
-                            if alt.state.is_terminal() && alt.state.winner == actor {
-                                return None;
-                            }
-                            if !alt.state.is_terminal()
-                                && matches!(alt.state.waiting, WaitingV2::Action { who } if who == actor)
-                                && eff_depth >= 2
-                            {
-                                let alt_bits = alt.legal_action_bits(reg);
-                                if alt_bits != 0
-                                    && iterative_deepening_lethal_dfs_bounded(
-                                        reg,
-                                        &alt,
-                                        actor,
-                                        alt_bits,
-                                        None,
-                                        (eff_depth - 1).min(8),
-                                        eff_nodes,
-                                        eff_time_ms,
-                                    )
-                                    .is_some()
-                                {
+                            let mut subs = [0u8; 4];
+                            let n_subs = if stripped.has_multi_rl_target_action(reg, actor) {
+                                stripped.legal_sub_targets_for_rl_action(reg, actor, am_u, &mut subs)
+                            } else {
+                                0
+                            };
+                            let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+                            for &sub in sub_slice {
+                                let mut alt = stripped;
+                                alt.step_rl_sub(reg, alt_act, sub);
+                                if alt.state.is_terminal() && alt.state.winner == actor {
                                     return None;
+                                }
+                                if !alt.state.is_terminal()
+                                    && matches!(alt.state.waiting, WaitingV2::Action { who } if who == actor)
+                                    && eff_depth >= 2
+                                {
+                                    let alt_bits = alt.legal_action_bits(reg);
+                                    if alt_bits != 0
+                                        && iterative_deepening_lethal_dfs_bounded(
+                                            reg,
+                                            &alt,
+                                            actor,
+                                            alt_bits,
+                                            None,
+                                            (eff_depth - 1).min(8),
+                                            eff_nodes,
+                                            eff_time_ms,
+                                        )
+                                        .is_some()
+                                    {
+                                        return None;
+                                    }
                                 }
                             }
                         }

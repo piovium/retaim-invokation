@@ -223,7 +223,12 @@ pub fn pack_nrs_u32(state: &GameStateV2, first_ko_who: u8) -> u32 {
         let sum: i32 = state.players[p]
             .characters
             .iter()
-            .map(|c| c.energy.clamp(0, 15))
+            .filter(|c| c.alive)
+            .map(|c| {
+                retaim_core::encoder::char_disp_energy(&REGISTRY_V2, c)
+                    .0
+                    .clamp(0, 15)
+            })
             .sum();
         sum.clamp(0, 15) as u32
     };
@@ -2867,6 +2872,50 @@ impl RustBatchEnv {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn pack_nrs_u32_counts_special_energy_for_skirk_and_mavuika() {
+        let reg = &REGISTRY_V2;
+        let skirk_ci = reg.find_char(1116).expect("Skirk 1116");
+        let mavuika_ci = reg.find_char(1315).expect("Mavuika 1315");
+        let mut st = GameStateV2::default();
+        st.players[0].characters[0].def_idx = skirk_ci;
+        st.players[0].characters[0].alive = true;
+        st.players[0].characters[0].extra_vars = [0; 4];
+        let cdef = &reg.characters[skirk_ci as usize];
+        let mut extra_idx = 0usize;
+        for vc in cdef.var_configs {
+            if retaim_core::v2::primitives::is_core_char_var_id(vc.var_id) {
+                continue;
+            }
+            if vc.var_id == cdef.special_energy_var {
+                st.players[0].characters[0].extra_vars[extra_idx] = 2;
+                break;
+            }
+            extra_idx += 1;
+        }
+        st.players[1].characters[0].def_idx = mavuika_ci;
+        st.players[1].characters[0].alive = true;
+        let cdef_m = &reg.characters[mavuika_ci as usize];
+        let mut m_idx = 0usize;
+        for vc in cdef_m.var_configs {
+            if retaim_core::v2::primitives::is_core_char_var_id(vc.var_id) {
+                continue;
+            }
+            if vc.var_id == cdef_m.special_energy_var {
+                st.players[1].characters[0].extra_vars[m_idx] = 3;
+                break;
+            }
+            m_idx += 1;
+        }
+        let packed = pack_nrs_u32(&st, 0);
+        assert_eq!(packed & 0xF, 2, "p0_en must include Skirk special energy");
+        assert_eq!(
+            (packed >> 4) & 0xF,
+            3,
+            "p1_en must include Mavuika special energy"
+        );
+    }
 
     #[test]
     fn paired_focus_eval_does_not_collapse_to_state_one() {

@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BUILTIN_SPECS, requireBuiltinSpec } from "./builtin_specs.ts";
 import {
+  assertAllHookOpsClassified,
   assertValidSemExportedIr,
   computeCleanGtsBusV10Tables,
   computeCleanGtsBusV9Tables,
@@ -415,4 +416,28 @@ test("v10 C1/C2/C3 compiler fixes stay isolated from v9", () => {
   assert.ok((v10.consTable[3 * 32 + 15] ?? 0) > 0.5);
   assert.equal(v9.consTable[4 * 32 + 15], 0);
   assert.ok((v10.consTable[4 * 32 + 15] ?? 0) > 0.5);
+});
+
+test("assertAllHookOpsClassified rejects unknown ops and covers real target/gts_ir.json", () => {
+  const bad = minimalIr();
+  bad.cards.push({
+    id: 900099,
+    type: "eventCard",
+    skills: [{ id: 900099, hook: { ops: [{ op: ":brandNewUnclassifiedOp", args: [] }] } }],
+  });
+  assert.throws(
+    () => assertAllHookOpsClassified(assertValidSemExportedIr(bad)),
+    /brandNewUnclassifiedOp/,
+  );
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const irPath = path.join(repoRoot, "target", "gts_ir.json");
+  if (!fs.existsSync(irPath)) {
+    if (process.env.RETAIM_REQUIRE_GTS_IR === "1") {
+      assert.fail(`RETAIM_REQUIRE_GTS_IR=1 but ${irPath} is missing`);
+    }
+    return;
+  }
+  const realIr = assertValidSemExportedIr(JSON.parse(fs.readFileSync(irPath, "utf8")));
+  assertAllHookOpsClassified(realIr);
 });

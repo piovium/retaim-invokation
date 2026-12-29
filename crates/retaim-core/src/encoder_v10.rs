@@ -312,6 +312,8 @@ pub(crate) fn encode_standby_bursts(
         };
         let tok = tok_start + written;
         // H6: `is_legal = false` on BOTH sides (zero opp-dice leak, wire-exact public state).
+        let has_special_energy =
+            valid_def && reg.characters[ch.def_idx as usize].special_energy_var != u8::MAX;
         write_skill_token(
             reg,
             sidx,
@@ -321,6 +323,7 @@ pub(crate) fn encode_standby_bursts(
             ch.alive,
             0,
             is_v2_reg,
+            has_special_energy,
             actor_out,
             token_ids_out,
             tok,
@@ -976,5 +979,77 @@ mod tests {
             &a9[od_base..od_base + TOKEN_FEAT_DIM],
             &a10[od_base..od_base + TOKEN_FEAT_DIM]
         );
+    }
+
+    #[test]
+    fn v10_suppresses_gain_energy_on_special_energy_and_technique_while_v9_stays_unchanged() {
+        let reg = &REGISTRY_V2;
+        let skirk_ci = reg.find_char(1116).expect("Skirk 1116");
+        let mavuika_ci = reg.find_char(1315).expect("Mavuika 1315");
+        let ganyu_ci = reg.find_char(1101).expect("Ganyu 1101");
+        let mut p0 = PlayerStateV2::default();
+        p0.characters[0].def_idx = skirk_ci;
+        p0.characters[0].alive = true;
+        p0.characters[0].uid = crate::v2::types::Uid(1);
+        p0.characters[1].def_idx = mavuika_ci;
+        p0.characters[1].alive = true;
+        p0.characters[1].uid = crate::v2::types::Uid(2);
+        p0.characters[2].def_idx = ganyu_ci;
+        p0.characters[2].alive = true;
+        p0.characters[2].uid = crate::v2::types::Uid(3);
+        p0.active_char_uid = p0.characters[0].uid;
+
+        let mut p1 = PlayerStateV2::default();
+        p1.characters[0].def_idx = mavuika_ci;
+        p1.characters[0].alive = true;
+        p1.characters[0].uid = crate::v2::types::Uid(4);
+        p1.active_char_uid = p1.characters[0].uid;
+
+        let mut state = GameStateV2 {
+            players: [p0, p1],
+            current_turn: 0,
+            waiting: crate::v2::state::WaitingV2::Action { who: 0 },
+            ..GameStateV2::default()
+        };
+        let (mut a9, mut t9, mut eq9) = (
+            [0.0f32; ACTOR_OBS_DIM],
+            [0i32; NUM_ENTITY_TOKENS],
+            [0i32; CHAR_EQUIP_SLOTS],
+        );
+        let (mut a10, mut t10, mut eq10) = (
+            [0.0f32; ACTOR_OBS_DIM],
+            [0i32; NUM_ENTITY_TOKENS],
+            [0i32; CHAR_EQUIP_SLOTS],
+        );
+        encode_actor_features(reg, &state, &[], 0, &mut a9, &mut t9, &mut eq9);
+        encode_actor_features_v10(reg, &state, &[], 0, &mut a10, &mut t10, &mut eq10);
+        // Skirk 11161/11162: v9 preserves legacy SKF_GAIN_ENERGY=1; v10 suppresses to 0.
+        for s in 0..2 {
+            let off = GLOBAL_FEAT_DIM
+                + (crate::encoder::ACTIVE_SKILLS_TOK_START + s) * TOKEN_FEAT_DIM
+                + 9;
+            assert_eq!(a9[off], 1.0, "v9 parity must preserve Skirk slot {s}");
+            assert_eq!(
+                a10[off], 0.0,
+                "v10 must suppress SpecialEnergy gain_energy slot {s}"
+            );
+            let opp_off = GLOBAL_FEAT_DIM
+                + (crate::encoder::OPP_ACTIVE_SKILLS_TOK_START + s) * TOKEN_FEAT_DIM
+                + 9;
+            assert_eq!(
+                a9[opp_off], 1.0,
+                "v9 parity must preserve Mavuika opp slot {s}"
+            );
+            assert_eq!(a10[opp_off], 0.0, "v10 must suppress Mavuika opp slot {s}");
+        }
+        // Standard character Ganyu 11011/11012 keeps SKF_GAIN_ENERGY=1 in v10.
+        state.players[0].active_char_uid = state.players[0].characters[2].uid;
+        encode_actor_features_v10(reg, &state, &[], 0, &mut a10, &mut t10, &mut eq10);
+        for s in 0..2 {
+            let off = GLOBAL_FEAT_DIM
+                + (crate::encoder::ACTIVE_SKILLS_TOK_START + s) * TOKEN_FEAT_DIM
+                + 9;
+            assert_eq!(a10[off], 1.0, "v10 must keep Ganyu slot {s} gain_energy=1");
+        }
     }
 }

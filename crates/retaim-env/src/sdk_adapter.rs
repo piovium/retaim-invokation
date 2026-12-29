@@ -131,7 +131,21 @@ impl GameKernel for GiSdkKernel {
         };
         let act = Action::from_index(chosen_idx, is_choose_active_wait(state))
             .unwrap_or(Action::DeclareEnd);
-        let _ = state.step_rl(&REGISTRY_V2, act);
+        let sub_target = if state.has_multi_rl_target_action(&REGISTRY_V2, actor) {
+            let mut subs = [0u8; 4];
+            let n_subs =
+                state.legal_sub_targets_for_rl_action(&REGISTRY_V2, actor, chosen_idx, &mut subs);
+            if n_subs > 1 {
+                subs[(s.next_u64() as usize) % n_subs]
+            } else if n_subs == 1 {
+                subs[0]
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let _ = state.step_rl_sub(&REGISTRY_V2, act, sub_target);
         StepInfo {
             stochastic: true,
             truncated: false,

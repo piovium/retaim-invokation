@@ -2950,6 +2950,25 @@ fn main() {
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
             let (gen_rep, wr_d2, wr_so_opt) = if native_metal {
+                if let Some(p) = arg_val(&args, "--precision").as_deref()
+                    && p != "f16"
+                {
+                    eprintln!(
+                        "[RetaimAI eval] --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+                    );
+                    std::process::exit(1);
+                }
+                let _ = resolve_model_config(
+                    &ckpt,
+                    d_model_arg,
+                    n_heads_arg,
+                    n_layers_arg,
+                    relu_sq_flag,
+                    ffn_mult_arg,
+                    actor_h3_arg,
+                    critic_h3_arg,
+                    &preset_cfg,
+                );
                 let mut eval = MetalBatchEvaluator::from_file(&ckpt).unwrap_or_else(|e| {
                     panic!("failed to load native Metal checkpoint {ckpt}: {e}")
                 });
@@ -3225,6 +3244,15 @@ fn main() {
                 let loop_rooms = args.iter().any(|a| a == "--loop");
                 let duration_mins: Option<u64> = parse_arg(&args, "--duration-mins");
                 if native_metal {
+                    if let Some(p) = arg_val(&args, "--precision").as_deref()
+                        && p != "f16"
+                    {
+                        eprintln!(
+                            "[RetaimAI bot] --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+                        );
+                        std::process::exit(1);
+                    }
+                    let _ = &bot_net_cfg;
                     let ckpt = ckpt_arg
                         .as_deref()
                         .expect("bot --native-metal requires --checkpoint <model.safetensors>");
@@ -3428,6 +3456,36 @@ fn main() {
                 roll_dice_count,
             };
             if native_metal {
+                if let Some(p) = precision_arg.as_deref()
+                    && p != "f16"
+                {
+                    eprintln!(
+                        "[RetaimAI arena] --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+                    );
+                    std::process::exit(1);
+                }
+                let _ = resolve_model_config(
+                    &ckpt_a,
+                    parse_arg(&args, "--d-model-a"),
+                    parse_arg(&args, "--heads-a"),
+                    parse_arg(&args, "--layers-a"),
+                    args.iter().any(|a| a == "--relu-sq-a"),
+                    parse_arg(&args, "--ffn-mult-a"),
+                    parse_arg(&args, "--actor-h3-blocks-a"),
+                    parse_arg(&args, "--critic-h3-blocks-a"),
+                    &preset_cfg,
+                );
+                let _ = resolve_model_config(
+                    &ckpt_b,
+                    parse_arg(&args, "--d-model-b"),
+                    parse_arg(&args, "--heads-b"),
+                    parse_arg(&args, "--layers-b"),
+                    args.iter().any(|a| a == "--relu-sq-b"),
+                    parse_arg(&args, "--ffn-mult-b"),
+                    parse_arg(&args, "--actor-h3-blocks-b"),
+                    parse_arg(&args, "--critic-h3-blocks-b"),
+                    &preset_cfg,
+                );
                 let share_sides = ckpt_a == ckpt_b && fast_leaf_a == fast_leaf_b;
                 if workers > 1 {
                     let (srv_a, cli_a) = InferenceServer::spawn_native_metal_with_fast_leaf(

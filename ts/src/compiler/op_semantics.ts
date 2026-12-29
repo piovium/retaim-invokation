@@ -819,6 +819,120 @@ function scanFilterAstIntoBus(
   }
 }
 
+/// Exact set of `hook.ops[*].op` strings handled by `scanHookBodyIntoBus`.
+/// Every op emitted into `target/gts_ir.json` MUST appear in either this set or
+/// `EXPLICITLY_IGNORED_HOOK_OPS` (enforced fail-closed by `op_semantics.test.ts`).
+export const HANDLED_HOOK_OPS: ReadonlySet<string> = new Set([
+  ":damage",
+  ":apply",
+  ":e.changeDamageType",
+  ":heal",
+  ":increaseMaxHealth",
+  ":e.decreaseDamage",
+  ":immune",
+  ":generateDice",
+  ":convertDice",
+  ":e.fixDice",
+  ":e.addRerollCount",
+  ":rerollDice",
+  ":e.deductCost",
+  ":e.deductOmniCost",
+  ":e.deductVoidCost",
+  ":e.deductAllCost",
+  ":attachCostReduction",
+  ":drawCards",
+  ":createHandCard",
+  ":createPileCards",
+  ":selectAndCreateHandCard",
+  ":gainEnergy",
+  ":switchActive",
+  ":e.setFastAction",
+  ":summon",
+  ":selectAndSummon",
+  ":characterStatus",
+  ":combatStatus",
+  ":attach",
+  ":createEntity",
+  ":discard",
+  ":discardMaxCostHands",
+  ":undrawCards",
+  ":triggerEndPhaseSkill",
+  ":useSkill",
+  ":playCard",
+  ":selectAndPlay",
+  ":gainNightsoul",
+  ":consumeNightsoul",
+  ":consumeUsage",
+]);
+
+/// `hook.ops[*].op` strings explicitly classified as non-bus-emitted (keeps `v9`
+/// `static_sem_v9.bin` / `gts_bus_v9.bin` bit-identical while preventing silent skips
+/// of newly introduced upstream `.gts` ops).
+export const EXPLICITLY_IGNORED_HOOK_OPS: ReadonlyMap<string, string> = new Map([
+  [":abortPreview", "UI preview control flow only; no board resource delta"],
+  [":adventure", "Deferred to v12 schema rebake (bus bit layout frozen for v9)"],
+  [":cleanAura", "Removes aura without adding elemental prod; handled via AST/v12"],
+  [":continueNextTurn", "Deferred to v12 schema rebake (fixes Mavuika 113155 bus)"],
+  [":dispose", "Removal bookkeeping; non-producer in v9 bus tables"],
+  [":e.addCost", "Negative cost modifier; deferred to v12 bus rebake"],
+  [":e.cancel", "Event cancellation control flow; non-resource op"],
+  [":e.cancelApplyAura", "Aura suppression control flow; deferred to v12"],
+  [":e.cancelCoreEffects", "Core-effect cancellation control flow; non-resource op"],
+  [":e.divideDamage", "Damage division modifier; deferred to v12 bus rebake"],
+  [":e.increaseDamage", "Damage amp modifier; deferred to v12 bus rebake"],
+  [":e.multiplyDamage", "Damage multiplier modifier; deferred to v12 bus rebake"],
+  [":emitCustomEvent", "Internal event dispatch; effects reside in listener hooks"],
+  [":eventBoundary", "Event batching delimiter only; zero semantic delta"],
+  [":finishAdventure", "Deferred to v12 schema rebake alongside :adventure"],
+  [":handleCustomEventInline", "Inline event dispatch; effects reside in listener hooks"],
+  [":switchCards", "Hand/pile card swap; deferred to v12 schema rebake"],
+]);
+
+/// Fail-closed check ensuring every `hook.ops[*].op` present in exported `.gts` IR is
+/// explicitly classified in `HANDLED_HOOK_OPS` or `EXPLICITLY_IGNORED_HOOK_OPS`.
+export function assertAllHookOpsClassified(ir: SemExportedIr): void {
+  const unclassified = new Set<string>();
+  const scanHook = (hook: SemHookIr | undefined): void => {
+    if (!hook?.ops) return;
+    for (const fop of hook.ops) {
+      if (!HANDLED_HOOK_OPS.has(fop.op) && !EXPLICITLY_IGNORED_HOOK_OPS.has(fop.op)) {
+        unclassified.add(fop.op);
+      }
+    }
+  };
+  const scanEntity = (
+    items:
+      | ReadonlyArray<{
+          skill?: SemSkillIr;
+          skills?: ReadonlyArray<SemSkillIr>;
+          stagedHooks?: ReadonlyArray<SemHookIr>;
+          snippets?: ReadonlyArray<{ hook?: SemHookIr }>;
+        }>
+      | undefined,
+  ): void => {
+    if (!items) return;
+    for (const item of items) {
+      if (item.skill) scanHook(item.skill.hook);
+      for (const sk of item.skills ?? []) scanHook(sk.hook);
+      for (const h of item.stagedHooks ?? []) scanHook(h);
+      for (const sn of item.snippets ?? []) scanHook(sn.hook);
+    }
+  };
+  scanEntity(ir.characters);
+  scanEntity(ir.skills);
+  scanEntity(ir.cards);
+  scanEntity(ir.summons);
+  scanEntity(ir.statuses);
+  scanEntity(ir.combatStatuses);
+  scanEntity(ir.attachments);
+  if (unclassified.size > 0) {
+    const list = [...unclassified].sort().join(", ");
+    throw new Error(
+      `Unclassified .gts hook op(s): ${list}. Add each to HANDLED_HOOK_OPS or EXPLICITLY_IGNORED_HOOK_OPS in op_semantics.ts.`,
+    );
+  }
+}
+
 function scanHookBodyIntoBus(
   hook: SemHookIr | undefined,
   prod: Float32Array,

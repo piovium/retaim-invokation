@@ -94,17 +94,27 @@ pub fn search_best_action(reg: &RegistryV2, game: &GameV2, depth: u8) -> (Action
     let mut alpha = f32::NEG_INFINITY;
     let beta = f32::INFINITY;
     let mut child = *game;
+    let has_multi = game.has_multi_rl_target_action(reg, root_actor);
 
     for &act in actions.iter() {
-        game.clone_into(&mut child);
-        child.step_rl(reg, act);
-        let val = alphabeta(reg, &child, depth - 1, alpha, beta, root_actor);
-        if val > best_val {
-            best_val = val;
-            best_action = act;
-        }
-        if best_val > alpha {
-            alpha = best_val;
+        let mut subs = [0u8; 4];
+        let n_subs = if has_multi && let Some(idx) = act.to_index() {
+            game.legal_sub_targets_for_rl_action(reg, root_actor, idx, &mut subs)
+        } else {
+            0
+        };
+        let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+        for &sub in sub_slice {
+            game.clone_into(&mut child);
+            child.step_rl_sub(reg, act, sub);
+            let val = alphabeta(reg, &child, depth - 1, alpha, beta, root_actor);
+            if val > best_val {
+                best_val = val;
+                best_action = act;
+            }
+            if best_val > alpha {
+                alpha = best_val;
+            }
         }
     }
     (best_action, best_val)
@@ -131,27 +141,46 @@ fn alphabeta(
     }
 
     let mut child = *game;
+    let has_multi = game.has_multi_rl_target_action(reg, actor);
     if maximizing {
         let mut value = f32::NEG_INFINITY;
-        for &act in actions.iter() {
-            game.clone_into(&mut child);
-            child.step_rl(reg, act);
-            value = value.max(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
-            alpha = alpha.max(value);
-            if alpha >= beta {
-                break;
+        'outer_max: for &act in actions.iter() {
+            let mut subs = [0u8; 4];
+            let n_subs = if has_multi && let Some(idx) = act.to_index() {
+                game.legal_sub_targets_for_rl_action(reg, actor, idx, &mut subs)
+            } else {
+                0
+            };
+            let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+            for &sub in sub_slice {
+                game.clone_into(&mut child);
+                child.step_rl_sub(reg, act, sub);
+                value = value.max(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
+                alpha = alpha.max(value);
+                if alpha >= beta {
+                    break 'outer_max;
+                }
             }
         }
         value
     } else {
         let mut value = f32::INFINITY;
-        for &act in actions.iter() {
-            game.clone_into(&mut child);
-            child.step_rl(reg, act);
-            value = value.min(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
-            beta = beta.min(value);
-            if beta <= alpha {
-                break;
+        'outer_min: for &act in actions.iter() {
+            let mut subs = [0u8; 4];
+            let n_subs = if has_multi && let Some(idx) = act.to_index() {
+                game.legal_sub_targets_for_rl_action(reg, actor, idx, &mut subs)
+            } else {
+                0
+            };
+            let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+            for &sub in sub_slice {
+                game.clone_into(&mut child);
+                child.step_rl_sub(reg, act, sub);
+                value = value.min(alphabeta(reg, &child, depth - 1, alpha, beta, root_actor));
+                beta = beta.min(value);
+                if beta <= alpha {
+                    break 'outer_min;
+                }
             }
         }
         value

@@ -453,11 +453,13 @@ pub fn eval_detailed_event(
                 entity_area,
                 var_id,
                 diff_value,
+                cancelled,
                 ..
             }),
         ) => {
             reg.var_names[*var_id as usize] == "nightsoul"
                 && *diff_value < 0
+                && !*cancelled
                 && check_relative(caller_uid, caller_area, *entity_uid, *entity_area, listen)
         }
         // Global phase events fire for BOTH players regardless of `who` (`runtime/skill.ts`)
@@ -716,7 +718,9 @@ pub fn eval_detailed_event(
                 ..
             }),
         ) => damage_set.first_source().is_some_and(|src| {
-            src.skill_kind.is_character_initiative(false)
+            // Match upstream runtime/skill.ts: firstSource is a character and no hit is from a reaction.
+            src.owner_kind == EntityKind::Character
+                && !damage_set.any_from_reaction
                 && check_relative(
                     caller_uid,
                     caller_area,
@@ -820,8 +824,14 @@ pub fn eval_detailed_event(
         ) => listen == ListenTo::All || caller_area.who == *who,
         (
             DetailedEvent::SelectOption,
-            CurrentEventRo::Queued(QueuedEventV2::SelectOptionDone { who, .. }),
-        ) => listen == ListenTo::All || caller_area.who == *who,
+            CurrentEventRo::Queued(QueuedEventV2::SelectOptionDone { via, .. }),
+        ) => check_relative(
+            caller_uid,
+            caller_area,
+            via.caller_uid,
+            via.caller_area,
+            listen,
+        ),
         (
             DetailedEvent::Adventure,
             CurrentEventRo::Queued(QueuedEventV2::Adventure { who, .. }),
@@ -1795,6 +1805,7 @@ impl<'a> EngineCtx<'a> {
             via: self.skill_ref,
             value: final_val.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
             reaction: actual_rx.map_or(0, |r| r as u16),
+            from_reaction: from_reaction.map_or(0, |r| r as u16),
             dmg_type: final_type,
         };
         self.batch.damage_by_slot[slot_idx].push_hit(
@@ -4738,4 +4749,223 @@ pub fn collect_all_skills_v2(
     }
 
     out
+}
+
+#[cfg(test)]
+mod parity_twin_tests {
+    use super::*;
+    use crate::v2::generated::registry::REGISTRY_V2;
+
+    fn char_area(who: u8) -> EntityArea {
+        EntityArea {
+            who,
+            kind: AreaKind::Characters,
+            host_uid: Uid::NONE,
+        }
+    }
+
+    fn skill_with(
+        reg: &RegistryV2,
+        detailed_event: DetailedEvent,
+        listen_to: ListenTo,
+    ) -> SkillDefV2 {
+        let mut sk = reg.skills[0];
+        sk.detailed_event = detailed_event;
+        sk.listen_to = listen_to;
+        sk
+    }
+
+    #[test]
+    fn skill_damage_requires_character_owner_and_no_reaction_hit() {
+        let reg = &REGISTRY_V2;
+        let state = GameStateV2::default();
+        let sk = skill_with(reg, DetailedEvent::SkillDamage, ListenTo::Myself);
+        let src_char = SkillRef {
+            caller_uid: Uid(10),
+            caller_area: char_area(0),
+            owner_kind: EntityKind::Character,
+            skill_kind: SkillKind::Elemental,
+            ..SkillRef::default()
+        };
+        let mut ds_clean = DamageSetV2::default();
+        ds_clean.push_hit(
+            Uid(20),
+            1,
+            0,
+            RecordedDamageV2 {
+                via: src_char,
+                value: 2,
+                reaction: 0,
+                from_reaction: 0,
+                dmg_type: DamageKind::Pyro,
+            },
+        );
+        let ev_clean = QueuedEventV2::DamageOrHeal {
+            is_heal: false,
+            target_uid: Uid(20),
+            target_area: char_area(1),
+            heal_value: 0,
+            heal_kind: HealKind::Normal,
+            heal_via: SkillRef::default(),
+            damage_set: ds_clean,
+            cause_defeated: false,
+        };
+        assert!(eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Queued(&ev_clean),
+        ));
+
+        // Reaction-originated hit must NOT match DetailedEvent::SkillDamage (fixes 2104/2701/1606/Nefer).
+        let mut ds_rx = ds_clean;
+        ds_rx.push_hit(
+            Uid(20),
+            1,
+            0,
+            RecordedDamageV2 {
+                via: src_char,
+                value: 1,
+                reaction: 0,
+                from_reaction: ReactionKind::SwirlPyro as u16,
+                dmg_type: DamageKind::Pyro,
+            },
+        );
+        let ev_rx = QueuedEventV2::DamageOrHeal {
+            is_heal: false,
+            target_uid: Uid(20),
+            target_area: char_area(1),
+            heal_value: 0,
+            heal_kind: HealKind::Normal,
+            heal_via: SkillRef::default(),
+            damage_set: ds_rx,
+            cause_defeated: false,
+        };
+        assert!(!eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Queued(&ev_rx),
+        ));
+
+        // Non-character owner (e.g. summon) must NOT match DetailedEvent::SkillDamage.
+        let mut ds_summon = DamageSetV2::default();
+        ds_summon.push_hit(
+            Uid(20),
+            1,
+            0,
+            RecordedDamageV2 {
+                via: SkillRef {
+                    owner_kind: EntityKind::Summon,
+                    ..src_char
+                },
+                value: 2,
+                reaction: 0,
+                from_reaction: 0,
+                dmg_type: DamageKind::Pyro,
+            },
+        );
+        let ev_summon = QueuedEventV2::DamageOrHeal {
+            is_heal: false,
+            target_uid: Uid(20),
+            target_area: char_area(1),
+            heal_value: 0,
+            heal_kind: HealKind::Normal,
+            heal_via: SkillRef::default(),
+            damage_set: ds_summon,
+            cause_defeated: false,
+        };
+        assert!(!eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Queued(&ev_summon),
+        ));
+    }
+
+    #[test]
+    fn cancel_consume_nightsoul_skips_when_already_cancelled() {
+        let reg = &REGISTRY_V2;
+        let state = GameStateV2::default();
+        let sk = skill_with(reg, DetailedEvent::CancelConsumeNightsoul, ListenTo::Myself);
+        let var_id = reg
+            .var_names
+            .iter()
+            .position(|&n| n == "nightsoul")
+            .expect("nightsoul var") as u8;
+        let ev_active = InlineEventArg::ModifyChangeVariable {
+            entity_uid: Uid(10),
+            entity_area: char_area(0),
+            var_id,
+            old_value: 2,
+            new_value: 1,
+            diff_value: -1,
+            via: SkillRef::default(),
+            cancelled: false,
+        };
+        let ev_cancelled = InlineEventArg::ModifyChangeVariable {
+            entity_uid: Uid(10),
+            entity_area: char_area(0),
+            var_id,
+            old_value: 2,
+            new_value: 1,
+            diff_value: -1,
+            via: SkillRef::default(),
+            cancelled: true,
+        };
+        assert!(eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Inline(&ev_active),
+        ));
+        assert!(!eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Inline(&ev_cancelled),
+        ));
+    }
+
+    #[test]
+    fn select_option_matches_via_caller_not_who() {
+        let reg = &REGISTRY_V2;
+        let state = GameStateV2::default();
+        let sk = skill_with(reg, DetailedEvent::SelectOption, ListenTo::Myself);
+        let ev = QueuedEventV2::SelectOptionDone {
+            who: 0,
+            chosen_idx: 0,
+            via: SkillRef {
+                caller_uid: Uid(99),
+                caller_area: char_area(1),
+                ..SkillRef::default()
+            },
+        };
+        assert!(!eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(10),
+            char_area(0),
+            CurrentEventRo::Queued(&ev),
+        ));
+        assert!(eval_detailed_event(
+            reg,
+            &state,
+            &sk,
+            Uid(99),
+            char_area(1),
+            CurrentEventRo::Queued(&ev),
+        ));
+    }
 }

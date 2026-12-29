@@ -44,8 +44,10 @@ impl Default for SkillRef {
 pub struct RecordedDamageV2 {
     pub via: SkillRef,
     pub value: i16,
-    /// `0` = no reaction, otherwise `ReactionKind as u16`.
+    /// `0` = no reaction triggered by this hit, otherwise `ReactionKind as u16`.
     pub reaction: u16,
+    /// `0` = direct damage, otherwise the `ReactionKind as u16` that spawned this hit.
+    pub from_reaction: u16,
     pub dmg_type: DamageKind,
 }
 
@@ -66,6 +68,9 @@ pub struct DamageSetV2 {
     pub dmg_types_mask: u16,
     pub reactions_mask: u32,
     pub count: u8,
+    /// True if any recorded hit in this set originated from an elemental reaction
+    /// (persists even if `count >= hits.len()`).
+    pub any_from_reaction: bool,
     pub hits: [RecordedDamageV2; 4],
 }
 
@@ -85,6 +90,9 @@ impl DamageSetV2 {
         self.dmg_types_mask |= 1u16 << (hit.dmg_type as u8);
         if let Some(r) = hit.reaction_kind() {
             self.reactions_mask |= reaction_to_bit(r);
+        }
+        if hit.from_reaction != 0 {
+            self.any_from_reaction = true;
         }
         if (self.count as usize) < self.hits.len() {
             self.hits[self.count as usize] = hit;

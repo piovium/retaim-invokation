@@ -724,9 +724,24 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
     let search_worlds = search_cfg.as_ref().map_or(0, |c| c.num_worlds);
 
     if native_metal {
+        if let Some(p) = precision_arg.as_deref()
+            && p != "f16"
+        {
+            panic!("stdio-bot --native-metal only supports fp16 (`--precision f16`), got `{p}`");
+        }
+        let _ = resolve_model_config(
+            &ckpt,
+            parse_arg(sub_args, "--d-model"),
+            parse_arg(sub_args, "--heads"),
+            parse_arg(sub_args, "--layers"),
+            sub_args.iter().any(|a| a == "--relu-sq"),
+            parse_arg(sub_args, "--ffn-mult"),
+            parse_arg(sub_args, "--actor-h3-blocks"),
+            parse_arg(sub_args, "--critic-h3-blocks"),
+            &preset_cfg,
+        );
         #[cfg(not(feature = "metal"))]
         {
-            let _ = (&preset_cfg, &precision_arg);
             panic!(
                 "stdio-bot --native-metal requires building retaim-ai with --no-default-features --features metal"
             );

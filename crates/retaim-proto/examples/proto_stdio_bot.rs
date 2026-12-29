@@ -19,9 +19,9 @@ use retaim_core::action::{
 use retaim_core::encoder::{ACTIVE_SKILLS_TOK_START, GLOBAL_FEAT_DIM, TOKEN_FEAT_DIM};
 use retaim_core::v2::canonical::serialize_canonical_json;
 use retaim_core::v2::game::LegalActionV2;
+use retaim_proto::action_map::rl_index_to_pb_response_with_pv_and_sub;
 use retaim_proto::bridge::{
     ShadowSession, decode_notification_b64, decode_request_b64, encode_response_b64,
-    rl_index_to_pb_response,
 };
 use retaim_proto::client::DeckPayload;
 use retaim_proto::pb;
@@ -737,8 +737,24 @@ fn main() {
 
                 let chosen_idx = pick_legal_rl_index(&view.mask_bool, policy, &mut rng_state)
                     .unwrap_or(IDX_DECLARE_END);
-                session.observe_own_response(st, &req, chosen_idx);
-                let resp = rl_index_to_pb_response(st, my_who, &req, chosen_idx);
+                let chosen_sub = if let Some(sg) = view.shadow_game.as_ref()
+                    && sg.has_multi_rl_target_action(&REGISTRY_V2, my_who as u8)
+                {
+                    let mut subs = [0u8; 4];
+                    let n_subs = sg.legal_sub_targets_for_rl_action(
+                        &REGISTRY_V2,
+                        my_who as u8,
+                        chosen_idx,
+                        &mut subs,
+                    );
+                    if n_subs >= 1 { subs[0] } else { 0 }
+                } else {
+                    0
+                };
+                session.observe_own_response_with_sub(st, &req, chosen_idx, chosen_sub);
+                let resp = rl_index_to_pb_response_with_pv_and_sub(
+                    st, my_who, &req, chosen_idx, chosen_sub, None,
+                );
                 let resp_b64 = encode_response_b64(&resp);
                 let _ = writeln!(
                     out,
