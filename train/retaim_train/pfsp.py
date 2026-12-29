@@ -23,9 +23,15 @@ from .model_v9 import (
     export_safetensors_v9,
     load_and_verify_safetensors_v9,
 )
+from .model_v12 import (
+    RetaimNetV12,
+    RetaimNetV12Config,
+    export_safetensors_v12,
+    load_and_verify_safetensors_v12,
+)
 
-AnyPfspNet = RetaimNet | RetaimNetV7 | RetaimNetV9
-AnyPfspCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config
+AnyPfspNet = RetaimNet | RetaimNetV7 | RetaimNetV9 | RetaimNetV12
+AnyPfspCfg = RetaimNetConfig | RetaimNetV7Config | RetaimNetV9Config | RetaimNetV12Config
 
 MAX_ACTIVE_PFSP_OPPS = 4
 PFSP_ANCHOR_SLOTS = 6
@@ -378,7 +384,9 @@ class StratifiedPfspPool:
                 fpath = pdir / fname
                 keep_files.add(fname)
                 if not fpath.exists():
-                    if isinstance(cfg, RetaimNetV9Config):
+                    if isinstance(cfg, RetaimNetV12Config):
+                        export_safetensors_v12(e.cpu_state, fpath, cfg, dtype=torch.float32)
+                    elif isinstance(cfg, RetaimNetV9Config):
                         export_safetensors_v9(e.cpu_state, fpath, cfg, dtype=torch.float32, bake_serving=False)
                     elif isinstance(cfg, RetaimNetV7Config):
                         export_safetensors_v7(e.cpu_state, fpath, cfg, dtype=torch.float32)
@@ -420,7 +428,14 @@ class StratifiedPfspPool:
             fpath = pdir / f"{eid}.safetensors"
             if not fpath.exists():
                 continue
-            if isinstance(cfg, RetaimNetV9Config):
+            if isinstance(cfg, RetaimNetV12Config):
+                raw, _meta = load_and_verify_safetensors_v12(
+                    fpath,
+                    cfg,
+                    device="cpu",
+                    dtype=self.snap_dtype,
+                )
+            elif isinstance(cfg, RetaimNetV9Config):
                 raw, _meta = load_and_verify_safetensors_v9(
                     fpath,
                     cfg,

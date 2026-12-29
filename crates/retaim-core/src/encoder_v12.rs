@@ -59,6 +59,7 @@ pub const V12_TOKEN_FEAT_DIM: usize = TOKEN_FEAT_DIM; // 24
 pub const V12_ACTOR_OBS_DIM: usize =
     V12_GLOBAL_FEAT_DIM + V12_NUM_ENTITY_TOKENS * V12_TOKEN_FEAT_DIM; // 3220
 pub const V12_PRIVILEGED_DIM: usize = 96;
+pub const V12_SAFETENSORS_DIMS_STR: &str = "3220,128,24,122,96,64";
 
 pub const V12_SELECT_CANDS_TOK_START: usize = 32;
 pub const V12_MY_SUMMONS_TOK_START: usize = 37;
@@ -516,7 +517,7 @@ pub fn encode_opp_played_bag_ids_from_state(
     let mut defs = [INVALID_DEF; V12_OPP_PLAYED_BAG_SLOTS];
     let mut n = 0usize;
     for &d in state.extensions.card_played[usize::from(opp)].as_slice() {
-        if d != INVALID_DEF && n < V12_OPP_PLAYED_BAG_SLOTS {
+        if d != INVALID_DEF && !defs[..n].contains(&d) && n < V12_OPP_PLAYED_BAG_SLOTS {
             defs[n] = d;
             n += 1;
         }
@@ -1123,6 +1124,57 @@ pub fn encode_actor_v12_f32_mask_with_bits(
     );
     expand_bits_to_f32(bits, mask_out);
     bits
+}
+
+/// Encode `v12` observation + 96-dim privileged opponent state using a precomputed `legal_action_bits`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_observation_f32_mask_with_bits_v12(
+    reg: &RegistryV2,
+    game: &GameV2,
+    bits: u128,
+    actor_out: &mut [f32; V12_ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; V12_NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    critic_priv_out: &mut [f32; V12_PRIVILEGED_DIM],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) -> u128 {
+    expand_bits_to_f32(bits, mask_out_f32);
+    encode_actor_features_v12(
+        reg,
+        &game.state,
+        game.history.as_slice(),
+        bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+    );
+    crate::encoder_v10::encode_critic_priv_v10(reg, &game.state, critic_priv_out);
+    bits
+}
+
+/// Encode `v12` observation + 96-dim privileged opponent state and compute `legal_action_bits`.
+#[inline]
+pub fn encode_observation_f32_mask_v12(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor_out: &mut [f32; V12_ACTOR_OBS_DIM],
+    token_ids_out: &mut [i32; V12_NUM_ENTITY_TOKENS],
+    char_equip_ids_out: &mut [i32; CHAR_EQUIP_SLOTS],
+    critic_priv_out: &mut [f32; V12_PRIVILEGED_DIM],
+    mask_out_f32: &mut [f32; ACTION_SPACE_SIZE],
+) -> u128 {
+    let bits = game.legal_action_bits(reg);
+    encode_observation_f32_mask_with_bits_v12(
+        reg,
+        game,
+        bits,
+        actor_out,
+        token_ids_out,
+        char_equip_ids_out,
+        critic_priv_out,
+        mask_out_f32,
+    )
 }
 
 #[cfg(test)]

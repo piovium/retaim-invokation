@@ -38,8 +38,14 @@ from .model_v9 import (
     RetaimNetV9,
     RetaimNetV9Config,
 )
+from .model_v12 import (
+    ARCH_V12_NAME,
+    RetaimNetV12,
+    RetaimNetV12Config,
+    load_and_verify_safetensors_v12,
+)
 
-EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9
+EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9 | RetaimNetV12
 ECE_BINS = 10
 Z_95 = 1.959963984540054
 
@@ -137,6 +143,47 @@ def load_eval_net(
         meta = f.metadata() or {}
     arch = meta.get("arch", "")
     use_relu_sq = _meta_bool(meta, "use_relu_sq", _meta_bool(meta, "relu_sq", True))
+    if arch == ARCH_V12_NAME:
+        import os
+
+        defaults12 = RetaimNetV12Config()
+        meta_sem_src = meta.get("sem_table_source", "embedded_v10")
+        meta_bus_src = meta.get("bus_table_source", "embedded_v10")
+        env_sem_path = os.environ.get("RETAIM_V12_STATIC_SEM_BIN")
+        env_bus_path = os.environ.get("RETAIM_V12_GTS_BUS_BIN")
+        if meta_sem_src != "embedded_v10" and not env_sem_path:
+            raise ValueError(
+                f"v12 checkpoint {p} requires static_sem sidecar ({meta_sem_src!r}); "
+                "set RETAIM_V12_STATIC_SEM_BIN to the matching file"
+            )
+        if meta_bus_src != "embedded_v10" and not env_bus_path:
+            raise ValueError(
+                f"v12 checkpoint {p} requires gts_bus sidecar ({meta_bus_src!r}); "
+                "set RETAIM_V12_GTS_BUS_BIN to the matching file"
+            )
+        cfg12 = RetaimNetV12Config(
+            d_model=int(meta["d_model"]),
+            n_heads=int(meta.get("n_heads", meta.get("heads", defaults12.n_heads))),
+            n_layers=int(meta.get("n_layers", meta.get("layers", defaults12.n_layers))),
+            use_relu_sq=use_relu_sq,
+            ffn_mult=int(meta.get("ffn_mult", defaults12.ffn_mult)),
+            actor_h3_blocks=int(meta.get("actor_h3_blocks", defaults12.actor_h3_blocks)),
+            critic_h3_blocks=int(meta.get("critic_h3_blocks", defaults12.critic_h3_blocks)),
+            attn_backend=attn_backend or defaults12.attn_backend,
+            use_full_bus128=_meta_bool(meta, "use_full_bus128", defaults12.use_full_bus128),
+            bus_channels=int(meta.get("bus_channels", defaults12.bus_channels)),
+            id_soft_cap_radius=float(meta.get("id_soft_cap_radius", defaults12.id_soft_cap_radius)),
+            privileged_dim=int(meta.get("privileged_dim", defaults12.privileged_dim)),
+            use_peri_ln=_meta_bool(meta, "use_peri_ln", defaults12.use_peri_ln),
+            use_factored_mulligan=_meta_bool(meta, "factored_mulligan", defaults12.use_factored_mulligan),
+            static_sem_v12_path=env_sem_path if meta_sem_src != "embedded_v10" else None,
+            gts_bus_v12_path=env_bus_path if meta_bus_src != "embedded_v10" else None,
+        )
+        sd12, _meta12 = load_and_verify_safetensors_v12(p, cfg12, device=device)
+        net12 = RetaimNetV12(cfg12).to(device)
+        net12.load_state_dict(sd12, strict=True)
+        net12.eval()
+        return net12, arch
     if arch == ARCH_V9_NAME:
         defaults9 = RetaimNetV9Config()
         sv9 = int(meta.get("schema_version", "9"))
@@ -275,14 +322,32 @@ def _compute_on_policy_1ply_markout_weighted(
     eq_t = buf["eq"][:n].to(device)
     msk_t = buf["mask"][:n].to(device)
     md_t = buf["my_deck"][:n].to(device) if isinstance(net, RetaimNetV9) else None
+    mb_t = (
+        buf["my_pile_bag"][:n].to(device)
+        if (isinstance(net, RetaimNetV12) and "my_pile_bag" in buf)
+        else None
+    )
+    ob_t = (
+        buf["opp_played_bag"][:n].to(device)
+        if (isinstance(net, RetaimNetV12) and "opp_played_bag" in buf)
+        else None
+    )
     if amp_dtype is not None and device.type == "cuda":
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            if md_t is not None:
+            if isinstance(net, RetaimNetV12):
+                lp_t, v_pub_t = net.forward_search(
+                    obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                )
+            elif md_t is not None:
                 lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
             else:
                 lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
     else:
-        if md_t is not None:
+        if isinstance(net, RetaimNetV12):
+            lp_t, v_pub_t = net.forward_search(
+                obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+            )
+        elif md_t is not None:
             lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
         else:
             lp_t, v_pub_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
@@ -323,7 +388,12 @@ def _compute_on_policy_1ply_markout_weighted(
         top_a_cpu = top_a.to(torch.int64).cpu().contiguous()
 
     nk = n * k
-    c_buf, c_ptrs = _alloc_eval_host(nk, priv_dim=int(getattr(env, "priv_dim", native.PRIVILEGED_DIM)))
+    env_sv = int(getattr(env, "schema_version", 9))
+    env_pdim = int(getattr(env, "priv_dim", native.PRIVILEGED_DIM))
+    if env_sv == 12:
+        c_buf, c_ptrs = _alloc_eval_host(nk, priv_dim=env_pdim, schema_version=12)
+    else:
+        c_buf, c_ptrs = _alloc_eval_host(nk, priv_dim=env_pdim)
     env.expand_topk_into_ptrs(n, k, top_a_cpu.data_ptr(), c_ptrs, 0)
 
     c_obs_d = c_buf["obs"].to(device)
@@ -331,14 +401,32 @@ def _compute_on_policy_1ply_markout_weighted(
     c_eq_d = c_buf["eq"].to(device)
     c_msk_d = c_buf["mask"].to(device)
     c_md_d = c_buf["my_deck"][:nk].to(device) if md_t is not None else None
+    c_mb_d = (
+        c_buf["my_pile_bag"][:nk].to(device)
+        if (isinstance(net, RetaimNetV12) and "my_pile_bag" in c_buf)
+        else None
+    )
+    c_ob_d = (
+        c_buf["opp_played_bag"][:nk].to(device)
+        if (isinstance(net, RetaimNetV12) and "opp_played_bag" in c_buf)
+        else None
+    )
     if amp_dtype is not None and device.type == "cuda":
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            if c_md_d is not None:
+            if isinstance(net, RetaimNetV12):
+                _, c_v = net.forward_search(
+                    c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_pile_bag_ids=c_mb_d, opp_played_bag_ids=c_ob_d
+                )
+            elif c_md_d is not None:
                 _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_deck_ids=c_md_d)
             else:
                 _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
     else:
-        if c_md_d is not None:
+        if isinstance(net, RetaimNetV12):
+            _, c_v = net.forward_search(
+                c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_pile_bag_ids=c_mb_d, opp_played_bag_ids=c_ob_d
+            )
+        elif c_md_d is not None:
             _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d, my_deck_ids=c_md_d)
         else:
             _, c_v = net.forward_search(c_obs_d, c_tok_d, c_eq_d, c_msk_d)
@@ -442,7 +530,7 @@ def measure_on_policy_1ply_markout(
         env = native.PyBatchEnv.paired_eval(n, seed, decks_path, schema_version=sv)
         all_active_roots = False
 
-    buf, ptrs = _alloc_eval_host(n, priv_dim=env.priv_dim)
+    buf, ptrs = _alloc_eval_host(n, priv_dim=env.priv_dim, schema_version=sv)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * n
     gen = torch.Generator(device="cpu").manual_seed(int(seed) + 0x51A7) if stochastic_warmup else None
@@ -473,14 +561,32 @@ def measure_on_policy_1ply_markout(
         eq_t = buf["eq"].to(device)
         msk_t = buf["mask"].to(device)
         md_t = buf["my_deck"].to(device) if isinstance(net, RetaimNetV9) else None
+        mb_t = (
+            buf["my_pile_bag"].to(device)
+            if (isinstance(net, RetaimNetV12) and "my_pile_bag" in buf)
+            else None
+        )
+        ob_t = (
+            buf["opp_played_bag"].to(device)
+            if (isinstance(net, RetaimNetV12) and "opp_played_bag" in buf)
+            else None
+        )
         if amp_dtype is not None and device.type == "cuda":
             with torch.amp.autocast("cuda", dtype=amp_dtype):
-                if md_t is not None:
+                if isinstance(net, RetaimNetV12):
+                    lp_t, _ = net.forward_search(
+                        obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                    )
+                elif md_t is not None:
                     lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
                 else:
                     lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
         else:
-            if md_t is not None:
+            if isinstance(net, RetaimNetV12):
+                lp_t, _ = net.forward_search(
+                    obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                )
+            elif md_t is not None:
                 lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
             else:
                 lp_t, _ = net.forward_search(obs_t, tok_t, eq_t, msk_t)
@@ -533,16 +639,24 @@ def run_cuda_arena_pool(
     total_games = num_pairs * 2
     sv_a = _net_schema_version(net_a)
     sv_b = _net_schema_version(net_b)
-    pdim_a = int(native.V10_PRIVILEGED_DIM) if sv_a == 10 else int(native.PRIVILEGED_DIM)
-    pdim_b = int(native.V10_PRIVILEGED_DIM) if sv_b == 10 else int(native.PRIVILEGED_DIM)
+    pdim_a = (
+        int(native.V12_PRIVILEGED_DIM)
+        if sv_a == 12
+        else (int(native.V10_PRIVILEGED_DIM) if sv_a == 10 else int(native.PRIVILEGED_DIM))
+    )
+    pdim_b = (
+        int(native.V12_PRIVILEGED_DIM)
+        if sv_b == 12
+        else (int(native.V10_PRIVILEGED_DIM) if sv_b == 10 else int(native.PRIVILEGED_DIM))
+    )
     env = native.PyBatchEnv.paired_eval(total_games, seed, decks_path, schema_version=sv_a)
     if roll_dice_count != 8:
         env.set_roll_dice_count(roll_dice_count)
     if fast_op_patches:
         env.patch_fast_op_nums(fast_op_patches)
-    buf, ptrs = _alloc_eval_host(total_games, priv_dim=pdim_a)
+    buf, ptrs = _alloc_eval_host(total_games, priv_dim=pdim_a, schema_version=sv_a)
     buf_b, ptrs_b = (
-        _alloc_eval_host(total_games, priv_dim=pdim_b) if sv_a != sv_b else (buf, ptrs)
+        _alloc_eval_host(total_games, priv_dim=pdim_b, schema_version=sv_b) if sv_a != sv_b else (buf, ptrs)
     )
     env.encode_all_into_ptrs(ptrs)
 
@@ -594,14 +708,32 @@ def run_cuda_arena_pool(
                 if isinstance(net, RetaimNetV9)
                 else None
             )
+            mb_t = (
+                side_buf["my_pile_bag"].index_select(0, idx_t).to(device)
+                if (isinstance(net, RetaimNetV12) and "my_pile_bag" in side_buf)
+                else None
+            )
+            ob_t = (
+                side_buf["opp_played_bag"].index_select(0, idx_t).to(device)
+                if (isinstance(net, RetaimNetV12) and "opp_played_bag" in side_buf)
+                else None
+            )
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
-                    if md_t is not None:
+                    if isinstance(net, RetaimNetV12):
+                        lp_t, val_t = net.forward_search(
+                            obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                        )
+                    elif md_t is not None:
                         lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
                     else:
                         lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             else:
-                if md_t is not None:
+                if isinstance(net, RetaimNetV12):
+                    lp_t, val_t = net.forward_search(
+                        obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                    )
+                elif md_t is not None:
                     lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
                 else:
                     lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)

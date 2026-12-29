@@ -12,11 +12,20 @@ Includes:
 
 from __future__ import annotations
 
+import os
+import struct
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import torch
 import torch.nn.functional as F
 
+from retaim_train import _retaim_native as native
+from retaim_train.cuda_arena import load_eval_net, run_cuda_arena_pool
+from retaim_train.deferred_mc import DeferredMcBuffer
+from retaim_train.model_v9 import RetaimNetV9, RetaimNetV9Config, export_safetensors_v9
 from retaim_train.model_v12 import (
     SUB_TARGET_SKILL_IDS,
     SUB_TARGET_SLOTS,
@@ -31,11 +40,19 @@ from retaim_train.model_v12 import (
     V12_TOKEN_FEAT_DIM,
     RetaimNetV12,
     RetaimNetV12Config,
+    build_bus128_prio_feat_v12,
+    export_safetensors_v12,
     factored_mulligan_logprob_entropy_kl,
     factored_mulligan_sample,
     factored_sub_target_logprob_entropy_kl,
     factored_sub_target_logprobs,
+    load_and_verify_safetensors_v12,
 )
+from retaim_train.sliced_muon import classify_param_for_muon
+from retaim_train.train import TrainConfig, alloc_step_host_buf, run_training, validate_train_cfg
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+META_TOML = str(REPO_ROOT / "decks" / "meta.toml")
 
 
 def _reference_32way_mulligan_no_bmull(
@@ -338,6 +355,278 @@ class TestV12Schema(unittest.TestCase):
         self.assertTrue((q.grad[0] == 0.0).all())
         self.assertTrue((q.grad[3] == 0.0).all())
         self.assertTrue((k.grad[1, 3] == 0.0).all())
+
+    # ------------------------------------------------------------------
+    # Probe 12.3 end-to-end Rust PyBatchEnv + train.py + arena wiring
+    # ------------------------------------------------------------------
+
+    def test_bus128_prio_feat_matches_rust_bit_exact(self) -> None:
+        rust_t = torch.tensor(native.bus128_prio_feat_v12(), dtype=torch.float32).view(128, 3)
+        py_t = build_bus128_prio_feat_v12()
+        self.assertTrue(torch.equal(rust_t, py_t))
+
+    def test_pybatchenv_v12_steps_finite_and_preserves_v9(self) -> None:
+        # Default schema_version=9 hashes and dims must remain untouched.
+        self.assertEqual(native.SCHEMA_HASH, 0x127CA9CC2B7AD384)
+        self.assertEqual(native.VOCAB_HASH_HEX, "0x65c4c90d1f1ae51c")
+        env9 = native.PyBatchEnv(4, 42, 0.0, META_TOML, 0.0)
+        self.assertEqual(env9.schema_version, 9)
+        self.assertEqual(env9.actor_obs_dim, 2448)
+        self.assertEqual(env9.num_entity_tokens, 96)
+        self.assertEqual(env9.priv_dim, 64)
+
+        env12 = native.PyBatchEnv(4, 42, 0.0, META_TOML, 0.0, schema_version=12)
+        self.assertEqual(env12.schema_version, 12)
+        self.assertEqual(env12.actor_obs_dim, V12_ACTOR_OBS_DIM)
+        self.assertEqual(env12.num_entity_tokens, V12_NUM_ENTITY_TOKENS)
+        self.assertEqual(env12.priv_dim, V12_PRIVILEGED_DIM)
+
+        # Mismatched StepBufPtrs MUST fail closed.
+        _buf9, ptrs9 = alloc_step_host_buf(4, is_bf16=False, pin=False, priv_dim=64, schema_version=9)
+        with self.assertRaises(ValueError):
+            env12.encode_all_into_ptrs(ptrs9)
+
+        buf12, ptrs12 = alloc_step_host_buf(
+            4, is_bf16=False, pin=False, priv_dim=V12_PRIVILEGED_DIM, schema_version=12
+        )
+        buf12["obs"].fill_(1.0)
+        buf12["tok"].fill_(7)
+        buf12["my_pile_bag"].fill_(-1)
+        buf12["opp_played_bag"].fill_(-1)
+        env12.encode_all_into_ptrs(ptrs12)
+        self.assertTrue(torch.isfinite(buf12["obs"]).all())
+        self.assertTrue(torch.isfinite(buf12["priv"]).all())
+        self.assertTrue((buf12["tok"][:, V12_RESERVED_TOK_START:] == 0).all())
+        res_start = V12_GLOBAL_FEAT_DIM + V12_RESERVED_TOK_START * V12_TOKEN_FEAT_DIM
+        self.assertTrue((buf12["obs"][:, res_start:] == 0.0).all())
+        self.assertTrue((buf12["my_pile_bag"] >= 0).all())
+        self.assertTrue((buf12["my_pile_bag"] > 0).any())
+        self.assertTrue((buf12["opp_played_bag"] == 0).all())
+
+        # Step cleanly for 4 ticks
+        for _ in range(4):
+            acts = buf12["mask"].argmax(dim=-1).to(torch.int64).contiguous()
+            env12.step_range_into_ptrs(0, 4, acts.data_ptr(), True, ptrs12)
+            self.assertTrue(torch.isfinite(buf12["obs"]).all())
+            self.assertTrue((buf12["my_pile_bag"] >= 0).all())
+            self.assertTrue((buf12["opp_played_bag"] >= 0).all())
+
+        # mine_lethal_into_ptrs fails closed on schema_version=12
+        dummy = torch.zeros((1,), dtype=torch.float32)
+        with self.assertRaisesRegex(ValueError, "schema_version=12"):
+            env12.mine_lethal_into_ptrs(
+                1,
+                dummy.data_ptr(),
+                dummy.data_ptr(),
+                dummy.data_ptr(),
+                dummy.data_ptr(),
+                dummy.data_ptr(),
+            )
+
+    def test_v12_mulligan_toggle_export_reload_and_deferred_mc_bags(self) -> None:
+        torch.manual_seed(3)
+        cfg_std = RetaimNetV12Config(
+            d_model=64, n_heads=4, n_layers=2, attn_backend="math", use_factored_mulligan=False
+        )
+        cfg_fac = RetaimNetV12Config(
+            d_model=64, n_heads=4, n_layers=2, attn_backend="math", use_factored_mulligan=True
+        )
+        m_std = RetaimNetV12(cfg_std)
+        m_fac = RetaimNetV12(cfg_fac)
+        m_fac.load_state_dict(m_std.state_dict(), strict=True)
+
+        obs, tok_ids, eq_ids, _mask, priv, my_bag, opp_bag = self._dummy_batch(bsz=2)
+        mull_mask = torch.zeros((2, 122), dtype=torch.float32)
+        mull_mask[:, 68:100] = 1.0  # all 32 mulligan actions legal
+
+        out_std = m_std(obs, tok_ids, eq_ids, mull_mask, priv, my_pile_bag_ids=my_bag, opp_played_bag_ids=opp_bag)
+        out_fac = m_fac(obs, tok_ids, eq_ids, mull_mask, priv, my_pile_bag_ids=my_bag, opp_played_bag_ids=opp_bag)
+        self.assertEqual(out_std.mull_w_slots.shape, (2, 10))
+        self.assertEqual(out_fac.mull_w_slots.shape, (2, 10))
+        # Factored mode zeroes mulligan slice -> uniform log(1/32); standard mode is non-uniform.
+        expected_unif = -torch.log(torch.tensor(32.0))
+        torch.testing.assert_close(
+            out_fac.log_probs[:, 68:100], torch.full((2, 32), expected_unif.item()), atol=1e-5, rtol=1e-5
+        )
+        self.assertGreater(out_std.log_probs[:, 68:100].std().item(), 1e-4)
+
+        with tempfile.TemporaryDirectory(prefix="retaim_v12_export_") as td:
+            p_std = Path(td) / "v12_std.safetensors"
+            meta = export_safetensors_v12(m_std, p_std, cfg_std)
+            self.assertEqual(meta["schema_version"], "12")
+            self.assertEqual(meta["factored_mulligan"], "false")
+            load_and_verify_safetensors_v12(p_std, cfg_std, device="cpu")
+            with self.assertRaises(ValueError):
+                load_and_verify_safetensors_v12(p_std, cfg_fac, device="cpu")
+
+            # Cross-schema arena v12 vs v9 smoke
+            cfg9 = RetaimNetV9Config(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                attn_backend="math",
+                use_gts_ir_net=False,
+                use_block_attnres=False,
+            )
+            p9 = Path(td) / "v9.safetensors"
+            export_safetensors_v9(RetaimNetV9(cfg9), p9, cfg9)
+            l12, _ = load_eval_net(p_std, torch.device("cpu"), attn_backend="math")
+            l9, _ = load_eval_net(p9, torch.device("cpu"), attn_backend="math")
+            res = run_cuda_arena_pool(
+                l12, l9, torch.device("cpu"), META_TOML, "meta", num_games=4, seed=42, amp_dtype=None, max_steps=32
+            )
+            self.assertEqual(res.total_games, 4)
+            # Reverse orientation: sv_a=9 vs sv_b=12
+            res_rev = run_cuda_arena_pool(
+                l9, l12, torch.device("cpu"), META_TOML, "meta", num_games=4, seed=42, amp_dtype=None, max_steps=32
+            )
+            self.assertEqual(res_rev.total_games, 4)
+
+        # DeferredMcBuffer preserves v12 bag tensors across rollout boundary
+        dmc = DeferredMcBuffer(num_envs=2, max_pending_per_env=16, max_ready_cap=64)
+        obs_r = torch.zeros((2, 2, V12_ACTOR_OBS_DIM))
+        tok_r = torch.zeros((2, 2, V12_NUM_ENTITY_TOKENS), dtype=torch.int32)
+        eq_r = torch.zeros((2, 2, 24), dtype=torch.int32)
+        priv_r = torch.zeros((2, 2, V12_PRIVILEGED_DIM))
+        act_r = torch.zeros((2, 2), dtype=torch.uint8)
+        keep_r = torch.ones((2, 2))
+        done_r = torch.zeros((2, 2), dtype=torch.uint8)
+        win_r = torch.full((2, 2), 255, dtype=torch.uint8)
+        mpb_r = torch.full((2, 2, V12_MY_PILE_BAG_SLOTS), 11, dtype=torch.int32)
+        opb_r = torch.full((2, 2, V12_OPP_PLAYED_BAG_SLOTS), 22, dtype=torch.int32)
+        _mcg, ready0, _st0 = dmc.ingest_rollout(
+            obs_r, tok_r, eq_r, priv_r, act_r, keep_r, done_r, win_r,
+            my_pile_bag=mpb_r, opp_played_bag=opb_r,
+        )
+        self.assertIsNone(ready0)
+        done_r[0, 0] = 1
+        win_r[0, 0] = 0
+        _mcg, ready1, _st1 = dmc.ingest_rollout(
+            obs_r, tok_r, eq_r, priv_r, act_r, keep_r, done_r, win_r,
+            my_pile_bag=mpb_r, opp_played_bag=opb_r,
+        )
+        assert ready1 is not None
+        self.assertIn("my_pile_bag", ready1)
+        self.assertIn("opp_played_bag", ready1)
+        self.assertTrue((ready1["my_pile_bag"] == 11).all())
+        self.assertTrue((ready1["opp_played_bag"] == 22).all())
+
+    def test_v12_train_py_cpu_smoke(self) -> None:
+        with self.assertRaisesRegex(ValueError, "factored-mulligan"):
+            validate_train_cfg(
+                TrainConfig(preset="cpu", arch="v12", schema_version=12, use_factored_mulligan=True)
+            )
+        with tempfile.TemporaryDirectory(prefix="retaim_v12_train_smoke_") as td:
+            save_p = str(Path(td) / "v12_smoke")
+            cfg = TrainConfig(
+                preset="cpu",
+                arch="v12",
+                schema_version=12,
+                num_envs=8,
+                rollout_steps=8,
+                total_updates=1,
+                minibatch_size=16,
+                grad_accum=1,
+                ppo_epochs=1,
+                ppg_every=1,
+                ppg_deferred_anchor=True,
+                deferred_mc_value=True,
+                lr=3e-4,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                attn_backend="math",
+                compile_mode="none",
+                precision="f32",
+                optimizer="adamw",
+                eval_every=0,
+                save_every=1,
+                log_every=1,
+                pfsp_pool_size=2,
+                pfsp_snapshot_every=1,
+                decks_path=META_TOML,
+                save_path=save_p,
+                seed=7,
+            )
+            run_training(cfg)
+            self.assertTrue(Path(f"{save_p}_gen/LATEST.json").exists())
+
+    def test_v12_sidecar_metadata_and_sha256_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="retaim_v12_sidecar_") as td:
+            sem_p = Path(td) / "static_sem_v12.bin"
+            bus_p = Path(td) / "gts_bus_v12.bin"
+            # Minimal valid 1-record sparse files: u16LE vocab_id=1 + 64*f32LE
+            sem_p.write_bytes(struct.pack("<H64f", 1, *([0.25] * 64)))
+            bus_p.write_bytes(struct.pack("<H64f", 1, *([0.125] * 64)))
+            cfg_sc = RetaimNetV12Config(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                attn_backend="math",
+                static_sem_v12_path=str(sem_p),
+                gts_bus_v12_path=str(bus_p),
+            )
+            m_sc = RetaimNetV12(cfg_sc)
+            ckpt_p = Path(td) / "v12_sc.safetensors"
+            meta = export_safetensors_v12(m_sc, ckpt_p, cfg_sc)
+            self.assertEqual(meta["sem_table_source"], "sidecar:static_sem_v12.bin")
+            self.assertEqual(meta["bus_table_source"], "sidecar:gts_bus_v12.bin")
+            self.assertEqual(len(meta["sem_table_sha256"]), 64)
+            self.assertEqual(len(meta["bus_table_sha256"]), 64)
+
+            # Structural config mismatch MUST fail closed.
+            for bad_cfg in (
+                RetaimNetV12Config(d_model=64, n_heads=4, n_layers=2, attn_backend="math", use_peri_ln=True, static_sem_v12_path=str(sem_p), gts_bus_v12_path=str(bus_p)),
+                RetaimNetV12Config(d_model=64, n_heads=4, n_layers=2, attn_backend="math", ffn_mult=3, static_sem_v12_path=str(sem_p), gts_bus_v12_path=str(bus_p)),
+                RetaimNetV12Config(d_model=64, n_heads=4, n_layers=2, attn_backend="math", id_soft_cap_radius=2.0, static_sem_v12_path=str(sem_p), gts_bus_v12_path=str(bus_p)),
+                RetaimNetV12Config(d_model=64, n_heads=4, n_layers=2, attn_backend="math"),  # missing sidecars
+            ):
+                with self.assertRaises(ValueError):
+                    load_and_verify_safetensors_v12(ckpt_p, bad_cfg, device="cpu")
+
+            # load_eval_net MUST fail closed without sidecar env vars, and succeed with matching env vars.
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("RETAIM_V12_STATIC_SEM_BIN", None)
+                os.environ.pop("RETAIM_V12_GTS_BUS_BIN", None)
+                with self.assertRaisesRegex(ValueError, "RETAIM_V12_STATIC_SEM_BIN"):
+                    load_eval_net(ckpt_p, torch.device("cpu"), attn_backend="math")
+
+            with patch.dict(
+                os.environ,
+                {"RETAIM_V12_STATIC_SEM_BIN": str(sem_p), "RETAIM_V12_GTS_BUS_BIN": str(bus_p)},
+                clear=False,
+            ):
+                loaded, _ = load_eval_net(ckpt_p, torch.device("cpu"), attn_backend="math")
+                self.assertIsInstance(loaded, RetaimNetV12)
+
+            # Mutating sidecar bytes -> SHA-256 mismatch MUST fail closed.
+            sem_p.write_bytes(struct.pack("<H64f", 1, *([0.5] * 64)))
+            with (
+                patch.dict(
+                    os.environ,
+                    {"RETAIM_V12_STATIC_SEM_BIN": str(sem_p), "RETAIM_V12_GTS_BUS_BIN": str(bus_p)},
+                    clear=False,
+                ),
+                self.assertRaisesRegex(ValueError, "sem_table_sha256"),
+            ):
+                load_eval_net(ckpt_p, torch.device("cpu"), attn_backend="math")
+
+    def test_v12_sliced_muon_adamw_routing(self) -> None:
+        m = self._small_model()
+        params = dict(m.named_parameters())
+        for name in (
+            "full_bus128.bus_gate.weight",
+            "full_bus128.bus_prio_proj.weight",
+            "my_pile_bag_fc.weight",
+            "opp_played_bag_fc.weight",
+            "ptr_sub_target_q.weight",
+        ):
+            self.assertIn(name, params, f"missing expected v12 param {name}")
+            self.assertEqual(
+                classify_param_for_muon(name, params[name]),
+                0,
+                f"expected {name} routed to AdamW (0), not SlicedSOAP/Muon",
+            )
 
 
 if __name__ == "__main__":

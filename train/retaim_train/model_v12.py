@@ -19,8 +19,12 @@ Architecture mirrors `Arm B` (`Plain Core-32/Ctx-96`, `use_peri_ln=False`, `use_
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
+import struct
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NamedTuple
 
 import torch
@@ -39,6 +43,8 @@ from .model import (
     HAND_BANK_FEAT_START,
     HEAD_META_DIM,
     HL_NUM_BINS,
+    HL_VMAX,
+    HL_VMIN,
     INNATE_SKILLS_LEN,
     MY_CHARS_LEN,
     MY_CHARS_TOK_START,
@@ -77,6 +83,64 @@ V12_NUM_ENTITY_TOKENS = 128
 V12_TOKEN_FEAT_DIM = TOKEN_FEAT_DIM  # 24
 V12_ACTOR_OBS_DIM = V12_GLOBAL_FEAT_DIM + V12_NUM_ENTITY_TOKENS * V12_TOKEN_FEAT_DIM  # 3220
 V12_PRIVILEGED_DIM = 96
+V12_SAFETENSORS_DIMS_STR = "3220,128,24,122,96,64"
+_MULL_ACTIONS = 32
+_STATIC_SEM_RECORD_BYTES = 2 + STATIC_SEM_DIM * 4
+_GTS_BUS_RECORD_BYTES = 2 + BUS_CHANNELS * 2 * 4
+
+
+def _build_mull_bits_table() -> torch.Tensor:
+    """Deterministic `[5, 32]` bitmask matrix for standard 32-way mulligan (`m = 0..31`)."""
+    bits = torch.zeros((5, _MULL_ACTIONS), dtype=torch.float32)
+    for i in range(5):
+        for m in range(_MULL_ACTIONS):
+            if ((m >> i) & 1) != 0:
+                bits[i, m] = 1.0
+    return bits
+
+
+def _file_sha256_hex(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_sparse_static_sem_bin(path: Path) -> tuple[torch.Tensor, str]:
+    """Load sparse `[u16 vocab_id, 64*f32]` `static_sem_v12.bin` into `[VOCAB_SIZE, 64]` + SHA-256."""
+    raw = path.read_bytes()
+    if len(raw) % _STATIC_SEM_RECORD_BYTES != 0:
+        raise ValueError(
+            f"Corrupt static_sem_v12.bin {path}: byte len {len(raw)} not divisible by {_STATIC_SEM_RECORD_BYTES}"
+        )
+    table = torch.zeros((VOCAB_SIZE, STATIC_SEM_DIM), dtype=torch.float32)
+    fmt = f"<H{STATIC_SEM_DIM}f"
+    for off in range(0, len(raw), _STATIC_SEM_RECORD_BYTES):
+        rec = struct.unpack_from(fmt, raw, off)
+        vid = int(rec[0])
+        if 0 < vid < VOCAB_SIZE:
+            table[vid] = torch.tensor(rec[1:], dtype=torch.float32)
+    return table, hashlib.sha256(raw).hexdigest()
+
+
+def _load_sparse_gts_bus_bin(path: Path) -> tuple[torch.Tensor, torch.Tensor, str]:
+    """Load sparse `[u16 vocab_id, 32*f32 prod, 32*f32 cons]` `gts_bus_v12.bin` + SHA-256."""
+    raw = path.read_bytes()
+    if len(raw) % _GTS_BUS_RECORD_BYTES != 0:
+        raise ValueError(
+            f"Corrupt gts_bus_v12.bin {path}: byte len {len(raw)} not divisible by {_GTS_BUS_RECORD_BYTES}"
+        )
+    prod = torch.zeros((VOCAB_SIZE, BUS_CHANNELS), dtype=torch.float32)
+    cons = torch.zeros((VOCAB_SIZE, BUS_CHANNELS), dtype=torch.float32)
+    fmt = f"<H{BUS_CHANNELS * 2}f"
+    for off in range(0, len(raw), _GTS_BUS_RECORD_BYTES):
+        rec = struct.unpack_from(fmt, raw, off)
+        vid = int(rec[0])
+        if 0 < vid < VOCAB_SIZE:
+            prod[vid] = torch.tensor(rec[1 : 1 + BUS_CHANNELS], dtype=torch.float32)
+            cons[vid] = torch.tensor(rec[1 + BUS_CHANNELS :], dtype=torch.float32)
+    return prod, cons, hashlib.sha256(raw).hexdigest()
 
 # Exact Context-96 slot map (mirrors `crates/retaim-core/src/encoder_v12.rs`)
 V12_MY_DECK_TOK_IDX = 30
@@ -348,13 +412,16 @@ class FullBus128Pass(nn.Module):
 class ForwardV12Out(NamedTuple):
     """Structured output for Probe `12.3` `RetaimNetV12`."""
 
-    log_probs: torch.Tensor            # [B, 122] FP32 (non-SwitchHands actions)
+    log_probs: torch.Tensor            # [B, 122] FP32
     mull_w_slots: torch.Tensor         # [B, 10]  FP32 (raw #14 Bernoulli logits, zero b_mull)
     sub_target_log_probs: torch.Tensor # [B, 4]   FP32 (safe #15 4-way log_softmax)
     v_oracle_logits: torch.Tensor      # [B, 31]  FP32
     oracle_win_logit: torch.Tensor     # [B]      FP32
     p_win_logit: torch.Tensor          # [B]      FP32
     belief_pred: torch.Tensor          # [B, priv_dim] FP32
+    aux_eor_hp: torch.Tensor           # [B]      FP32
+    aux_eor_ko: torch.Tensor           # [B, 2]   FP32
+    aux_char_surv: torch.Tensor        # [B, 6]   FP32
 
 
 @dataclass(frozen=True)
@@ -373,11 +440,29 @@ class RetaimNetV12Config:
     id_soft_cap_radius: float = 1.5
     privileged_dim: int = V12_PRIVILEGED_DIM
     use_peri_ln: bool = False  # Arm B: False
+    schema_version: int = 12
+    # Probe 12.3 isolation gate:
+    # - `False` (default for Probe 12.3): standard 32-way 5-slot mulligan on `logits_122[:, 68:100]`
+    #   (1-to-1 compatible with `PyBatchEnv` 122-action PPO so 12.3 isolates v12 schema cleanly).
+    # - `True`: `#14` fixed-shape `[B, 10]` factored Bernoulli mulligan (zero `b_mull`, zeroed
+    #   placeholder in `logits_122[:, 68:100]`).
+    use_factored_mulligan: bool = False
+    # Optional staging sidecar paths for `static_sem_v12.bin` / `gts_bus_v12.bin`
+    # (never touches `crates/retaim-core/src/v2/generated/`; defaults to embedded v10 tables).
+    static_sem_v12_path: str | None = None
+    gts_bus_v12_path: str | None = None
 
-    def metadata_dict(self) -> dict[str, str]:
+    def metadata_dict(
+        self,
+        *,
+        sem_table_source: str = "embedded_v10",
+        bus_table_source: str = "embedded_v10",
+        sem_table_sha256: str = "",
+        bus_table_sha256: str = "",
+    ) -> dict[str, str]:
         return {
             "arch": ARCH_V12_NAME,
-            "schema_version": "12",
+            "schema_version": str(self.schema_version),
             "dims": (
                 f"{V12_ACTOR_OBS_DIM},{V12_NUM_ENTITY_TOKENS},{V12_TOKEN_FEAT_DIM},"
                 f"{ACTION_SPACE_SIZE},{self.privileged_dim},{STATIC_SEM_DIM}"
@@ -387,10 +472,19 @@ class RetaimNetV12Config:
             "n_layers": str(self.n_layers),
             "use_relu_sq": "true" if self.use_relu_sq else "false",
             "ffn_mult": str(self.ffn_mult),
+            "actor_h3_blocks": str(self.actor_h3_blocks),
+            "critic_h3_blocks": str(self.critic_h3_blocks),
             "use_peri_ln": "true" if self.use_peri_ln else "false",
             "use_full_bus128": "true" if self.use_full_bus128 else "false",
-            "factored_mulligan": "true",
+            "bus_channels": str(self.bus_channels),
+            "id_soft_cap_radius": str(self.id_soft_cap_radius),
+            "privileged_dim": str(self.privileged_dim),
+            "factored_mulligan": "true" if self.use_factored_mulligan else "false",
             "factored_sub_target": "true",
+            "sem_table_source": sem_table_source,
+            "bus_table_source": bus_table_source,
+            "sem_table_sha256": sem_table_sha256,
+            "bus_table_sha256": bus_table_sha256,
             "weight_layout": "pytorch",
         }
 
@@ -412,29 +506,63 @@ class RetaimNetV12(nn.Module):
         self.head_dim = d // n_heads
         self.ptr_scale = 1.0 / math.sqrt(PTR_DIM)
 
-        # Non-persistent engine LUT buffers (prefers v10/v9 static_sem & bus tables when available)
+        # Non-persistent engine LUT buffers (optional v12 sidecar bins, else embedded v10/v9 tables)
         dense_lut = torch.tensor(native.dense_to_vocab_lut(), dtype=torch.long)
-        raw_sem = (
-            native.static_sem_v10_table()
-            if hasattr(native, "static_sem_v10_table")
-            else native.static_sem_table()
-        )
-        static_sem = torch.tensor(raw_sem, dtype=torch.float32).view(VOCAB_SIZE, STATIC_SEM_DIM)
+        sem_path_raw = cfg.static_sem_v12_path or os.environ.get("RETAIM_V12_STATIC_SEM_BIN")
+        if sem_path_raw:
+            sem_p = Path(sem_path_raw)
+            if not sem_p.exists():
+                raise FileNotFoundError(f"static_sem_v12.bin not found: {sem_p}")
+            static_sem, self.sem_table_sha256 = _load_sparse_static_sem_bin(sem_p)
+            self.sem_table_source = f"sidecar:{sem_p.name}"
+        elif hasattr(native, "static_sem_v10_table"):
+            static_sem = torch.tensor(native.static_sem_v10_table(), dtype=torch.float32).view(
+                VOCAB_SIZE, STATIC_SEM_DIM
+            )
+            self.sem_table_source = "embedded_v10"
+            self.sem_table_sha256 = ""
+        else:
+            static_sem = torch.tensor(native.static_sem_table(), dtype=torch.float32).view(
+                VOCAB_SIZE, STATIC_SEM_DIM
+            )
+            self.sem_table_source = "embedded_v6"
+            self.sem_table_sha256 = ""
         self.register_buffer("dense_to_vocab", dense_lut, persistent=False)
         self.register_buffer("static_sem", static_sem, persistent=False)
         self.register_buffer("bus128_prio_feat", build_bus128_prio_feat_v12(), persistent=False)
-        if hasattr(native, "gts_bus_v10_tables"):
+        self.register_buffer("mull_bits", _build_mull_bits_table(), persistent=False)
+        self.register_buffer(
+            "hl_centers",
+            torch.linspace(HL_VMIN, HL_VMAX, HL_NUM_BINS, dtype=torch.float32),
+            persistent=False,
+        )
+        bus_path_raw = cfg.gts_bus_v12_path or os.environ.get("RETAIM_V12_GTS_BUS_BIN")
+        if bus_path_raw:
+            bus_p = Path(bus_path_raw)
+            if not bus_p.exists():
+                raise FileNotFoundError(f"gts_bus_v12.bin not found: {bus_p}")
+            bus_prod_t, bus_cons_t, self.bus_table_sha256 = _load_sparse_gts_bus_bin(bus_p)
+            self.bus_table_source = f"sidecar:{bus_p.name}"
+        elif hasattr(native, "gts_bus_v10_tables"):
             raw_prod, raw_cons = native.gts_bus_v10_tables()
+            bus_prod_t = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            bus_cons_t = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            self.bus_table_source = "embedded_v10"
+            self.bus_table_sha256 = ""
         elif hasattr(native, "gts_bus_v9_tables"):
             raw_prod, raw_cons = native.gts_bus_v9_tables()
+            bus_prod_t = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            bus_cons_t = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            self.bus_table_source = "embedded_v9"
+            self.bus_table_sha256 = ""
         else:
             raw_prod, raw_cons = native.gts_bus_tables()
-        self.register_buffer(
-            "bus_prod", torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS), persistent=False
-        )
-        self.register_buffer(
-            "bus_cons", torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS), persistent=False
-        )
+            bus_prod_t = torch.tensor(raw_prod, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            bus_cons_t = torch.tensor(raw_cons, dtype=torch.float32).view(VOCAB_SIZE, BUS_CHANNELS)
+            self.bus_table_source = "embedded_v7"
+            self.bus_table_sha256 = ""
+        self.register_buffer("bus_prod", bus_prod_t, persistent=False)
+        self.register_buffer("bus_cons", bus_cons_t, persistent=False)
 
         # Frozen semantic table (Arm B: `use_gts_ir_net=False`)
         self.gts_sem = nn.Embedding(VOCAB_SIZE, STATIC_SEM_DIM)
@@ -524,6 +652,9 @@ class RetaimNetV12(nn.Module):
         self.critic_fc1 = nn.Linear(d + cfg.privileged_dim, d, bias=True)
         self.critic_hl = nn.Linear(d, HL_NUM_BINS, bias=True)
         self.critic_win = nn.Linear(d, 1, bias=True)
+        self.aux_eor_hp = nn.Linear(d, 1, bias=True)
+        self.aux_eor_ko = nn.Linear(d, 2, bias=True)
+        self.aux_char_surv = nn.Linear(d, 6, bias=True)
 
     def remap_dense_ids(self, dense_ids: torch.Tensor) -> torch.Tensor:
         clamped = dense_ids.long().clamp(0, native.DENSE_VOCAB_SIZE - 1)
@@ -737,11 +868,20 @@ class RetaimNetV12(nn.Module):
 
         head_meta = self.head_meta(ctx_h3)
         declare_end_logit = head_meta[:, 0:1]
-        # `#14` fixed-shape `[B, 10]` factored Bernoulli logits (explicit zero `b_mull`;
-        # `head_meta[:, 1:2]` is intentionally bypassed and carries zero gradient by design).
-        mull_w_slots = self.ptr_mulligan(my_hands[:, :MY_HANDS_LEN, :]).squeeze(-1).float()
-        # Keep 122-action slice finite & zeroed on mulligan positions when factored Bernoulli is used
-        mulligan_placeholder = torch.zeros((bsz, 32), device=declare_end_logit.device, dtype=declare_end_logit.dtype)
+        # `#14` fixed-shape `[B, 10]` factored Bernoulli logits (always computed; explicit zero `b_mull`).
+        mull_w_slots_w = self.ptr_mulligan(my_hands[:, :MY_HANDS_LEN, :]).squeeze(-1)
+        mull_w_slots = mull_w_slots_w.float()
+        if self.cfg.use_factored_mulligan:
+            # `#14` path: `head_meta[:, 1:2]` is intentionally bypassed and carries zero gradient by design.
+            mulligan_logits = torch.zeros(
+                (bsz, _MULL_ACTIONS), device=declare_end_logit.device, dtype=declare_end_logit.dtype
+            )
+        else:
+            # Standard Probe 12.3 path: 32-way 5-slot mulligan on `logits_122[:, 68:100]`
+            mulligan_logits = (
+                torch.matmul(mull_w_slots_w[:, :5], self.mull_bits.to(mull_w_slots_w.dtype))
+                + head_meta[:, 1:2]
+            )
         reroll_logits = head_meta[:, 2 : 2 + NUM_REROLL_PRESETS]
         sel_q = self.ptr_select_q(ctx_h3).unsqueeze(1)
         sel_k = self.ptr_select_k(select_cands)
@@ -756,7 +896,7 @@ class RetaimNetV12(nn.Module):
                 play_logits,
                 tune_logits,
                 declare_end_logit,
-                mulligan_placeholder,
+                mulligan_logits,
                 reroll_logits,
                 select_logits,
                 tech_logit,
@@ -800,7 +940,294 @@ class RetaimNetV12(nn.Module):
             oracle_win_logit=oracle_win_logit,
             p_win_logit=p_win_logit,
             belief_pred=belief_pred,
+            aux_eor_hp=self.aux_eor_hp(ctx).squeeze(-1).float(),
+            aux_eor_ko=self.aux_eor_ko(ctx).float(),
+            aux_char_surv=self.aux_char_surv(ctx).float(),
         )
+
+    def _v_oracle_expected(self, v_oracle_logits: torch.Tensor) -> torch.Tensor:
+        probs = F.softmax(v_oracle_logits.float(), dim=-1)
+        return (probs * self.hl_centers.to(device=probs.device, dtype=torch.float32)).sum(dim=-1)
+
+    def forward_all(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        action_mask: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        sub_target_mask: torch.Tensor | None = None,
+        sub_target_use_summons: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> ForwardV12Out:
+        return self.forward(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            action_mask,
+            critic_priv,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+            sub_target_mask=sub_target_mask,
+            sub_target_use_summons=sub_target_use_summons,
+        )
+
+    def forward_policy(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        action_mask: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        out = self.forward(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            action_mask,
+            critic_priv=None,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+        )
+        return out.log_probs, out.p_win_logit
+
+    def forward_search(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        action_mask: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        lp, p_win_logit = self.forward_policy(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            action_mask,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+        )
+        v_pub = (2.0 * torch.sigmoid(p_win_logit) - 1.0).float()
+        return lp, v_pub
+
+    def forward_rollout(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        action_mask: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        out = self.forward(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            action_mask,
+            critic_priv,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+        )
+        return out.log_probs, self._v_oracle_expected(out.v_oracle_logits), out.p_win_logit
+
+    def forward_bootstrap(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        bsz = actor_obs.shape[0]
+        dummy_mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=actor_obs.device, dtype=torch.float32)
+        out = self.forward(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            dummy_mask,
+            critic_priv,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+        )
+        return self._v_oracle_expected(out.v_oracle_logits), out.p_win_logit
+
+    def forward_win_heads(
+        self,
+        actor_obs: torch.Tensor,
+        token_ids: torch.Tensor,
+        char_equip_ids: torch.Tensor,
+        critic_priv: torch.Tensor,
+        *,
+        my_pile_bag_ids: torch.Tensor | None = None,
+        opp_played_bag_ids: torch.Tensor | None = None,
+        **_kwargs: object,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        bsz = actor_obs.shape[0]
+        dummy_mask = torch.ones((bsz, ACTION_SPACE_SIZE), device=actor_obs.device, dtype=torch.float32)
+        out = self.forward(
+            actor_obs,
+            token_ids,
+            char_equip_ids,
+            dummy_mask,
+            critic_priv,
+            my_pile_bag_ids=my_pile_bag_ids,
+            opp_played_bag_ids=opp_played_bag_ids,
+        )
+        return out.oracle_win_logit, out.p_win_logit
+
+
+def _expected_table_identity(
+    path_raw: str | None,
+    *,
+    fallback_embedded: str,
+) -> tuple[str, str]:
+    if path_raw:
+        p = Path(path_raw)
+        if not p.exists():
+            raise FileNotFoundError(f"v12 sidecar table not found: {p}")
+        return f"sidecar:{p.name}", _file_sha256_hex(p)
+    return fallback_embedded, ""
+
+
+def export_safetensors_v12(
+    model_or_sd: RetaimNetV12 | dict[str, torch.Tensor],
+    path: str | Path,
+    cfg: RetaimNetV12Config,
+    *,
+    dtype: torch.dtype = torch.float32,
+) -> dict[str, str]:
+    """Atomically export Python-only `RetaimNetV12` checkpoint with fail-closed metadata."""
+    from safetensors.torch import save_file
+
+    if isinstance(model_or_sd, RetaimNetV12):
+        sd_raw = {k: v for k, v in model_or_sd.named_parameters()}
+        sem_src = model_or_sd.sem_table_source
+        bus_src = model_or_sd.bus_table_source
+        sem_sha = model_or_sd.sem_table_sha256
+        bus_sha = model_or_sd.bus_table_sha256
+    else:
+        sd_raw = model_or_sd
+        sem_path_raw = cfg.static_sem_v12_path or os.environ.get("RETAIM_V12_STATIC_SEM_BIN")
+        bus_path_raw = cfg.gts_bus_v12_path or os.environ.get("RETAIM_V12_GTS_BUS_BIN")
+        sem_src, sem_sha = _expected_table_identity(sem_path_raw, fallback_embedded="embedded_v10")
+        bus_src, bus_sha = _expected_table_identity(bus_path_raw, fallback_embedded="embedded_v10")
+    tensors = {
+        k: v.detach().to(device="cpu", dtype=dtype).contiguous()
+        for k, v in sd_raw.items()
+    }
+    meta = cfg.metadata_dict(
+        sem_table_source=sem_src,
+        bus_table_source=bus_src,
+        sem_table_sha256=sem_sha,
+        bus_table_sha256=bus_sha,
+    )
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    save_file(tensors, str(tmp), metadata=meta)
+    os.replace(tmp, p)
+    return meta
+
+
+def load_and_verify_safetensors_v12(
+    path: str | Path,
+    cfg: RetaimNetV12Config,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype | None = None,
+) -> tuple[dict[str, torch.Tensor], dict[str, str]]:
+    """Load and fail-closed verify a Python-only `RetaimNetV12` `.safetensors` checkpoint."""
+    from safetensors import safe_open
+
+    p = str(path)
+    sem_path_raw = cfg.static_sem_v12_path or os.environ.get("RETAIM_V12_STATIC_SEM_BIN")
+    bus_path_raw = cfg.gts_bus_v12_path or os.environ.get("RETAIM_V12_GTS_BUS_BIN")
+    expected_sem_src, expected_sem_sha = _expected_table_identity(
+        sem_path_raw,
+        fallback_embedded="embedded_v10" if hasattr(native, "static_sem_v10_table") else "embedded_v6",
+    )
+    expected_bus_src, expected_bus_sha = _expected_table_identity(
+        bus_path_raw,
+        fallback_embedded=(
+            "embedded_v10"
+            if hasattr(native, "gts_bus_v10_tables")
+            else ("embedded_v9" if hasattr(native, "gts_bus_v9_tables") else "embedded_v7")
+        ),
+    )
+
+    with safe_open(p, framework="pt", device=str(device)) as f:
+        meta = f.metadata() or {}
+        if meta.get("arch") != ARCH_V12_NAME:
+            raise ValueError(f"v12 checkpoint arch mismatch in {p}: got {meta.get('arch')!r}, expected {ARCH_V12_NAME!r}")
+        if meta.get("schema_version") != "12":
+            raise ValueError(f"v12 checkpoint schema_version mismatch in {p}: got {meta.get('schema_version')!r}")
+        expected_dims = (
+            f"{V12_ACTOR_OBS_DIM},{V12_NUM_ENTITY_TOKENS},{V12_TOKEN_FEAT_DIM},"
+            f"{ACTION_SPACE_SIZE},{cfg.privileged_dim},{STATIC_SEM_DIM}"
+        )
+        if meta.get("dims") != expected_dims:
+            raise ValueError(
+                f"v12 checkpoint dims mismatch in {p}: got {meta.get('dims')!r}, expected {expected_dims!r}"
+            )
+        for key, expected in (
+            ("d_model", str(cfg.d_model)),
+            ("n_heads", str(cfg.n_heads)),
+            ("n_layers", str(cfg.n_layers)),
+            ("use_relu_sq", "true" if cfg.use_relu_sq else "false"),
+            ("ffn_mult", str(cfg.ffn_mult)),
+            ("actor_h3_blocks", str(cfg.actor_h3_blocks)),
+            ("critic_h3_blocks", str(cfg.critic_h3_blocks)),
+            ("use_peri_ln", "true" if cfg.use_peri_ln else "false"),
+            ("use_full_bus128", "true" if cfg.use_full_bus128 else "false"),
+            ("bus_channels", str(cfg.bus_channels)),
+            ("privileged_dim", str(cfg.privileged_dim)),
+            ("factored_mulligan", "true" if cfg.use_factored_mulligan else "false"),
+            ("sem_table_source", expected_sem_src),
+            ("bus_table_source", expected_bus_src),
+        ):
+            if meta.get(key) != expected:
+                raise ValueError(f"v12 checkpoint {key} mismatch in {p}: got {meta.get(key)!r}, expected {expected!r}")
+        # Float comparison for id_soft_cap_radius
+        raw_cap = meta.get("id_soft_cap_radius")
+        if raw_cap is None or not math.isclose(float(raw_cap), float(cfg.id_soft_cap_radius), rel_tol=1e-6, abs_tol=1e-9):
+            raise ValueError(
+                f"v12 checkpoint id_soft_cap_radius mismatch in {p}: got {raw_cap!r}, expected {cfg.id_soft_cap_radius!r}"
+            )
+        # Sidecar SHA-256 verification (fail closed when checkpoint used sidecars)
+        if (expected_sem_src.startswith("sidecar:") or meta.get("sem_table_sha256", "")) and (
+            meta.get("sem_table_sha256", "") != expected_sem_sha
+        ):
+            raise ValueError(
+                f"v12 checkpoint sem_table_sha256 mismatch in {p}: "
+                f"got {meta.get('sem_table_sha256')!r}, expected {expected_sem_sha!r}"
+            )
+        if (expected_bus_src.startswith("sidecar:") or meta.get("bus_table_sha256", "")) and (
+            meta.get("bus_table_sha256", "") != expected_bus_sha
+        ):
+            raise ValueError(
+                f"v12 checkpoint bus_table_sha256 mismatch in {p}: "
+                f"got {meta.get('bus_table_sha256')!r}, expected {expected_bus_sha!r}"
+            )
+        sd: dict[str, torch.Tensor] = {}
+        for k in f.keys():  # noqa: SIM118
+            t = f.get_tensor(k)
+            sd[k] = t.to(dtype=dtype) if dtype is not None else t
+    return sd, meta
 
 
 __all__ = [
@@ -823,14 +1250,17 @@ __all__ = [
     "V12_PRIVILEGED_DIM",
     "V12_RESERVED_TOK_LEN",
     "V12_RESERVED_TOK_START",
+    "V12_SAFETENSORS_DIMS_STR",
     "V12_TOKEN_FEAT_DIM",
     "ForwardV12Out",
     "FullBus128Pass",
     "RetaimNetV12",
     "RetaimNetV12Config",
     "build_bus128_prio_feat_v12",
+    "export_safetensors_v12",
     "factored_mulligan_logprob_entropy_kl",
     "factored_mulligan_sample",
     "factored_sub_target_logprob_entropy_kl",
     "factored_sub_target_logprobs",
+    "load_and_verify_safetensors_v12",
 ]

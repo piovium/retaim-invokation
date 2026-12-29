@@ -14,8 +14,15 @@ from . import _retaim_native as native
 from .model import RetaimNet
 from .model_v7 import RetaimNetV7
 from .model_v9 import RetaimNetV9
+from .model_v12 import (
+    V12_ACTOR_OBS_DIM,
+    V12_MY_PILE_BAG_SLOTS,
+    V12_NUM_ENTITY_TOKENS,
+    V12_OPP_PLAYED_BAG_SLOTS,
+    RetaimNetV12,
+)
 
-EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9
+EvalNet = RetaimNet | RetaimNetV7 | RetaimNetV9 | RetaimNetV12
 
 
 @dataclass
@@ -50,12 +57,16 @@ def _alloc_eval_host(
     num_games: int,
     *,
     priv_dim: int | None = None,
+    schema_version: int = 9,
 ) -> tuple[dict[str, torch.Tensor], native.StepBufPtrs]:
+    is_v12 = int(schema_version) == 12
+    obs_dim = V12_ACTOR_OBS_DIM if is_v12 else int(native.ACTOR_OBS_DIM)
+    tok_dim = V12_NUM_ENTITY_TOKENS if is_v12 else int(native.NUM_ENTITY_TOKENS)
     pdim = int(native.PRIVILEGED_DIM) if priv_dim is None else int(priv_dim)
     buf = {
-        "obs": torch.zeros((num_games, native.ACTOR_OBS_DIM), dtype=torch.float32),
+        "obs": torch.zeros((num_games, obs_dim), dtype=torch.float32),
         "priv": torch.zeros((num_games, pdim), dtype=torch.float32),
-        "tok": torch.zeros((num_games, native.NUM_ENTITY_TOKENS), dtype=torch.int32),
+        "tok": torch.zeros((num_games, tok_dim), dtype=torch.int32),
         "eq": torch.zeros((num_games, native.CHAR_EQUIP_SLOTS), dtype=torch.int32),
         "mask": torch.zeros((num_games, native.ACTION_SPACE_SIZE), dtype=torch.float32),
         "next_actors": torch.zeros((num_games,), dtype=torch.uint8),
@@ -71,6 +82,13 @@ def _alloc_eval_host(
         "fin_alive": torch.zeros((num_games,), dtype=torch.uint8),
         "my_deck": torch.zeros((num_games, native.MY_DECK_SLOTS), dtype=torch.int32),
     }
+    my_bag_ptr = 0
+    opp_bag_ptr = 0
+    if is_v12:
+        buf["my_pile_bag"] = torch.zeros((num_games, V12_MY_PILE_BAG_SLOTS), dtype=torch.int32)
+        buf["opp_played_bag"] = torch.zeros((num_games, V12_OPP_PLAYED_BAG_SLOTS), dtype=torch.int32)
+        my_bag_ptr = buf["my_pile_bag"].data_ptr()
+        opp_bag_ptr = buf["opp_played_bag"].data_ptr()
     ptrs = native.StepBufPtrs(
         num_games,
         False,
@@ -93,6 +111,10 @@ def _alloc_eval_host(
         0,
         buf["my_deck"].data_ptr(),
         priv_dim=pdim,
+        my_pile_bag_ids=my_bag_ptr,
+        opp_played_bag_ids=opp_bag_ptr,
+        actor_obs_dim=obs_dim,
+        num_entity_tokens=tok_dim,
     )
     return buf, ptrs
 
@@ -126,7 +148,7 @@ def _run_eval_env_detailed(
     search_depth: int,
     amp_dtype: torch.dtype | None,
 ) -> EvalMetrics:
-    buf, ptrs = _alloc_eval_host(num_games, priv_dim=env.priv_dim)
+    buf, ptrs = _alloc_eval_host(num_games, priv_dim=env.priv_dim, schema_version=env.schema_version)
     env.encode_all_into_ptrs(ptrs)
     finished = [False] * num_games
     outcomes = [0.5] * num_games
@@ -153,14 +175,32 @@ def _run_eval_env_detailed(
             eq_t = buf["eq"].index_select(0, idx_t).to(device)
             msk_t = buf["mask"].index_select(0, idx_t).to(device)
             md_t = buf["my_deck"].index_select(0, idx_t).to(device) if isinstance(net, RetaimNetV9) else None
+            mb_t = (
+                buf["my_pile_bag"].index_select(0, idx_t).to(device)
+                if (isinstance(net, RetaimNetV12) and "my_pile_bag" in buf)
+                else None
+            )
+            ob_t = (
+                buf["opp_played_bag"].index_select(0, idx_t).to(device)
+                if (isinstance(net, RetaimNetV12) and "opp_played_bag" in buf)
+                else None
+            )
             if amp_dtype is not None and device.type == "cuda":
                 with torch.amp.autocast("cuda", dtype=amp_dtype):
-                    if md_t is not None:
+                    if isinstance(net, RetaimNetV12):
+                        lp_t, val_t = net.forward_search(
+                            obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                        )
+                    elif md_t is not None:
                         lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
                     else:
                         lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)
             else:
-                if md_t is not None:
+                if isinstance(net, RetaimNetV12):
+                    lp_t, val_t = net.forward_search(
+                        obs_t, tok_t, eq_t, msk_t, my_pile_bag_ids=mb_t, opp_played_bag_ids=ob_t
+                    )
+                elif md_t is not None:
                     lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t, my_deck_ids=md_t)
                 else:
                     lp_t, val_t = net.forward_search(obs_t, tok_t, eq_t, msk_t)

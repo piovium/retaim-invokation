@@ -31,7 +31,7 @@ class DeferredMcBuffer:
         self.dropped_ready_steps: int = 0
         self._dropped_pending_call: int = 0
         # Each pending entry is a list of compact CPU chunks:
-        # (obs, tok, eq, priv, actor, my_deck, opp_hand, mask_bool)
+        # (obs, tok, eq, priv, actor, my_deck, opp_hand, mask_bool, my_pile_bag, opp_played_bag)
         self._pending: list[
             list[
                 tuple[
@@ -40,6 +40,8 @@ class DeferredMcBuffer:
                     torch.Tensor,
                     torch.Tensor,
                     torch.Tensor,
+                    torch.Tensor | None,
+                    torch.Tensor | None,
                     torch.Tensor | None,
                     torch.Tensor | None,
                     torch.Tensor | None,
@@ -54,6 +56,8 @@ class DeferredMcBuffer:
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
+                torch.Tensor | None,
+                torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
@@ -76,11 +80,15 @@ class DeferredMcBuffer:
         md_c: torch.Tensor | None = None,
         oh_c: torch.Tensor | None = None,
         msk_c: torch.Tensor | None = None,
+        mpb_c: torch.Tensor | None = None,
+        opb_c: torch.Tensor | None = None,
     ) -> None:
         length = int(obs_c.shape[0])
         if length <= 0:
             return
-        self._pending[env_idx].append((obs_c, tok_c, eq_c, priv_c, act_c, md_c, oh_c, msk_c))
+        self._pending[env_idx].append(
+            (obs_c, tok_c, eq_c, priv_c, act_c, md_c, oh_c, msk_c, mpb_c, opb_c)
+        )
         self._pending_lens[env_idx] += length
         while self._pending_lens[env_idx] > self.max_pending_per_env and self._pending[env_idx]:
             dropped = self._pending[env_idx].pop(0)
@@ -103,6 +111,8 @@ class DeferredMcBuffer:
         my_deck: torch.Tensor | None = None,
         opp_hand: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
+        my_pile_bag: torch.Tensor | None = None,
+        opp_played_bag: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None, dict[str, int]]:
         """Process one `[T, N, ...]` CPU rollout and return grounded mask + drained MC batch.
 
@@ -152,12 +162,14 @@ class DeferredMcBuffer:
                     first_t = ts[0]
                     if float(eff_env_mask[first_t, i].item()) > 0.5:
                         w = int(winner[first_t, i].item())
-                        for p_obs, p_tok, p_eq, p_priv, p_act, p_md, p_oh, p_msk in self._pending[i]:
+                        for p_obs, p_tok, p_eq, p_priv, p_act, p_md, p_oh, p_msk, p_mpb, p_opb in self._pending[i]:
                             if w in (0, 1):
                                 z_mc = (p_act == w).to(torch.float32)
                             else:
                                 z_mc = torch.full((p_act.shape[0],), 0.5, dtype=torch.float32)
-                            self._ready.append((p_obs, p_tok, p_eq, p_priv, z_mc, p_md, p_oh, p_msk))
+                            self._ready.append(
+                                (p_obs, p_tok, p_eq, p_priv, z_mc, p_md, p_oh, p_msk, p_mpb, p_opb)
+                            )
                             self._ready_steps += int(p_obs.shape[0])
                         while self._ready_steps > self.max_ready_cap and self._ready:
                             old_chunk = self._ready.popleft()
@@ -188,6 +200,12 @@ class DeferredMcBuffer:
                             if mask.dtype == torch.bool
                             else (mask[tail_start:t_steps, i] > 0.5)
                         ).contiguous().clone() if mask is not None else None,
+                        my_pile_bag[tail_start:t_steps, i].contiguous().clone()
+                        if my_pile_bag is not None
+                        else None,
+                        opp_played_bag[tail_start:t_steps, i].contiguous().clone()
+                        if opp_played_bag is not None
+                        else None,
                     )
                 elif bool(keep_tail.any().item()):
                     idx_keep = keep_tail.nonzero(as_tuple=False).squeeze(-1) + tail_start
@@ -205,6 +223,12 @@ class DeferredMcBuffer:
                             if mask.dtype == torch.bool
                             else (mask[idx_keep, i] > 0.5)
                         ).contiguous().clone() if mask is not None else None,
+                        my_pile_bag[idx_keep, i].contiguous().clone()
+                        if my_pile_bag is not None
+                        else None,
+                        opp_played_bag[idx_keep, i].contiguous().clone()
+                        if opp_played_bag is not None
+                        else None,
                     )
 
         # Drain up to `T * N` transitions into one flat batch.
@@ -216,6 +240,8 @@ class DeferredMcBuffer:
                 torch.Tensor,
                 torch.Tensor,
                 torch.Tensor,
+                torch.Tensor | None,
+                torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
                 torch.Tensor | None,
@@ -232,7 +258,7 @@ class DeferredMcBuffer:
                 drained_n += h_len
             else:
                 take = max_drain - drained_n
-                h_obs, h_tok, h_eq, h_priv, h_z, h_md, h_oh, h_msk = self._ready.popleft()
+                h_obs, h_tok, h_eq, h_priv, h_z, h_md, h_oh, h_msk, h_mpb, h_opb = self._ready.popleft()
                 self._ready_steps -= h_len
                 drained_chunks.append(
                     (
@@ -244,6 +270,8 @@ class DeferredMcBuffer:
                         h_md[:take] if h_md is not None else None,
                         h_oh[:take] if h_oh is not None else None,
                         h_msk[:take] if h_msk is not None else None,
+                        h_mpb[:take] if h_mpb is not None else None,
+                        h_opb[:take] if h_opb is not None else None,
                     )
                 )
                 self._ready.appendleft(
@@ -256,6 +284,8 @@ class DeferredMcBuffer:
                         h_md[take:] if h_md is not None else None,
                         h_oh[take:] if h_oh is not None else None,
                         h_msk[take:] if h_msk is not None else None,
+                        h_mpb[take:] if h_mpb is not None else None,
+                        h_opb[take:] if h_opb is not None else None,
                     )
                 )
                 self._ready_steps += h_len - take
@@ -276,6 +306,10 @@ class DeferredMcBuffer:
                 ready_batch["opp_hand"] = torch.cat([c[6] for c in drained_chunks if c[6] is not None], dim=0)
             if all(c[7] is not None for c in drained_chunks):
                 ready_batch["mask"] = torch.cat([c[7] for c in drained_chunks if c[7] is not None], dim=0)
+            if all(c[8] is not None for c in drained_chunks):
+                ready_batch["my_pile_bag"] = torch.cat([c[8] for c in drained_chunks if c[8] is not None], dim=0)
+            if all(c[9] is not None for c in drained_chunks):
+                ready_batch["opp_played_bag"] = torch.cat([c[9] for c in drained_chunks if c[9] is not None], dim=0)
 
         in_grounded = int((mc_grounded * (keep_mask > 0.5).to(torch.float32)).sum().item())
         stats = {
@@ -338,6 +372,8 @@ class GpuDeferredMcBuffer:
         self._p_md: torch.Tensor | None = None
         self._p_oh: torch.Tensor | None = None
         self._p_mask: torch.Tensor | None = None
+        self._p_mpb: torch.Tensor | None = None
+        self._p_opb: torch.Tensor | None = None
 
         self._r_obs: torch.Tensor | None = None
         self._r_tok: torch.Tensor | None = None
@@ -347,6 +383,8 @@ class GpuDeferredMcBuffer:
         self._r_md: torch.Tensor | None = None
         self._r_oh: torch.Tensor | None = None
         self._r_mask: torch.Tensor | None = None
+        self._r_mpb: torch.Tensor | None = None
+        self._r_opb: torch.Tensor | None = None
 
     @property
     def dropped_pending_steps(self) -> int:
@@ -366,6 +404,8 @@ class GpuDeferredMcBuffer:
         my_deck: torch.Tensor | None,
         opp_hand: torch.Tensor | None,
         mask: torch.Tensor | None,
+        my_pile_bag: torch.Tensor | None = None,
+        opp_played_bag: torch.Tensor | None = None,
     ) -> None:
         if self._allocated:
             return
@@ -394,6 +434,16 @@ class GpuDeferredMcBuffer:
             if mask is not None
             else None
         )
+        self._p_mpb = (
+            torch.empty((n, p, *my_pile_bag.shape[2:]), dtype=my_pile_bag.dtype, device=dev)
+            if my_pile_bag is not None
+            else None
+        )
+        self._p_opb = (
+            torch.empty((n, p, *opp_played_bag.shape[2:]), dtype=opp_played_bag.dtype, device=dev)
+            if opp_played_bag is not None
+            else None
+        )
 
         self._r_obs = torch.empty((r, *obs.shape[2:]), dtype=obs.dtype, device=dev)
         self._r_tok = torch.empty((r, *tok.shape[2:]), dtype=tok.dtype, device=dev)
@@ -415,6 +465,16 @@ class GpuDeferredMcBuffer:
             if mask is not None
             else None
         )
+        self._r_mpb = (
+            torch.empty((r, *my_pile_bag.shape[2:]), dtype=my_pile_bag.dtype, device=dev)
+            if my_pile_bag is not None
+            else None
+        )
+        self._r_opb = (
+            torch.empty((r, *opp_played_bag.shape[2:]), dtype=opp_played_bag.dtype, device=dev)
+            if opp_played_bag is not None
+            else None
+        )
         self._allocated = True
 
     def _to_dev(self, t: torch.Tensor | None) -> torch.Tensor | None:
@@ -434,6 +494,8 @@ class GpuDeferredMcBuffer:
         r_md: torch.Tensor | None,
         r_oh: torch.Tensor | None,
         r_mask: torch.Tensor | None,
+        r_mpb: torch.Tensor | None = None,
+        r_opb: torch.Tensor | None = None,
     ) -> int:
         m = int(r_obs.shape[0])
         if m <= 0:
@@ -462,6 +524,10 @@ class GpuDeferredMcBuffer:
                 self._r_oh.copy_(r_oh[start_src:])
             if self._r_mask is not None and r_mask is not None:
                 self._r_mask.copy_(r_mask[start_src:])
+            if self._r_mpb is not None and r_mpb is not None:
+                self._r_mpb.copy_(r_mpb[start_src:])
+            if self._r_opb is not None and r_opb is not None:
+                self._r_opb.copy_(r_opb[start_src:])
             self._r_head = 0
             self._r_len = cap
             return dropped
@@ -487,6 +553,10 @@ class GpuDeferredMcBuffer:
             self._r_oh[sl1].copy_(r_oh[:first])
         if self._r_mask is not None and r_mask is not None:
             self._r_mask[sl1].copy_(r_mask[:first])
+        if self._r_mpb is not None and r_mpb is not None:
+            self._r_mpb[sl1].copy_(r_mpb[:first])
+        if self._r_opb is not None and r_opb is not None:
+            self._r_opb[sl1].copy_(r_opb[:first])
         if second > 0:
             sl2 = slice(0, second)
             self._r_obs[sl2].copy_(r_obs[first:])
@@ -500,6 +570,10 @@ class GpuDeferredMcBuffer:
                 self._r_oh[sl2].copy_(r_oh[first:])
             if self._r_mask is not None and r_mask is not None:
                 self._r_mask[sl2].copy_(r_mask[first:])
+            if self._r_mpb is not None and r_mpb is not None:
+                self._r_mpb[sl2].copy_(r_mpb[first:])
+            if self._r_opb is not None and r_opb is not None:
+                self._r_opb[sl2].copy_(r_opb[first:])
         self._r_len += m
         return dropped
 
@@ -518,6 +592,8 @@ class GpuDeferredMcBuffer:
         my_deck: torch.Tensor | None = None,
         opp_hand: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
+        my_pile_bag: torch.Tensor | None = None,
+        opp_played_bag: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None, dict[str, int]]:
         """Vectorized device-side ingest matching `DeferredMcBuffer` API.
 
@@ -547,6 +623,8 @@ class GpuDeferredMcBuffer:
             if mask_raw is not None
             else None
         )
+        mpb_d = self._to_dev(my_pile_bag)
+        opb_d = self._to_dev(opp_played_bag)
         assert (
             obs_d is not None
             and tok_d is not None
@@ -558,7 +636,7 @@ class GpuDeferredMcBuffer:
             and winner_d is not None
         )
 
-        self._ensure_allocated(obs_d, tok_d, eq_d, priv_d, actor_d, md_d, oh_d, mask_d)
+        self._ensure_allocated(obs_d, tok_d, eq_d, priv_d, actor_d, md_d, oh_d, mask_d, mpb_d, opb_d)
         assert (
             self._p_obs is not None
             and self._p_tok is not None
@@ -622,6 +700,8 @@ class GpuDeferredMcBuffer:
                 self._p_md[e_i, slot_i] if self._p_md is not None else None,
                 self._p_oh[e_i, slot_i] if self._p_oh is not None else None,
                 self._p_mask[e_i, slot_i] if self._p_mask is not None else None,
+                self._p_mpb[e_i, slot_i] if self._p_mpb is not None else None,
+                self._p_opb[e_i, slot_i] if self._p_opb is not None else None,
             )
             if dropped_ready_call > 0:
                 self._dropped_ready_dev.add_(dropped_ready_call)
@@ -659,6 +739,10 @@ class GpuDeferredMcBuffer:
                 self._p_oh[we, dst_slot] = oh_d[wt, we]
             if self._p_mask is not None and mask_d is not None:
                 self._p_mask[we, dst_slot] = mask_d[wt, we]
+            if self._p_mpb is not None and mpb_d is not None:
+                self._p_mpb[we, dst_slot] = mpb_d[wt, we]
+            if self._p_opb is not None and opb_d is not None:
+                self._p_opb[we, dst_slot] = opb_d[wt, we]
         self._p_len = self._p_len + write_cnt
 
         # Drain up to `T * N` transitions from ready ring buffer.
@@ -682,6 +766,10 @@ class GpuDeferredMcBuffer:
                     ready_batch["opp_hand"] = self._r_oh[sl].clone()
                 if self._r_mask is not None:
                     ready_batch["mask"] = self._r_mask[sl].clone()
+                if self._r_mpb is not None:
+                    ready_batch["my_pile_bag"] = self._r_mpb[sl].clone()
+                if self._r_opb is not None:
+                    ready_batch["opp_played_bag"] = self._r_opb[sl].clone()
             else:
                 idx = (torch.arange(take, dtype=torch.int64, device=dev) + self._r_head) % cap
                 ready_batch = {
@@ -697,6 +785,10 @@ class GpuDeferredMcBuffer:
                     ready_batch["opp_hand"] = self._r_oh.index_select(0, idx)
                 if self._r_mask is not None:
                     ready_batch["mask"] = self._r_mask.index_select(0, idx)
+                if self._r_mpb is not None:
+                    ready_batch["my_pile_bag"] = self._r_mpb.index_select(0, idx)
+                if self._r_opb is not None:
+                    ready_batch["opp_played_bag"] = self._r_opb.index_select(0, idx)
             self._r_len -= take
             self._r_head = 0 if self._r_len == 0 else ((self._r_head + take) % cap)
 

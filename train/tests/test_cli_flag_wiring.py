@@ -44,7 +44,7 @@ class TestCliFlagWiring(unittest.TestCase):
 
     def test_id_dropout_cannot_weaken_v9_health_gate(self) -> None:
         src = TRAIN_PY.read_text(encoding="utf-8")
-        self.assertIn('effective_ppo_id_dropout = 0.0 if cfg.arch == "v9" else cfg.id_dropout', src)
+        self.assertIn('effective_ppo_id_dropout = 0.0 if cfg.arch in ("v9", "v12") else cfg.id_dropout', src)
         self.assertNotIn('has_id_dropout=(cfg.id_dropout > 0.0)', src)
 
     def test_health_gate_r3p_brier_consec_fails_persisted(self) -> None:

@@ -65,6 +65,12 @@ _EXCLUDED_NAME_SUBSTRS = (
     "block_attnres.",
     "full_bus96.bus_gate",
     "full_bus96.bus_prio_proj",
+    # v12 Probe 12.3 non-SOAP modules (match v9/v11 Arm B routing)
+    "full_bus128.bus_gate",
+    "full_bus128.bus_prio_proj",
+    "my_pile_bag_fc",
+    "opp_played_bag_fc",
+    "ptr_sub_target_q",
     "deck_bus_gate",
     "deck_attn_gate",
     "deck_queries",

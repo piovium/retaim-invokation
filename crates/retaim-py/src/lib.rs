@@ -27,6 +27,13 @@ use retaim_core::encoder_v10::{
     V10_OPP_STANDBY_BURSTS_TOK_START, V10_PRIVILEGED_DIM, V10_SAFETENSORS_DIMS_STR,
     V10_SCHEMA_HASH, V10_SCHEMA_VERSION, encode_observation_f32_mask_with_bits_v10,
 };
+use retaim_core::encoder_v12::{
+    BUS128_PRIO_FEAT_V12, V12_ACTOR_OBS_DIM, V12_CONTEXT_TOKENS, V12_CORE_TOKENS,
+    V12_GLOBAL_FEAT_DIM, V12_HISTORY_TOK_START, V12_MY_PILE_BAG_SLOTS, V12_NUM_ENTITY_TOKENS,
+    V12_OPP_DECK_TOK_IDX, V12_OPP_KNOWN_HAND_TOK_START, V12_OPP_PLAYED_BAG_SLOTS,
+    V12_PRIVILEGED_DIM, V12_RESERVED_TOK_LEN, V12_RESERVED_TOK_START, V12_SAFETENSORS_DIMS_STR,
+    V12_SCHEMA_HASH, V12_SCHEMA_VERSION, V12_TOKEN_FEAT_DIM,
+};
 use retaim_core::v2::generated::hooks::{
     DEFAULT_FAST_OP_NUMS, FAST_OP_NUM_SLOTS, FAST_OP_NUMS_LEN,
 };
@@ -167,6 +174,14 @@ pub struct StepBufPtrs {
     pub finished_slice_id: usize,
     #[pyo3(get, set)]
     pub priv_dim: usize,
+    #[pyo3(get, set)]
+    pub my_pile_bag_ids: usize,
+    #[pyo3(get, set)]
+    pub opp_played_bag_ids: usize,
+    #[pyo3(get, set)]
+    pub actor_obs_dim: usize,
+    #[pyo3(get, set)]
+    pub num_entity_tokens: usize,
 }
 
 #[pymethods]
@@ -199,6 +214,10 @@ impl StepBufPtrs {
         finished_first_ko_round = 0,
         finished_slice_id = 0,
         priv_dim = PRIVILEGED_DIM,
+        my_pile_bag_ids = 0,
+        opp_played_bag_ids = 0,
+        actor_obs_dim = ACTOR_OBS_DIM,
+        num_entity_tokens = NUM_ENTITY_TOKENS,
     ))]
     fn new(
         count: usize,
@@ -226,6 +245,10 @@ impl StepBufPtrs {
         finished_first_ko_round: usize,
         finished_slice_id: usize,
         priv_dim: usize,
+        my_pile_bag_ids: usize,
+        opp_played_bag_ids: usize,
+        actor_obs_dim: usize,
+        num_entity_tokens: usize,
     ) -> Self {
         Self {
             count,
@@ -253,6 +276,10 @@ impl StepBufPtrs {
             finished_first_ko_round,
             finished_slice_id,
             priv_dim,
+            my_pile_bag_ids,
+            opp_played_bag_ids,
+            actor_obs_dim,
+            num_entity_tokens,
         }
     }
 }
@@ -283,6 +310,10 @@ struct SendPtrs {
     finished_first_ko_round: usize,
     finished_slice_id: usize,
     priv_dim: usize,
+    my_pile_bag_ids: usize,
+    opp_played_bag_ids: usize,
+    actor_obs_dim: usize,
+    num_entity_tokens: usize,
 }
 
 impl From<&StepBufPtrs> for SendPtrs {
@@ -313,16 +344,37 @@ impl From<&StepBufPtrs> for SendPtrs {
             finished_first_ko_round: p.finished_first_ko_round,
             finished_slice_id: p.finished_slice_id,
             priv_dim: p.priv_dim,
+            my_pile_bag_ids: p.my_pile_bag_ids,
+            opp_played_bag_ids: p.opp_played_bag_ids,
+            actor_obs_dim: p.actor_obs_dim,
+            num_entity_tokens: p.num_entity_tokens,
         }
     }
 }
 
 impl SendPtrs {
-    unsafe fn as_slices<'a>(&self, expected_priv_dim: usize) -> PyResult<EnvStepSlices<'a>> {
+    unsafe fn as_slices<'a>(
+        &self,
+        expected_priv_dim: usize,
+        expected_obs_dim: usize,
+        expected_tok_dim: usize,
+    ) -> PyResult<EnvStepSlices<'a>> {
         if self.priv_dim != expected_priv_dim {
             return Err(PyValueError::new_err(format!(
                 "StepBufPtrs priv_dim mismatch: buf={} env={expected_priv_dim}",
                 self.priv_dim
+            )));
+        }
+        if self.actor_obs_dim != expected_obs_dim {
+            return Err(PyValueError::new_err(format!(
+                "StepBufPtrs actor_obs_dim mismatch: buf={} env={expected_obs_dim}",
+                self.actor_obs_dim
+            )));
+        }
+        if self.num_entity_tokens != expected_tok_dim {
+            return Err(PyValueError::new_err(format!(
+                "StepBufPtrs num_entity_tokens mismatch: buf={} env={expected_tok_dim}",
+                self.num_entity_tokens
             )));
         }
         let n = self.count;
@@ -330,9 +382,9 @@ impl SendPtrs {
             n.checked_mul(dim)
                 .ok_or_else(|| PyValueError::new_err(format!("count * {label} overflow")))
         };
-        let n_obs = chk(ACTOR_OBS_DIM, "ACTOR_OBS_DIM")?;
+        let n_obs = chk(expected_obs_dim, "expected_obs_dim")?;
         let n_priv = chk(expected_priv_dim, "expected_priv_dim")?;
-        let n_tok = chk(NUM_ENTITY_TOKENS, "NUM_ENTITY_TOKENS")?;
+        let n_tok = chk(expected_tok_dim, "expected_tok_dim")?;
         let n_eq = chk(CHAR_EQUIP_SLOTS, "CHAR_EQUIP_SLOTS")?;
         let n_mask = chk(ACTION_SPACE_SIZE, "ACTION_SPACE_SIZE")?;
         let obs = if self.is_bf16 {
@@ -415,6 +467,20 @@ impl SendPtrs {
             },
             finished_slice_id: if self.finished_slice_id != 0 {
                 Some(unsafe { slice_mut_from_ptr(self.finished_slice_id, n, "finished_slice_id")? })
+            } else {
+                None
+            },
+            my_pile_bag_ids: if self.my_pile_bag_ids != 0 {
+                let n_mb = chk(V12_MY_PILE_BAG_SLOTS, "V12_MY_PILE_BAG_SLOTS")?;
+                Some(unsafe { slice_mut_from_ptr(self.my_pile_bag_ids, n_mb, "my_pile_bag_ids")? })
+            } else {
+                None
+            },
+            opp_played_bag_ids: if self.opp_played_bag_ids != 0 {
+                let n_ob = chk(V12_OPP_PLAYED_BAG_SLOTS, "V12_OPP_PLAYED_BAG_SLOTS")?;
+                Some(unsafe {
+                    slice_mut_from_ptr(self.opp_played_bag_ids, n_ob, "opp_played_bag_ids")?
+                })
             } else {
                 None
             },
@@ -537,6 +603,16 @@ impl PyBatchEnv {
         self.inner.priv_dim()
     }
 
+    #[getter]
+    fn actor_obs_dim(&self) -> usize {
+        self.inner.actor_obs_dim()
+    }
+
+    #[getter]
+    fn num_entity_tokens(&self) -> usize {
+        self.inner.num_entity_tokens()
+    }
+
     /// Set initial dice rolled per round (`1..=16`, default `8`).
     /// Call before stepping (or outside `PhaseKind::Roll`) to avoid mid-roll skew.
     fn set_roll_dice_count(&mut self, roll_dice_count: u8) -> PyResult<()> {
@@ -650,7 +726,13 @@ impl PyBatchEnv {
                 self.inner.num_envs()
             )));
         }
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.encode_all_into_slices(&mut slices);
@@ -673,7 +755,13 @@ impl PyBatchEnv {
                 self.inner.num_envs()
             )));
         }
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.reset_range_into_slices(start..end, &mut slices);
@@ -707,7 +795,13 @@ impl PyBatchEnv {
             let s: &[i32] = unsafe { slice_from_ptr(actions_ptr, len, "actions")? };
             s.iter().map(|&a| a.max(0) as usize).collect()
         };
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.step_range_into_slices(start..end, &actions, &mut slices);
@@ -755,7 +849,13 @@ impl PyBatchEnv {
         } else {
             None
         };
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &mut self.inner;
         py.detach(move || {
             inner.step_range_into_slices_with_argmax(
@@ -803,6 +903,13 @@ impl PyBatchEnv {
         use retaim_core::v2::state::WaitingV2;
         use retaim_search::iterative_deepening_lethal_dfs_bounded;
 
+        let schema_version = self.inner.schema_version();
+        if schema_version == V12_SCHEMA_VERSION {
+            return Err(PyValueError::new_err(
+                "mine_lethal_into_ptrs does not yet support schema_version=12 (fixed 2448/96 buffers)",
+            ));
+        }
+
         let out_obs =
             unsafe { slice_mut_from_ptr::<f32>(obs_f32_ptr, max_out * ACTOR_OBS_DIM, "obs_f32")? };
         let out_tok = unsafe {
@@ -825,7 +932,6 @@ impl PyBatchEnv {
 
         let cands = self.inner.take_lethal_candidates();
         let candidates_seen = cands.len();
-        let schema_version = self.inner.schema_version();
         let eff_depth = max_depth.clamp(1, 9);
         let eff_nodes = max_nodes.max(1);
         let eff_time_ms = time_cap_ms.max(1);
@@ -1032,7 +1138,13 @@ impl PyBatchEnv {
             )));
         }
         let actions: &[i64] = unsafe { slice_from_ptr(actions_ptr, total, "actions_i64")? };
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &self.inner;
         py.detach(move || {
             inner.expand_topk_determinized_into_slices(
@@ -1080,7 +1192,13 @@ impl PyBatchEnv {
         }
         let actions1: &[i64] = unsafe { slice_from_ptr(actions1_ptr, total, "actions1_i64")? };
         let actions2: &[i64] = unsafe { slice_from_ptr(actions2_ptr, total, "actions2_i64")? };
-        let mut slices = unsafe { sp.as_slices(self.inner.priv_dim())? };
+        let mut slices = unsafe {
+            sp.as_slices(
+                self.inner.priv_dim(),
+                self.inner.actor_obs_dim(),
+                self.inner.num_entity_tokens(),
+            )?
+        };
         let inner = &self.inner;
         py.detach(move || {
             inner.expand_topk_2ply_determinized_into_slices(
@@ -1568,6 +1686,11 @@ fn bus96_prio_feat_v10() -> Vec<f32> {
     BUS96_PRIO_FEAT_V10.to_vec()
 }
 
+#[pyfunction]
+fn bus128_prio_feat_v12() -> Vec<f32> {
+    BUS128_PRIO_FEAT_V12.to_vec()
+}
+
 #[pymodule(gil_used = true)]
 fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ARCH_NAME", ARCH_NAME)?;
@@ -1586,6 +1709,23 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         V10_OPP_STANDBY_BURSTS_TOK_START,
     )?;
     m.add("V10_HISTORY_TOK_START", V10_HISTORY_TOK_START)?;
+    m.add("V12_SCHEMA_VERSION", V12_SCHEMA_VERSION)?;
+    m.add("V12_ACTOR_OBS_DIM", V12_ACTOR_OBS_DIM)?;
+    m.add("V12_GLOBAL_FEAT_DIM", V12_GLOBAL_FEAT_DIM)?;
+    m.add("V12_CORE_TOKENS", V12_CORE_TOKENS)?;
+    m.add("V12_CONTEXT_TOKENS", V12_CONTEXT_TOKENS)?;
+    m.add("V12_NUM_ENTITY_TOKENS", V12_NUM_ENTITY_TOKENS)?;
+    m.add("V12_TOKEN_FEAT_DIM", V12_TOKEN_FEAT_DIM)?;
+    m.add("V12_PRIVILEGED_DIM", V12_PRIVILEGED_DIM)?;
+    m.add("V12_SCHEMA_HASH", V12_SCHEMA_HASH)?;
+    m.add("V12_SAFETENSORS_DIMS_STR", V12_SAFETENSORS_DIMS_STR)?;
+    m.add("V12_MY_PILE_BAG_SLOTS", V12_MY_PILE_BAG_SLOTS)?;
+    m.add("V12_OPP_PLAYED_BAG_SLOTS", V12_OPP_PLAYED_BAG_SLOTS)?;
+    m.add("V12_OPP_KNOWN_HAND_TOK_START", V12_OPP_KNOWN_HAND_TOK_START)?;
+    m.add("V12_HISTORY_TOK_START", V12_HISTORY_TOK_START)?;
+    m.add("V12_OPP_DECK_TOK_IDX", V12_OPP_DECK_TOK_IDX)?;
+    m.add("V12_RESERVED_TOK_START", V12_RESERVED_TOK_START)?;
+    m.add("V12_RESERVED_TOK_LEN", V12_RESERVED_TOK_LEN)?;
     m.add("VOCAB_HASH_HEX", format!("{VOCAB_HASH:#018x}"))?;
     m.add("VOCAB_ACTIVE_LEN", VOCAB_ACTIVE_LEN)?;
     m.add(
@@ -1682,6 +1822,7 @@ fn _retaim_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gts_bus_v9_tables, m)?)?;
     m.add_function(wrap_pyfunction!(gts_bus_v10_tables, m)?)?;
     m.add_function(wrap_pyfunction!(bus96_prio_feat_v10, m)?)?;
+    m.add_function(wrap_pyfunction!(bus128_prio_feat_v12, m)?)?;
     m.add_function(wrap_pyfunction!(hl_bin_centers, m)?)?;
     m.add_function(wrap_pyfunction!(upstream_info, m)?)?;
     m.add_function(wrap_pyfunction!(decode_share_code_chars, m)?)?;

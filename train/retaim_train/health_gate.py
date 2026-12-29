@@ -286,6 +286,8 @@ def preflight_ratio_probe(
     amp_dtype: object | None = None,
     use_cuda: bool = False,
     my_deck_ids: object | None = None,
+    my_pile_bag_ids: object | None = None,
+    opp_played_bag_ids: object | None = None,
     use_live_encoder: bool = False,
 ) -> dict[str, float]:
     """Converged-weight zero-step probe comparing `model.train()` vs `infer_net.eval()` ratios.
@@ -307,6 +309,12 @@ def preflight_ratio_probe(
                 if my_deck_ids is not None:
                     infer_kwargs["my_deck_ids"] = my_deck_ids
                     model_kwargs["my_deck_ids"] = my_deck_ids
+                if my_pile_bag_ids is not None:
+                    infer_kwargs["my_pile_bag_ids"] = my_pile_bag_ids
+                    model_kwargs["my_pile_bag_ids"] = my_pile_bag_ids
+                if opp_played_bag_ids is not None:
+                    infer_kwargs["opp_played_bag_ids"] = opp_played_bag_ids
+                    model_kwargs["opp_played_bag_ids"] = opp_played_bag_ids
                 if use_live_encoder:
                     model_kwargs["use_live_encoder"] = True
                 old_lp_all, _ = infer_net.forward_policy(obs, tok, eq, mask, **infer_kwargs)  # type: ignore[attr-defined]
