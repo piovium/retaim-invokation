@@ -174,6 +174,22 @@ impl ContStack {
         self.pending_request = None;
     }
 
+    #[inline]
+    pub const fn frames_len(&self) -> usize {
+        self.frames_len as usize
+    }
+
+    #[inline]
+    pub const fn pending_request_tag(&self) -> u8 {
+        match self.pending_request {
+            None => 0,
+            Some(PendingRequestCtx::SwitchHands { .. }) => 1,
+            Some(PendingRequestCtx::Reroll { .. }) => 2,
+            Some(PendingRequestCtx::SelectCard { .. }) => 3,
+            Some(PendingRequestCtx::SelectOption { .. }) => 4,
+        }
+    }
+
     /// Copy ONLY the active prefixes of `ContStack` into `dst` (0 B of arena arrays copied when
     /// paused at `WaitingV2::Action`, avoiding 22 KiB of dead memcpy per search branch!).
     #[inline]

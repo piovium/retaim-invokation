@@ -1244,7 +1244,7 @@ fn wave_in_flight_expand_skips_duplicate_observer_node_and_clears_on_expand() {
     let mut stats = SearchStats::default();
     let first = tree
         .descend_from_root_edge_inner(
-            reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0,
+            reg, &mut game, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0, false,
             &mut stats,
         )
         .expect("first descent creates child and succeeds");
@@ -1269,6 +1269,7 @@ fn wave_in_flight_expand_skips_duplicate_observer_node_and_clears_on_expand() {
         0,
         false,
         0.0,
+        false,
         &mut stats,
     );
     assert!(
@@ -1296,6 +1297,7 @@ fn wave_in_flight_expand_skips_duplicate_observer_node_and_clears_on_expand() {
             0,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("descent after expand must succeed");
@@ -1732,6 +1734,7 @@ fn particle_partitioned_opp_nodes_have_zero_unseen_and_isolated_priors() {
             0,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("p0 first descend");
@@ -1764,6 +1767,7 @@ fn particle_partitioned_opp_nodes_have_zero_unseen_and_isolated_priors() {
             0,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("p1 first descend");
@@ -1825,6 +1829,7 @@ fn particle_partitioned_opp_nodes_have_zero_unseen_and_isolated_priors() {
         0,
         false,
         0.0,
+        false,
         &mut stats,
     );
     let _ = tree.descend_from_root_edge_inner(
@@ -1840,6 +1845,7 @@ fn particle_partitioned_opp_nodes_have_zero_unseen_and_isolated_priors() {
         0,
         false,
         0.0,
+        false,
         &mut stats,
     );
     assert_eq!(stats.opp_unseen_appended, 0);
@@ -1883,7 +1889,8 @@ fn observer_nodes_aggregate_across_particles_before_splitting_at_opp() {
     let mut g0 = game;
     let r0 = tree
         .descend_from_root_edge_inner(
-            reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0, &mut stats,
+            reg, &mut g0, root_ei, 0, 1.5, &mut path, true, false, false, 0, false, 0.0, false,
+            &mut stats,
         )
         .expect("p0 creates shared observer node");
     let obs_child = r0.0.expect("shared observer child");
@@ -1903,7 +1910,8 @@ fn observer_nodes_aggregate_across_particles_before_splitting_at_opp() {
     let mut g1 = game;
     let r1 = tree
         .descend_from_root_edge_inner(
-            reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, false, 0, false, 0.0, &mut stats,
+            reg, &mut g1, root_ei, 1, 1.5, &mut path, true, false, false, 0, false, 0.0, false,
+            &mut stats,
         )
         .expect("p1 reuses shared observer node");
     assert_eq!(path[0].1, root_ei);
@@ -4171,6 +4179,7 @@ fn mg_round_cutoff_treats_next_round_as_leaf_without_expanding() {
             1,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("baseline descent");
@@ -4194,7 +4203,7 @@ fn mg_round_cutoff_treats_next_round_as_leaf_without_expanding() {
     let mut g_on = game;
     let (ln_on, _, term_on, _) = tree_on
         .descend_from_root_edge_inner(
-            reg, &mut g_on, root_ei_on, 0, 1.5, &mut path, true, false, false, 1, true, 0.0,
+            reg, &mut g_on, root_ei_on, 0, 1.5, &mut path, true, false, false, 1, true, 0.0, false,
             &mut stats,
         )
         .expect("mg_round_cutoff descent");
@@ -4248,7 +4257,8 @@ fn mg_round_cutoff_does_not_truncate_round_zero_init_actives() {
     let mut stats = SearchStats::default();
     let (leaf_node, _, term, _) = tree
         .descend_from_root_edge_inner(
-            reg, &mut g, root_ei, 1, 1.5, &mut path, true, false, false, 0, true, 0.0, &mut stats,
+            reg, &mut g, root_ei, 1, 1.5, &mut path, true, false, false, 0, true, 0.0, false,
+            &mut stats,
         )
         .expect("R0 InitActives descent");
     assert!(term.is_none());
@@ -5964,6 +5974,7 @@ fn p0_1b_init_actives_samples_from_opp_view_policy_and_separates_seat0_leads() {
             g.state.round,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("descent 0");
@@ -5981,6 +5992,7 @@ fn p0_1b_init_actives_samples_from_opp_view_policy_and_separates_seat0_leads() {
             g.state.round,
             false,
             0.0,
+            false,
             &mut stats,
         )
         .expect("descent 1");
@@ -8627,5 +8639,482 @@ fn match_eval_cache_recency_eviction_keeps_hot_entries_without_cliff() {
     assert!(
         cache.get(&1).is_none(),
         "oldest untouched key 1 must be evicted"
+    );
+}
+
+#[test]
+fn stratified_roll_crn_preserves_uniform_marginal_and_cuts_variance() {
+    use retaim_core::v2::types::DiceKind;
+
+    let reg = &REGISTRY_V2;
+    // Vanilla no-ModifyRoll decks so `rand_cnt == 8` and every lane marginal is strictly 1/8.
+    let vanilla_cards = [332004u32; 30];
+    let mut base = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &vanilla_cards,
+        [1401, 1501, 1601],
+        &vanilla_cards,
+        GameConfigV2 {
+            always_omni: false,
+            ..GameConfigV2::default()
+        },
+        101,
+    )
+    .expect("new game");
+    base.step_rl(reg, Action::SwitchHands(0));
+    base.step_rl(reg, Action::SwitchHands(0));
+    base.step_rl(reg, Action::ChooseActive(0));
+    base.step_rl(reg, Action::ChooseActive(0));
+    assert_eq!(base.state.phase, PhaseKind::Roll);
+    let act_slot = base.state.players[0].active_slot().unwrap();
+    let cdef = &reg.characters[base.state.players[0].characters[act_slot].def_idx as usize];
+    let active_dk = tag_bit::element_from_tags(cdef.tags);
+
+    let k = 32usize;
+    let rounds = 400u16;
+    let mut face_counts = [0u64; 8];
+    let mut means_strat = Vec::with_capacity(usize::from(rounds));
+    let mut means_iid = Vec::with_capacity(usize::from(rounds));
+
+    for round in 1..=rounds {
+        let root_salt = 12345u32 + u32::from(round);
+        let mut useful_strat = [0.0f64; 32];
+        let mut useful_iid = [0.0f64; 32];
+        for pid in 0..k {
+            let salt = root_salt.wrapping_mul(0x9E37_79B1)
+                ^ (u32::from(pid as u8)
+                    .wrapping_add(1)
+                    .wrapping_mul(0x85EB_CA77));
+            // Exercise real `RollPhase` transition cleanly via `DeclareEnd` -> `End` -> Round 2 `Roll`
+            // (varying `root_salt` instead of `state.round` so `round >= max_rounds` never ends the game).
+            let mut r_s = base;
+            r_s.search_round_rng_salt = Some(salt.max(1));
+            r_s.search_roll_stratify = Some((pid as u8, k as u8, root_salt));
+            r_s.step_rl(reg, Action::RerollKeepMask(0x7F));
+            r_s.step_rl(reg, Action::RerollKeepMask(0x7F));
+            r_s.step_rl(reg, Action::DeclareEnd);
+            r_s.step_rl(reg, Action::DeclareEnd);
+            assert_eq!(r_s.state.phase, PhaseKind::Roll);
+            assert_eq!(r_s.state.round, 2);
+
+            let mut r_i = base;
+            r_i.search_round_rng_salt = Some(salt.max(1));
+            r_i.search_roll_stratify = None;
+            r_i.step_rl(reg, Action::RerollKeepMask(0x7F));
+            r_i.step_rl(reg, Action::RerollKeepMask(0x7F));
+            r_i.step_rl(reg, Action::DeclareEnd);
+            r_i.step_rl(reg, Action::DeclareEnd);
+            assert_eq!(r_i.state.phase, PhaseKind::Roll);
+            assert_eq!(r_i.state.round, 2);
+
+            let ps = r_s.state.players[0].dice;
+            let pi = r_i.state.players[0].dice;
+            for (lane, cnt) in face_counts.iter_mut().enumerate() {
+                *cnt += u64::from(ps.count_lane(lane));
+            }
+            useful_strat[pid] = f64::from(ps.count(DiceKind::OmniOrAligned) + ps.count(active_dk));
+            useful_iid[pid] = f64::from(pi.count(DiceKind::OmniOrAligned) + pi.count(active_dk));
+            if round == 1 && pid == 0 {
+                // Verify exact CRN repeatability for same `(pid, K, root_salt)`.
+                let mut r_s2 = base;
+                r_s2.search_round_rng_salt = Some(salt.max(1));
+                r_s2.search_roll_stratify = Some((pid as u8, k as u8, root_salt));
+                r_s2.step_rl(reg, Action::RerollKeepMask(0x7F));
+                r_s2.step_rl(reg, Action::RerollKeepMask(0x7F));
+                r_s2.step_rl(reg, Action::DeclareEnd);
+                r_s2.step_rl(reg, Action::DeclareEnd);
+                assert_eq!(ps, r_s2.state.players[0].dice);
+            }
+        }
+        means_strat.push(useful_strat.iter().sum::<f64>() / (k as f64));
+        means_iid.push(useful_iid.iter().sum::<f64>() / (k as f64));
+    }
+    let total_dice: u64 = face_counts.iter().sum();
+    for (lane, &cnt) in face_counts.iter().enumerate() {
+        let freq = (cnt as f64) / (total_dice as f64);
+        assert!(
+            (freq - 0.125).abs() < 0.005,
+            "stratified Roll lane {lane} marginal drifted: {freq:.4} (expected 0.125)"
+        );
+    }
+    let avg_strat = means_strat.iter().sum::<f64>() / (means_strat.len() as f64);
+    let avg_iid = means_iid.iter().sum::<f64>() / (means_iid.len() as f64);
+    let var_mean_strat = means_strat
+        .iter()
+        .map(|x| (x - avg_strat).powi(2))
+        .sum::<f64>()
+        / ((means_strat.len() - 1) as f64);
+    let var_mean_iid = means_iid.iter().map(|x| (x - avg_iid).powi(2)).sum::<f64>()
+        / ((means_iid.len() - 1) as f64);
+    assert!(
+        var_mean_strat < var_mean_iid * 0.25,
+        "stratified K-particle mean variance ({var_mean_strat:.6}) must be < 0.25x iid ({var_mean_iid:.6})"
+    );
+
+    // Sub-check on `decks/meta.toml[0]` (Lunar-Bloom Blessing fixes 4 dice): stratified Roll
+    // preserves `fixed_dice` marginals identically to iid Roll across 64 rounds.
+    let pool = retaim_core::deck_pool::DeckPool::from_file(
+        reg,
+        std::path::Path::new("../../decks/meta.toml"),
+    )
+    .expect("meta.toml");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1 % pool.decks.len()];
+    let mut blessed = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2 {
+            always_omni: false,
+            ..GameConfigV2::default()
+        },
+        101,
+    )
+    .expect("new blessed game");
+    blessed.step_rl(reg, Action::SwitchHands(0));
+    blessed.step_rl(reg, Action::SwitchHands(0));
+    blessed.step_rl(reg, Action::ChooseActive(0));
+    blessed.step_rl(reg, Action::ChooseActive(0));
+    let mut b_strat = [0u64; 8];
+    let mut b_iid = [0u64; 8];
+    for round in 1..=64u16 {
+        let root_salt = 54321u32 + u32::from(round);
+        for pid in 0..k {
+            let salt = root_salt.wrapping_mul(0x9E37_79B1)
+                ^ (u32::from(pid as u8)
+                    .wrapping_add(1)
+                    .wrapping_mul(0x85EB_CA77));
+            let mut rs = blessed;
+            rs.search_round_rng_salt = Some(salt.max(1));
+            rs.search_roll_stratify = Some((pid as u8, k as u8, root_salt));
+            rs.step_rl(reg, Action::RerollKeepMask(0x7F));
+            rs.step_rl(reg, Action::RerollKeepMask(0x7F));
+            rs.step_rl(reg, Action::DeclareEnd);
+            rs.step_rl(reg, Action::DeclareEnd);
+            assert_eq!(rs.state.phase, PhaseKind::Roll);
+
+            let mut ri = blessed;
+            ri.search_round_rng_salt = Some(salt.max(1));
+            ri.search_roll_stratify = None;
+            ri.step_rl(reg, Action::RerollKeepMask(0x7F));
+            ri.step_rl(reg, Action::RerollKeepMask(0x7F));
+            ri.step_rl(reg, Action::DeclareEnd);
+            ri.step_rl(reg, Action::DeclareEnd);
+            assert_eq!(ri.state.phase, PhaseKind::Roll);
+
+            for (lane, (sc, ic)) in b_strat.iter_mut().zip(b_iid.iter_mut()).enumerate() {
+                *sc += u64::from(rs.state.players[0].dice.count_lane(lane));
+                *ic += u64::from(ri.state.players[0].dice.count_lane(lane));
+            }
+        }
+    }
+    let bs_tot = b_strat.iter().sum::<u64>() as f64;
+    let bi_tot = b_iid.iter().sum::<u64>() as f64;
+    for (lane, (&sc, &ic)) in b_strat.iter().zip(b_iid.iter()).enumerate() {
+        let fs = sc as f64 / bs_tot;
+        let fi = ic as f64 / bi_tot;
+        assert!(
+            (fs - fi).abs() < 0.015,
+            "blessed lane {lane} stratified {fs:.4} diverged from iid {fi:.4}"
+        );
+    }
+}
+
+#[test]
+fn obs_merge_key_zero_hidden_info_leak_and_merges_observer_nodes() {
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_file(
+        reg,
+        std::path::Path::new("../../decks/meta.toml"),
+    )
+    .expect("meta.toml");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1 % pool.decks.len()];
+    let mut g = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2 {
+            always_omni: false,
+            ..GameConfigV2::default()
+        },
+        202,
+    )
+    .expect("new game");
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    while matches!(g.state.waiting, WaitingV2::RerollDice { .. }) {
+        let a = g.legal_action_bits(reg).trailing_zeros() as usize;
+        if let Some(act) = Action::from_index(a, false) {
+            g.step_rl(reg, act);
+        } else {
+            break;
+        }
+    }
+    let bits = g.legal_action_bits(reg);
+    let k0 = obs_merge_key(reg, &g, 0, bits);
+
+    // Mutating opponent hidden hand, pile, dice faces (keeping total), and initial_pile_defs
+    // MUST leave `obs_merge_key` bit-identical!
+    let mut g_hid = g;
+    let opp_hand_len = g_hid.state.players[1].hands.len();
+    if opp_hand_len > 0 {
+        g_hid.state.players[1].hands.as_mut_slice()[0].def_idx =
+            g_hid.state.players[1].hands.as_slice()[0]
+                .def_idx
+                .wrapping_add(1)
+                % (reg.entities.len() as u16);
+    }
+    if g_hid.state.players[1].pile.len() >= 2 {
+        g_hid.state.players[1].pile.as_mut_slice().swap(0, 1);
+    }
+    let opp_tot = g_hid.state.players[1].dice.total();
+    let mut alt_dice = DicePoolV2::EMPTY;
+    alt_dice.add(retaim_core::v2::types::DiceKind::Dendro, opp_tot);
+    g_hid.state.players[1].dice = alt_dice;
+    assert_eq!(
+        obs_merge_key(reg, &g_hid, 0, bits),
+        k0,
+        "obs_merge_key leaked hidden opponent state!"
+    );
+
+    // Mutating `public_played_buckets[opp]` or `cur_bits` MUST change `obs_merge_key`.
+    let mut g_pub = g;
+    g_pub.state.public_played_buckets[1][0] =
+        g_pub.state.public_played_buckets[1][0].saturating_add(1);
+    assert_ne!(obs_merge_key(reg, &g_pub, 0, bits), k0);
+    assert_ne!(obs_merge_key(reg, &g, 0, bits ^ 1), k0);
+
+    // Order-invariant pure-set extension hashing (`absorbed`, `damage_types`, `card_played`).
+    let mut g_ord1 = g;
+    let mut g_ord2 = g;
+    g_ord1.state.extensions.card_played[0].push(11);
+    g_ord1.state.extensions.card_played[0].push(22);
+    g_ord2.state.extensions.card_played[0].push(22);
+    g_ord2.state.extensions.card_played[0].push(11);
+    assert_eq!(
+        obs_merge_key(reg, &g_ord1, 0, bits),
+        obs_merge_key(reg, &g_ord2, 0, bits),
+        "order-equivalent pure-set extensions must share obs_merge_key"
+    );
+
+    // End-to-end search with `public_obs_merge: true` MUST keep `opp_unseen_appended == 0`.
+    struct UniformEval;
+    impl SearchEvaluator for UniformEval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            let legal_n = mask.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+            let lp = -(legal_n.ln());
+            for a in 0..ACTION_SPACE_SIZE {
+                out[a] = if mask[a] > 0.5 { lp } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal_n = row.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+                let lp = -(legal_n.ln());
+                for a in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_STRIDE + a] = if row[a] > 0.5 { lp } else { -1e9 };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal_n = row.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+                let lp = -(legal_n.ln());
+                for a in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_ORACLE_STRIDE + a] = if row[a] > 0.5 { lp } else { -1e9 };
+                }
+            }
+            out
+        }
+    }
+    let dec = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &g,
+        &UniformEval,
+        BeliefSearchConfig {
+            num_worlds: 4,
+            sims_per_world: 16,
+            max_considered_actions: 6,
+            public_obs_merge: true,
+            disable_def_guard: true,
+            max_lethal_depth: 0,
+            ..BeliefSearchConfig::default()
+        },
+        42,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        dec.stats.opp_unseen_appended, 0,
+        "public_obs_merge must keep opp nodes partitioned with 0 opp_unseen_appended"
+    );
+    assert!(dec.sims_used > 0);
+}
+
+#[test]
+fn sym_oracle_leaf_evaluates_both_observer_and_opponent_leaves() {
+    use std::cell::Cell;
+
+    struct CountingOracleEval {
+        oracle_calls: Cell<usize>,
+        pub_calls: Cell<usize>,
+    }
+    impl SearchEvaluator for CountingOracleEval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            let legal_n = mask.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+            let lp = -(legal_n.ln());
+            for a in 0..ACTION_SPACE_SIZE {
+                out[a] = if mask[a] > 0.5 { lp } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            self.pub_calls.set(self.pub_calls.get() + bsz);
+            vec![0.0f32; bsz * LEAVES_STRIDE]
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            self.oracle_calls.set(self.oracle_calls.get() + bsz);
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal_n = row.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+                let lp = -(legal_n.ln());
+                for a in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_ORACLE_STRIDE + a] = if row[a] > 0.5 { lp } else { -1e9 };
+                }
+                // Distinct oracle value (+0.75) vs pub value (-0.75) so we prove oracle head is consumed.
+                out[b * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE] = -0.75;
+                out[b * LEAVES_ORACLE_STRIDE + ACTION_SPACE_SIZE + 1] = 0.75;
+            }
+            out
+        }
+    }
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_file(
+        reg,
+        std::path::Path::new("../../decks/meta.toml"),
+    )
+    .expect("meta.toml");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1 % pool.decks.len()];
+    let mut g = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2 {
+            always_omni: false,
+            ..GameConfigV2::default()
+        },
+        303,
+    )
+    .expect("new game");
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    while matches!(g.state.waiting, WaitingV2::RerollDice { .. }) {
+        let a = g.legal_action_bits(reg).trailing_zeros() as usize;
+        if let Some(act) = Action::from_index(a, false) {
+            g.step_rl(reg, act);
+        } else {
+            break;
+        }
+    }
+    let eval = CountingOracleEval {
+        oracle_calls: Cell::new(0),
+        pub_calls: Cell::new(0),
+    };
+    let dec = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &g,
+        &eval,
+        BeliefSearchConfig {
+            num_worlds: 2,
+            sims_per_world: 8,
+            max_considered_actions: 4,
+            use_sym_oracle_leaf: true,
+            disable_def_guard: true,
+            max_lethal_depth: 0,
+            ..BeliefSearchConfig::default()
+        },
+        19,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        eval.oracle_calls.get() > 0,
+        "sym_oracle_leaf must call eval_leaves_with_oracle"
+    );
+    assert_eq!(
+        eval.pub_calls.get(),
+        0,
+        "sym_oracle_leaf must not route leaves to eval_leaves"
+    );
+    assert!(
+        dec.stats.world_v_mean.abs() > 0.1,
+        "expected oracle leaf value (±0.75) to be consumed, got mean={}",
+        dec.stats.world_v_mean
     );
 }

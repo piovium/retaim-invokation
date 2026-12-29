@@ -224,3 +224,21 @@ flag = "--mg-round-cutoff"
 field = "mg_round_cutoff"
 ty = "bool"
 help = "Treat round-crossing nodes (round > root_round) as leaves during descent"
+
+[[search_flags]]
+flag = "--public-obs-merge"
+field = "public_obs_merge"
+ty = "bool"
+help = "Merge observer nodes sharing identical public observation keys into a DAG (opp stays partitioned)"
+
+[[search_flags]]
+flag = "--stratified-roll-crn"
+field = "stratified_roll_crn"
+ty = "bool"
+help = "Use stratified Binomial RollPhase CRN across persistent search particles"
+
+[[search_flags]]
+flag = "--sym-oracle-leaf"
+field = "use_sym_oracle_leaf"
+ty = "bool"
+help = "Evaluate oracle critic value head on both observer and opponent search leaves (V_world gate)"

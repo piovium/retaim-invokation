@@ -1549,6 +1549,9 @@ struct KothConfig {
     quantal_eps_pool: f32,
     mps_prior_weight: f32,
     mps_prior_path: Option<String>,
+    public_obs_merge: bool,
+    stratified_roll_crn: bool,
+    use_sym_oracle_leaf: bool,
     names_json: Option<PathBuf>,
     share_id_json: Option<PathBuf>,
     forge_decks: Option<PathBuf>,
@@ -1647,6 +1650,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         quantal_eps_pool: BeliefSearchConfig::default().quantal_eps_pool,
         mps_prior_weight: BeliefSearchConfig::default().mps_prior_weight,
         mps_prior_path: BeliefSearchConfig::default().mps_prior_path,
+        public_obs_merge: BeliefSearchConfig::default().public_obs_merge,
+        stratified_roll_crn: BeliefSearchConfig::default().stratified_roll_crn,
+        use_sym_oracle_leaf: BeliefSearchConfig::default().use_sym_oracle_leaf,
         names_json: None,
         share_id_json: None,
         forge_decks: None,
@@ -1805,6 +1811,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     quantal_eps_pool: cfg.quantal_eps_pool,
                     mps_prior_weight: cfg.mps_prior_weight,
                     mps_prior_path: cfg.mps_prior_path.clone(),
+                    public_obs_merge: cfg.public_obs_merge,
+                    stratified_roll_crn: cfg.stratified_roll_crn,
+                    use_sym_oracle_leaf: cfg.use_sym_oracle_leaf,
                     ..BeliefSearchConfig::default()
                 };
                 let val_opt = if retaim_search::generated_cli::SEARCH_VALUE_FLAGS.contains(&other) {
@@ -1837,6 +1846,9 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     cfg.quantal_eps_pool = tmp_scfg.quantal_eps_pool;
                     cfg.mps_prior_weight = tmp_scfg.mps_prior_weight;
                     cfg.mps_prior_path = tmp_scfg.mps_prior_path;
+                    cfg.public_obs_merge = tmp_scfg.public_obs_merge;
+                    cfg.stratified_roll_crn = tmp_scfg.stratified_roll_crn;
+                    cfg.use_sym_oracle_leaf = tmp_scfg.use_sym_oracle_leaf;
                 } else {
                     return Err(format!("unknown option `{other}`"));
                 }
@@ -2520,6 +2532,9 @@ fn run_slot_loop(
         quantal_eps_pool: cfg.quantal_eps_pool,
         mps_prior_weight: cfg.mps_prior_weight,
         mps_prior_path: cfg.mps_prior_path.clone(),
+        public_obs_merge: cfg.public_obs_merge,
+        stratified_roll_crn: cfg.stratified_roll_crn,
+        use_sym_oracle_leaf: cfg.use_sym_oracle_leaf,
         ..BeliefSearchConfig::default()
     });
 

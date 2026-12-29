@@ -62,3 +62,7 @@ run = [
 [tasks.verify-py]
 description = "Run isolated Python trainer lint & unit tests (train/mise.toml)"
 run = "cd train && mise run verify-py"
+
+[tasks.diag-v12]
+description = "Run 250-state D1-D8 v12 behavioral diagnostic suite on CPU/AMX (KOTH-safe, zero Metal GPU)"
+run = "cargo run --release -p retaim-ai -- diag-v12"

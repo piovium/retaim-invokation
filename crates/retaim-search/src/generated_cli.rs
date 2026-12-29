@@ -29,6 +29,9 @@ pub const SEARCH_BOOL_FLAGS: &[&str] = &[
     "--meucci-ep",
     "--rpo-mcts",
     "--mg-round-cutoff",
+    "--public-obs-merge",
+    "--stratified-roll-crn",
+    "--sym-oracle-leaf",
 ];
 
 pub const SEARCH_VALUE_FLAGS_A: &[&str] = &[
@@ -69,6 +72,9 @@ pub const SEARCH_BOOL_FLAGS_A: &[&str] = &[
     "--meucci-ep-a",
     "--rpo-mcts-a",
     "--mg-round-cutoff-a",
+    "--public-obs-merge-a",
+    "--stratified-roll-crn-a",
+    "--sym-oracle-leaf-a",
 ];
 
 pub const SEARCH_BOOL_FLAGS_B: &[&str] = &[
@@ -79,6 +85,9 @@ pub const SEARCH_BOOL_FLAGS_B: &[&str] = &[
     "--meucci-ep-b",
     "--rpo-mcts-b",
     "--mg-round-cutoff-b",
+    "--public-obs-merge-b",
+    "--stratified-roll-crn-b",
+    "--sym-oracle-leaf-b",
 ];
 
 pub const SEARCH_USAGE_LINES: &str = "\
@@ -101,6 +110,9 @@ pub const SEARCH_USAGE_LINES: &str = "\
   --meucci-ep                  Enable ESS-floored Meucci Entropy Pooling over Belief Head\n\
   --rpo-mcts                   Enable chi^2-regularized RPO-MCTS selection at interior nodes\n\
   --mg-round-cutoff            Treat round-crossing nodes (round > root_round) as leaves during descent\n\
+  --public-obs-merge           Merge observer nodes sharing identical public observation keys into a DAG (opp stays partitioned)\n\
+  --stratified-roll-crn        Use stratified Binomial RollPhase CRN across persistent search particles\n\
+  --sym-oracle-leaf            Evaluate oracle critic value head on both observer and opponent search leaves (V_world gate)\n\
 ";
 
 /// Apply a single CLI flag (with optional suffix such as `"-a"` or `"-b"`) to `BeliefSearchConfig`.
@@ -245,6 +257,18 @@ pub fn apply_search_flag(
         }
         "--mg-round-cutoff" => {
             cfg.mg_round_cutoff = true;
+            Ok(true)
+        }
+        "--public-obs-merge" => {
+            cfg.public_obs_merge = true;
+            Ok(true)
+        }
+        "--stratified-roll-crn" => {
+            cfg.stratified_roll_crn = true;
+            Ok(true)
+        }
+        "--sym-oracle-leaf" => {
+            cfg.use_sym_oracle_leaf = true;
             Ok(true)
         }
         _ => Ok(false),

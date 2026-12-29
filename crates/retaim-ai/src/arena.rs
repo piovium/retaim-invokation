@@ -83,6 +83,12 @@ pub struct ArenaSideConfig {
     pub mps_prior_weight: f32,
     /// Optional explicit path to an RMPS v1 binary.
     pub mps_prior_path: Option<String>,
+    /// Opt-in Public-Obs Observer Merge DAG (`opp` remains strictly particle-partitioned).
+    pub public_obs_merge: bool,
+    /// Opt-in stratified Binomial RollPhase CRN across persistent search particles.
+    pub stratified_roll_crn: bool,
+    /// Opt-in symmetric oracle critic leaf value on both observer and opponent leaves (`V_world` gate).
+    pub use_sym_oracle_leaf: bool,
     /// Arena-only toggle disabling all M1 search/belief upgrades for A/B benchmarking.
     pub legacy_search: bool,
 }
@@ -113,6 +119,9 @@ impl ArenaSideConfig {
                 quantal_eps_pool: self.quantal_eps_pool,
                 mps_prior_weight: self.mps_prior_weight,
                 mps_prior_path: self.mps_prior_path.clone(),
+                public_obs_merge: self.public_obs_merge,
+                stratified_roll_crn: self.stratified_roll_crn,
+                use_sym_oracle_leaf: self.use_sym_oracle_leaf,
                 ..BeliefSearchConfig::default()
             };
             if self.legacy_search {
@@ -189,9 +198,16 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let pom_tag = if self.public_obs_merge { ", pom" } else { "" };
+            let sr_tag = if self.stratified_roll_crn { ", sr" } else { "" };
+            let sym_tag = if self.use_sym_oracle_leaf {
+                ", sym"
+            } else {
+                ""
+            };
             let leg_tag = if self.legacy_search { ", legacy" } else { "" };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{tf_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag}{leg_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{tf_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag}{pom_tag}{sr_tag}{sym_tag}{leg_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -230,6 +246,38 @@ fn compile_time_backend() -> &'static str {
     } else {
         "flex"
     }
+}
+
+fn side_cfg_to_json(side: &ArenaSideConfig) -> serde_json::Value {
+    json!({
+        "label": side.label(),
+        "num_worlds": side.num_worlds,
+        "sims_per_world": side.sims_per_world,
+        "max_considered_actions": side.max_considered_actions,
+        "c_puct": side.c_puct,
+        "deadline_ms": side.deadline_ms,
+        "blind_opp_deck": true,
+        "use_opp_oracle_leaf": side.use_opp_oracle_leaf,
+        "ood_tail_threshold": side.ood_tail_threshold,
+        "root_min_keep": side.root_min_keep.max(2),
+        "opp_burst_tilt": side.opp_burst_tilt,
+        "opp_tech_floor": side.opp_tech_floor,
+        "adaptive_budget": side.adaptive_budget,
+        "belief_hand_order": side.belief_hand_order,
+        "weight_opp_templates": side.weight_opp_templates,
+        "meucci_ep": side.meucci_ep,
+        "rpo_mcts": side.rpo_mcts,
+        "dro_beta": side.dro_beta,
+        "mg_round_cutoff": side.mg_round_cutoff,
+        "na_st_mpc_rho": side.na_st_mpc_rho,
+        "quantal_eps_pool": side.quantal_eps_pool,
+        "mps_prior_weight": side.mps_prior_weight,
+        "mps_prior_path": side.mps_prior_path,
+        "public_obs_merge": side.public_obs_merge,
+        "stratified_roll_crn": side.stratified_roll_crn,
+        "use_sym_oracle_leaf": side.use_sym_oracle_leaf,
+        "legacy_search": side.legacy_search,
+    })
 }
 
 fn utc_epoch_secs() -> u64 {
@@ -1541,58 +1589,8 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "num_pairs": num_pairs,
                 "seed": cfg.seed,
                 "roll_dice_count": cfg.roll_dice_count,
-                "side_a": {
-                    "label": cfg.side_a.label(),
-                    "num_worlds": cfg.side_a.num_worlds,
-                    "sims_per_world": cfg.side_a.sims_per_world,
-                    "max_considered_actions": cfg.side_a.max_considered_actions,
-                    "c_puct": cfg.side_a.c_puct,
-                    "deadline_ms": cfg.side_a.deadline_ms,
-                    "blind_opp_deck": true,
-                    "use_opp_oracle_leaf": cfg.side_a.use_opp_oracle_leaf,
-                    "ood_tail_threshold": cfg.side_a.ood_tail_threshold,
-                    "root_min_keep": cfg.side_a.root_min_keep.max(2),
-                    "opp_burst_tilt": cfg.side_a.opp_burst_tilt,
-                    "opp_tech_floor": cfg.side_a.opp_tech_floor,
-                    "adaptive_budget": cfg.side_a.adaptive_budget,
-                    "belief_hand_order": cfg.side_a.belief_hand_order,
-                    "weight_opp_templates": cfg.side_a.weight_opp_templates,
-                    "meucci_ep": cfg.side_a.meucci_ep,
-                    "rpo_mcts": cfg.side_a.rpo_mcts,
-                    "dro_beta": cfg.side_a.dro_beta,
-                    "mg_round_cutoff": cfg.side_a.mg_round_cutoff,
-                    "na_st_mpc_rho": cfg.side_a.na_st_mpc_rho,
-                    "quantal_eps_pool": cfg.side_a.quantal_eps_pool,
-                    "mps_prior_weight": cfg.side_a.mps_prior_weight,
-                    "mps_prior_path": cfg.side_a.mps_prior_path,
-                    "legacy_search": cfg.side_a.legacy_search,
-                },
-                "side_b": {
-                    "label": cfg.side_b.label(),
-                    "num_worlds": cfg.side_b.num_worlds,
-                    "sims_per_world": cfg.side_b.sims_per_world,
-                    "max_considered_actions": cfg.side_b.max_considered_actions,
-                    "c_puct": cfg.side_b.c_puct,
-                    "deadline_ms": cfg.side_b.deadline_ms,
-                    "blind_opp_deck": true,
-                    "use_opp_oracle_leaf": cfg.side_b.use_opp_oracle_leaf,
-                    "ood_tail_threshold": cfg.side_b.ood_tail_threshold,
-                    "root_min_keep": cfg.side_b.root_min_keep.max(2),
-                    "opp_burst_tilt": cfg.side_b.opp_burst_tilt,
-                    "opp_tech_floor": cfg.side_b.opp_tech_floor,
-                    "adaptive_budget": cfg.side_b.adaptive_budget,
-                    "belief_hand_order": cfg.side_b.belief_hand_order,
-                    "weight_opp_templates": cfg.side_b.weight_opp_templates,
-                    "meucci_ep": cfg.side_b.meucci_ep,
-                    "rpo_mcts": cfg.side_b.rpo_mcts,
-                    "dro_beta": cfg.side_b.dro_beta,
-                    "mg_round_cutoff": cfg.side_b.mg_round_cutoff,
-                    "na_st_mpc_rho": cfg.side_b.na_st_mpc_rho,
-                    "quantal_eps_pool": cfg.side_b.quantal_eps_pool,
-                    "mps_prior_weight": cfg.side_b.mps_prior_weight,
-                    "mps_prior_path": cfg.side_b.mps_prior_path,
-                    "legacy_search": cfg.side_b.legacy_search,
-                },
+                "side_a": side_cfg_to_json(&cfg.side_a),
+                "side_b": side_cfg_to_json(&cfg.side_b),
             },
             "results": {
                 "a_wins": report.a_wins,

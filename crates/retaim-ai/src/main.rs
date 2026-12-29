@@ -13,6 +13,7 @@
 
 mod arena;
 mod checkpoint;
+mod diag_v12;
 mod inference;
 mod koth;
 mod model;
@@ -177,6 +178,9 @@ fn parse_arena_side_cfg(
         quantal_eps_pool: cfg.quantal_eps_pool,
         mps_prior_weight: cfg.mps_prior_weight,
         mps_prior_path: cfg.mps_prior_path,
+        public_obs_merge: cfg.public_obs_merge,
+        stratified_roll_crn: cfg.stratified_roll_crn,
+        use_sym_oracle_leaf: cfg.use_sym_oracle_leaf,
         legacy_search: args
             .iter()
             .any(|a| a == &format!("--legacy-search{suffix}")),
@@ -875,6 +879,9 @@ impl MatchThoughtLogger {
                 "quantal_eps_pool": sc.quantal_eps_pool,
                 "mps_prior_weight": sc.mps_prior_weight,
                 "mps_prior_path": sc.mps_prior_path,
+                "public_obs_merge": sc.public_obs_merge,
+                "stratified_roll_crn": sc.stratified_roll_crn,
+                "use_sym_oracle_leaf": sc.use_sym_oracle_leaf,
             })
         });
         let checkpoint_arch = checkpoint_arch_override
@@ -2897,6 +2904,10 @@ fn main() {
         replay::run_eval_replays_cli(args.get(2..).unwrap_or(&[]));
         return;
     }
+    if cmd == "diag-v12" {
+        diag_v12::run_diag_v12_cli(args.get(2..).unwrap_or(&[]));
+        return;
+    }
     if cmd == "stdio-bot" {
         stdio_bot::run_stdio_bot_cli(args.get(2..).unwrap_or(&[]));
         return;
@@ -2909,7 +2920,7 @@ fn main() {
     }
     if !matches!(cmd, "eval" | "bot" | "arena" | "verify-parity") {
         eprintln!(
-            "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
+            "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays|diag-v12> [options]"
         );
         std::process::exit(1);
     }

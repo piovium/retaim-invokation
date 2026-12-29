@@ -177,8 +177,89 @@ pub struct GameV2 {
     /// When `Some(salt)`, `enter_roll_phase` reseeds `state.rng` from `(salt, state.round)`
     /// after `modifyRoll` (preserving `fixed_dice`) and before rolling the 16 random dice.
     pub search_round_rng_salt: Option<u32>,
+    /// Search-only stratified Binomial RollPhase CRN specification `(rank_in_k, k_particles, root_salt)`.
+    /// Always `None` outside search (zero impact on RL/parity RNG).
+    pub search_roll_stratify: Option<(u8, u8, u32)>,
     /// Transient latch tracking whether `self.history.entries[0]` is still resolving an Action.
     pub in_action_window: bool,
+}
+
+/// Draw `rand_cnt` dice with exact 1/8 uniform face marginals and Binomial-stratified useful-die
+/// count (`{Omni, active_elem}` or `{Omni}`) across `k_particles` persistent search worlds.
+#[allow(clippy::too_many_arguments)]
+fn stratified_roll_dice(
+    rng: &mut RngV2,
+    active_elem: Option<DiceKind>,
+    rand_cnt: usize,
+    rank: u8,
+    k_particles: u8,
+    round: u16,
+    who: u8,
+    root_salt: u32,
+) -> DicePoolV2 {
+    let k = usize::from(k_particles.clamp(2, 64));
+    let n = rand_cnt.min(16);
+    // All `k` particles share the exact same `(root_salt, round, who)` permutation and jitter `u_0`.
+    let seed = root_salt.wrapping_mul(0x9E37_79B1)
+        ^ u32::from(round).wrapping_mul(0x85EB_CA77)
+        ^ u32::from(who & 1).wrapping_mul(0xC2B2_AE35);
+    let mut strata_rng = crate::rng::MinStdRng::new(seed.max(1));
+    let mut perm = [0u8; 64];
+    for (i, slot) in perm[..k].iter_mut().enumerate() {
+        *slot = i as u8;
+    }
+    for i in (1..k).rev() {
+        let j = strata_rng.next_bound(i + 1);
+        perm.swap(i, j);
+    }
+    let r_who = usize::from(perm[usize::from(rank) % k]);
+    let u0 = ((strata_rng.next_u32() as f64) / 2_147_483_647.0).clamp(0.0, 1.0 - 1e-12);
+    let u = ((r_who as f64) + u0) / (k as f64);
+
+    let p = if active_elem.is_some() {
+        2.0f64 / 8.0
+    } else {
+        1.0f64 / 8.0
+    };
+    let q = 1.0f64 - p;
+    let ratio = p / q;
+    let mut pmf = q.powi(n as i32);
+    let mut cdf = pmf;
+    let mut k_useful = 0usize;
+    while k_useful < n && u > cdf {
+        k_useful += 1;
+        pmf *= ((n - k_useful + 1) as f64 / (k_useful as f64)) * ratio;
+        cdf += pmf;
+    }
+
+    let mut non_useful = [DiceKind::Cryo; 7];
+    let mut n_non = 0usize;
+    for e in 1..=7u8 {
+        let dk = DiceKind::from_u8(e);
+        if Some(dk) != active_elem {
+            non_useful[n_non] = dk;
+            n_non += 1;
+        }
+    }
+
+    let mut out = DicePoolV2::EMPTY;
+    for _ in 0..k_useful {
+        let dk = if let Some(ae) = active_elem {
+            if (rng.step() & 1) == 0 {
+                DiceKind::OmniOrAligned
+            } else {
+                ae
+            }
+        } else {
+            DiceKind::OmniOrAligned
+        };
+        out.add(dk, 1);
+    }
+    for _ in 0..(n - k_useful) {
+        let idx = (rng.step() as usize) % n_non;
+        out.add(non_useful[idx], 1);
+    }
+    out
 }
 
 impl GameV2 {
@@ -358,6 +439,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            search_roll_stratify: None,
             in_action_window: false,
         })
     }
@@ -375,6 +457,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            search_roll_stratify: None,
             in_action_window: false,
         };
         match game.state.phase {
@@ -461,6 +544,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            search_roll_stratify: None,
             in_action_window: false,
         };
         match trigger {
@@ -517,6 +601,7 @@ impl GameV2 {
             allow_tuning_any_dice: [false; 2],
             history: super::rl::HistoryBuf::new(),
             search_round_rng_salt: None,
+            search_roll_stratify: None,
             in_action_window: false,
         };
         game.state.waiting = waiting;
@@ -891,6 +976,7 @@ impl GameV2 {
         dst.allow_tuning_any_dice = self.allow_tuning_any_dice;
         dst.history = self.history;
         dst.search_round_rng_salt = self.search_round_rng_salt;
+        dst.search_roll_stratify = self.search_roll_stratify;
         dst.in_action_window = self.in_action_window;
     }
 
@@ -2390,6 +2476,39 @@ impl GameV2 {
             let rand_cnt = roll_total.saturating_sub(arg.fixed_dice.len());
             if self.always_omni_per_player[who as usize] {
                 pool.add(DiceKind::OmniOrAligned, rand_cnt as u8);
+            } else if rand_cnt > 0
+                && let Some((rank, k_particles, root_salt)) = self.search_roll_stratify
+                && k_particles >= 2
+            {
+                let active_elem = self.state.players[who as usize]
+                    .active_slot()
+                    .and_then(|s| {
+                        let cdef = &reg.characters
+                            [self.state.players[who as usize].characters[s].def_idx as usize];
+                        let e = tag_bit::element_from_tags(cdef.tags);
+                        e.is_basic_elem().then_some(e)
+                    });
+                let rolled = stratified_roll_dice(
+                    &mut self.state.rng,
+                    active_elem,
+                    rand_cnt,
+                    rank,
+                    k_particles,
+                    self.state.round,
+                    who,
+                    root_salt,
+                );
+                for lane in 0..8 {
+                    let c = rolled.count_lane(lane);
+                    if c > 0 {
+                        let dk = if lane == 0 {
+                            DiceKind::OmniOrAligned
+                        } else {
+                            DiceKind::from_u8(lane as u8)
+                        };
+                        pool.add(dk, c);
+                    }
+                }
             } else {
                 for _ in 0..rand_cnt {
                     let dk = DiceKind::from_u8(((self.state.rng.step() % 8) + 1) as u8);

@@ -587,6 +587,8 @@ pub struct BeliefSearchConfig {
     /// When `true`, opponent leaves (`leaf.actor != root_actor`) evaluate `oracle_win_val`
     /// using `encode_critic_priv` (which encodes the observer's own exact hand/dice/pile — zero leak!).
     pub use_opp_oracle_leaf: bool,
+    /// Opt-in symmetric oracle critic leaf value on BOTH observer and opponent leaves (`V_world` gate).
+    pub use_sym_oracle_leaf: bool,
     /// Threshold on pre-halving `root_rel_lp` below which Action roots incur linear OOD tail penalty.
     pub ood_tail_threshold: f32,
     /// Minimum number of top-prior root candidates preserved by Action-root nucleus pruning.
@@ -639,6 +641,10 @@ pub struct BeliefSearchConfig {
     pub blue_noise_particles: bool,
     /// M1: clamped `+beta ln q(x)` Forensic LR background-rate normalization on OT tech-swap branch.
     pub forensic_lr: bool,
+    /// Opt-in Public-Obs Observer Merge DAG (`opp` remains strictly particle-partitioned).
+    pub public_obs_merge: bool,
+    /// Opt-in stratified Binomial RollPhase CRN across persistent search particles.
+    pub stratified_roll_crn: bool,
 }
 
 impl BeliefSearchConfig {
@@ -664,6 +670,7 @@ impl Default for BeliefSearchConfig {
             deadline_ms: None,
             blind_opp_deck: true,
             use_opp_oracle_leaf: false,
+            use_sym_oracle_leaf: false,
             ood_tail_threshold: DEFAULT_OOD_TAIL_THRESHOLD,
             root_min_keep: 2,
             opp_burst_tilt: 0.0,
@@ -688,6 +695,8 @@ impl Default for BeliefSearchConfig {
             adaptive_mps_weight: true,
             blue_noise_particles: true,
             forensic_lr: true,
+            public_obs_merge: false,
+            stratified_roll_crn: false,
         }
     }
 }
@@ -1325,14 +1334,14 @@ const fn child_route_key_stoch(
     parent_particle_id: u8,
     particle_id: u8,
     force_particle: bool,
-) -> (u32, u8) {
+) -> (u64, u8) {
     let child_pid =
         if force_particle || next_actor != root_actor || parent_particle_id != SHARED_PARTICLE {
             particle_id
         } else {
             SHARED_PARTICLE
         };
-    ((outcome_key as u32) | ((child_pid as u32) << 16), child_pid)
+    ((outcome_key as u64) | ((child_pid as u64) << 16), child_pid)
 }
 
 #[cfg(test)]
@@ -1343,7 +1352,7 @@ const fn child_route_key(
     root_actor: u8,
     parent_particle_id: u8,
     particle_id: u8,
-) -> (u32, u8) {
+) -> (u64, u8) {
     child_route_key_stoch(
         outcome_key,
         next_actor,
@@ -1355,10 +1364,10 @@ const fn child_route_key(
 }
 
 /// Flat arena entry storing one outcome child edge for a `SoEdge`.
-/// Supports arbitrarily many `(outcome_key, particle_id)` children with zero overflow/collision.
+/// Supports arbitrarily many `(outcome_key, particle_id)` or merged observer DAG keys.
 #[derive(Clone, Copy, Debug)]
 struct SoChild {
-    route_key: u32,
+    route_key: u64,
     node_idx: i32,
     next_child: i32, // -1 = end of linked child list for owning `SoEdge`
 }
@@ -1415,6 +1424,9 @@ struct SoTree {
     /// Public infoset index grouping particle-partitioned observer nodes for NA-ST-MPC
     /// (remains empty with zero allocation when `na_st_mpc_rho == 0.0`).
     infoset_nodes: HashMap<u64, Vec<usize>>,
+    /// Global Public-Obs Observer Merge DAG table (empty with zero allocation when disabled).
+    /// NEVER stores opponent nodes (`next_actor != root_actor`), preserving `opp_unseen_appended == 0`.
+    obs_dag_table: HashMap<u64, usize>,
 }
 
 /// Group all legal bits in `bits` by semantic key, summing softmax probabilities across
@@ -1602,6 +1614,7 @@ impl SoTree {
             edges: Vec::with_capacity(capacity * 10),
             children: Vec::with_capacity(capacity),
             infoset_nodes: HashMap::new(),
+            obs_dag_table: HashMap::new(),
         }
     }
 
@@ -1720,7 +1733,7 @@ impl SoTree {
     fn get_or_insert_child(
         &mut self,
         edge_idx: usize,
-        route_key: u32,
+        route_key: u64,
         next_actor: u8,
         child_pid: u8,
     ) -> (usize, bool) {
@@ -1745,6 +1758,65 @@ impl SoTree {
             next_child: prev_head,
         });
         self.edges[edge_idx].first_child = ci;
+        (node_idx, true)
+    }
+
+    /// Merge observer nodes sharing an identical strictly-public `obs_merge_key` into a DAG
+    /// with a zero-alloc cycle guard against `path`. Opponent nodes NEVER enter this table.
+    #[inline]
+    fn get_or_merge_observer_child(
+        &mut self,
+        parent_edge: usize,
+        mkey: u64,
+        okey: u16,
+        next_actor: u8,
+        particle_id: u8,
+        path: &[(usize, usize)],
+    ) -> (usize, bool) {
+        let dag_rkey = mkey | (1u64 << 63);
+        if let Some(&cand_node) = self.obs_dag_table.get(&mkey)
+            && cand_node < self.nodes.len()
+            && self.nodes[cand_node].actor == next_actor
+        {
+            if cand_node == 0 || path.iter().any(|&(ni, _)| ni == cand_node) {
+                let priv_rkey = (okey as u64) | ((particle_id as u64) << 16);
+                return self.get_or_insert_child(parent_edge, priv_rkey, next_actor, particle_id);
+            }
+            let mut cur = self.edges[parent_edge].first_child;
+            let mut already_linked = false;
+            while cur >= 0 {
+                let ch = &self.children[cur as usize];
+                if ch.route_key == dag_rkey && ch.node_idx as usize == cand_node {
+                    already_linked = true;
+                    break;
+                }
+                cur = ch.next_child;
+            }
+            if !already_linked {
+                let ci = self.children.len() as i32;
+                let prev_head = self.edges[parent_edge].first_child;
+                self.children.push(SoChild {
+                    route_key: dag_rkey,
+                    node_idx: cand_node as i32,
+                    next_child: prev_head,
+                });
+                self.edges[parent_edge].first_child = ci;
+            }
+            return (cand_node, false);
+        }
+        let node_idx = self.nodes.len();
+        let mut node = SoNode::new_with_particle(next_actor, SHARED_PARTICLE);
+        node.in_flight_expand = true;
+        self.nodes.push(node);
+        self.obs_dag_table.insert(mkey, node_idx);
+        let ci = self.children.len() as i32;
+        let prev_head = self.edges[parent_edge].first_child;
+        self.children.push(SoChild {
+            route_key: dag_rkey,
+            node_idx: node_idx as i32,
+            next_child: prev_head,
+        });
+        self.edges[parent_edge].first_child = ci;
         (node_idx, true)
     }
 
@@ -1957,6 +2029,7 @@ impl SoTree {
                 root_round,
                 false,
                 0.0,
+                false,
                 &mut dummy_stats,
             )
             .expect("skip_in_flight_expand=false never skips");
@@ -1978,6 +2051,7 @@ impl SoTree {
         root_round: u16,
         mg_round_cutoff: bool,
         na_st_mpc_rho: f32,
+        public_obs_merge: bool,
         stats: &mut SearchStats,
     ) -> Option<(Option<usize>, u8, Option<f32>, u128)> {
         path.clear();
@@ -2013,24 +2087,36 @@ impl SoTree {
         }
 
         let okey = outcome_bucket_key(&det_game.state);
-        let (mut rkey, child_pid) = child_route_key_stoch(
-            okey,
-            next_actor,
-            root_actor,
-            SHARED_PARTICLE,
-            particle_id,
-            !resample_rng_per_wave && root_step_stoch,
-        );
-        if was_init_active {
-            let opp = ((root_actor & 1) ^ 1) as usize;
-            let opp_slot = det_game.state.players[opp]
-                .active_slot()
-                .unwrap_or(0)
-                .min(2) as u32;
-            rkey |= (opp_slot + 1) << 24;
-        }
-        let (mut cur, created) =
-            self.get_or_insert_child(root_edge_idx, rkey, next_actor, child_pid);
+        let (mut cur, created) = if public_obs_merge && next_actor == root_actor && !was_init_active
+        {
+            let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
+            self.get_or_merge_observer_child(
+                root_edge_idx,
+                mkey,
+                okey,
+                next_actor,
+                particle_id,
+                path,
+            )
+        } else {
+            let (mut rkey, child_pid) = child_route_key_stoch(
+                okey,
+                next_actor,
+                root_actor,
+                SHARED_PARTICLE,
+                particle_id,
+                !resample_rng_per_wave && root_step_stoch,
+            );
+            if was_init_active {
+                let opp = ((root_actor & 1) ^ 1) as usize;
+                let opp_slot = det_game.state.players[opp]
+                    .active_slot()
+                    .unwrap_or(0)
+                    .min(2) as u64;
+                rkey |= (opp_slot + 1) << 24;
+            }
+            self.get_or_insert_child(root_edge_idx, rkey, next_actor, child_pid)
+        };
         if created {
             return Some((Some(cur), next_actor, None, cur_bits));
         }
@@ -2324,16 +2410,27 @@ impl SoTree {
             }
 
             let okey = outcome_bucket_key(&det_game.state);
-            let (rkey, child_pid) = child_route_key_stoch(
-                okey,
-                next_actor,
-                root_actor,
-                cur_pid,
-                particle_id,
-                !resample_rng_per_wave && inner_step_stoch,
-            );
-            let (child_idx, created) =
-                self.get_or_insert_child(chosen_edge, rkey, next_actor, child_pid);
+            let (child_idx, created) = if public_obs_merge && next_actor == root_actor {
+                let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
+                self.get_or_merge_observer_child(
+                    chosen_edge,
+                    mkey,
+                    okey,
+                    next_actor,
+                    particle_id,
+                    path,
+                )
+            } else {
+                let (rkey, child_pid) = child_route_key_stoch(
+                    okey,
+                    next_actor,
+                    root_actor,
+                    cur_pid,
+                    particle_id,
+                    !resample_rng_per_wave && inner_step_stoch,
+                );
+                self.get_or_insert_child(chosen_edge, rkey, next_actor, child_pid)
+            };
             if created {
                 return Some((Some(child_idx), next_actor, None, cur_bits));
             }
@@ -4409,7 +4506,24 @@ fn visible_var_value(ed: &EntityDefV2, vars: &[i32]) -> i32 {
 /// ZERO hidden-info leak: NEVER mixes opponent unrevealed hand cards, opponent draw pile,
 /// opponent `initial_pile_defs`, opponent dice faces (only `dice.total()`), opponent
 /// `non_initial_played`, or observer's own draw pile order.
+#[inline]
+fn splitmix64_u64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 pub(crate) fn pub_infoset_hash(reg: &RegistryV2, state: &GameStateV2, observer: u8) -> u64 {
+    pub_infoset_hash_inner(reg, state, observer, false)
+}
+
+fn pub_infoset_hash_inner(
+    reg: &RegistryV2,
+    state: &GameStateV2,
+    observer: u8,
+    commutative_sets: bool,
+) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mix = |h: &mut u64, v: u64| {
         *h ^= v;
@@ -4440,22 +4554,54 @@ pub(crate) fn pub_infoset_hash(reg: &RegistryV2, state: &GameStateV2, observer: 
         let dss = ext.disposed_support_and_summons[pi];
         mix(&mut h, u64::from(dss.0) | (u64::from(dss.1) << 16));
         mix(&mut h, ext.absorbed[pi].len() as u64);
-        for &el in ext.absorbed[pi].as_slice() {
-            mix(&mut h, u64::from(el));
+        if commutative_sets {
+            let mut acc = 0u64;
+            for &el in ext.absorbed[pi].as_slice() {
+                acc = acc.wrapping_add(splitmix64_u64(u64::from(el) ^ 0xA1));
+            }
+            mix(&mut h, acc);
+        } else {
+            for &el in ext.absorbed[pi].as_slice() {
+                mix(&mut h, u64::from(el));
+            }
         }
         mix(&mut h, ext.damage_types[pi].len() as u64);
-        for &dt in ext.damage_types[pi].as_slice() {
-            mix(&mut h, u64::from(dt));
+        if commutative_sets {
+            let mut acc = 0u64;
+            for &dt in ext.damage_types[pi].as_slice() {
+                acc = acc.wrapping_add(splitmix64_u64(u64::from(dt) ^ 0xD2));
+            }
+            mix(&mut h, acc);
+        } else {
+            for &dt in ext.damage_types[pi].as_slice() {
+                mix(&mut h, u64::from(dt));
+            }
         }
         if pi == me {
             mix(&mut h, ext.non_initial_played[pi].len() as u64);
-            for &d in ext.non_initial_played[pi].as_slice() {
-                mix(&mut h, u64::from(d));
+            if commutative_sets {
+                let mut acc = 0u64;
+                for &d in ext.non_initial_played[pi].as_slice() {
+                    acc = acc.wrapping_add(splitmix64_u64(u64::from(d) ^ 0xB3));
+                }
+                mix(&mut h, acc);
+            } else {
+                for &d in ext.non_initial_played[pi].as_slice() {
+                    mix(&mut h, u64::from(d));
+                }
             }
         }
         mix(&mut h, ext.card_played[pi].len() as u64);
-        for &d in ext.card_played[pi].as_slice() {
-            mix(&mut h, u64::from(d));
+        if commutative_sets {
+            let mut acc = 0u64;
+            for &d in ext.card_played[pi].as_slice() {
+                acc = acc.wrapping_add(splitmix64_u64(u64::from(d) ^ 0xC4));
+            }
+            mix(&mut h, acc);
+        } else {
+            for &d in ext.card_played[pi].as_slice() {
+                mix(&mut h, u64::from(d));
+            }
         }
     }
     for (pi, p) in state.players.iter().enumerate() {
@@ -4541,6 +4687,47 @@ pub(crate) fn pub_infoset_hash(reg: &RegistryV2, state: &GameStateV2, observer: 
         }
     }
     h.max(1)
+}
+
+/// Strictly public observer merge key for `SoTree` DAG canonicalization (zero hidden-info leak).
+/// Keeps FIFO-ordered zones (`supports`, `summons`, `combat_statuses`, `char.entities`) ordered
+/// while hashing pure-set extensions (`absorbed`, `damage_types`, `card_played`, `non_initial_played[me]`)
+/// order-invariantly, and mixes `cur_bits`, `public_played_buckets[opp]`, own `hc.vars`,
+/// `WaitingV2` prompt payload, and `ContStack` signature.
+pub(crate) fn obs_merge_key(reg: &RegistryV2, game: &GameV2, observer: u8, cur_bits: u128) -> u64 {
+    let me = (observer & 1) as usize;
+    let opp = me ^ 1;
+    let mut h = pub_infoset_hash_inner(reg, &game.state, observer, true);
+    h = fnv1a_u64_mix(h, cur_bits as u64);
+    h = fnv1a_u64_mix(h, (cur_bits >> 64) as u64);
+    for &b in &game.state.public_played_buckets[opp] {
+        h = fnv1a_u64_mix(h, u64::from(b));
+    }
+    for hc in game.state.players[me].hands.as_slice() {
+        h = fnv1a_u64_mix(h, u64::from(hc.is_revealed));
+        for &v in &hc.vars {
+            h = fnv1a_u64_mix(h, v as u64);
+        }
+    }
+    match game.state.waiting {
+        WaitingV2::SelectCard {
+            candidates, count, ..
+        } => {
+            h = fnv1a_u64_mix(h, u64::from(count));
+            let n = usize::from(count).min(candidates.len());
+            for &c in &candidates[..n] {
+                h = fnv1a_u64_mix(h, u64::from(c));
+            }
+        }
+        WaitingV2::SelectOption { count, .. } => {
+            h = fnv1a_u64_mix(h, u64::from(count));
+        }
+        _ => {}
+    }
+    let stack_sig = (game.stack.frames_len() as u64)
+        | ((game.stack.pending_request_tag() as u64) << 16)
+        | ((game.state.prev_phase.map_or(255u8, |p| p as u8) as u64) << 24);
+    fnv1a_u64_mix(h, stack_sig).max(1)
 }
 
 #[inline]
@@ -6260,9 +6447,14 @@ pub struct SearchCandidate {
 fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MAX_PV_LEN], u8) {
     let mut actors = [0u8; MAX_PV_LEN];
     let mut actions = [0u8; MAX_PV_LEN];
+    let mut seen = [0i32; MAX_PV_LEN];
     let mut len = 0usize;
     let mut node_i = tree.best_child_for_pv(root_edge_idx);
     while len < MAX_PV_LEN && node_i >= 0 {
+        if node_i == 0 || seen[..len].contains(&node_i) {
+            break;
+        }
+        seen[len] = node_i;
         let node = &tree.nodes[node_i as usize];
         if !node.expanded {
             break;
@@ -7549,7 +7741,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         DEFAULT_OOD_TAIL_THRESHOLD
     };
     let use_opp_oracle = cfg.use_opp_oracle_leaf;
-    let use_fast_leaf = !use_opp_oracle && eval.has_fast_leaf();
+    let use_sym_oracle = cfg.use_sym_oracle_leaf;
+    let use_any_oracle = use_opp_oracle || use_sym_oracle;
+    let use_fast_leaf = !use_any_oracle && eval.has_fast_leaf();
     const FAST_LEAF_HASH_SALT: u64 = 0x517C_C1B7_2722_0A95;
 
     struct EncodedLeaf {
@@ -7559,7 +7753,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         md: [i32; MY_DECK_SLOTS],
         mask: [f32; ACTION_SPACE_SIZE],
         priv_vec: [f32; V10_PRIVILEGED_DIM],
-        is_opp: bool,
+        is_oracle: bool,
         bits: u128,
         hash: u64,
     }
@@ -7573,12 +7767,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let mut batch_eq = Vec::with_capacity(MAX_WAVE_LEAVES * CHAR_EQUIP_SLOTS);
     let mut batch_md = Vec::with_capacity(MAX_WAVE_LEAVES * MY_DECK_SLOTS);
     let mut batch_mask = Vec::with_capacity(MAX_WAVE_LEAVES * ACTION_SPACE_SIZE);
-    let mut batch_priv = Vec::with_capacity(if use_opp_oracle {
+    let mut batch_priv = Vec::with_capacity(if use_any_oracle {
         MAX_WAVE_LEAVES * priv_dim
     } else {
         0
     });
-    let mut batch_is_opp = Vec::with_capacity(if use_opp_oracle { MAX_WAVE_LEAVES } else { 0 });
+    let mut batch_is_oracle = Vec::with_capacity(if use_any_oracle { MAX_WAVE_LEAVES } else { 0 });
     let mut batch_vals = Vec::with_capacity(MAX_WAVE_LEAVES);
     let fast_cap = if use_fast_leaf { MAX_WAVE_LEAVES } else { 0 };
     let mut fast_hashes: Vec<u64> = Vec::with_capacity(fast_cap);
@@ -7899,7 +8093,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             batch_md.clear();
             batch_mask.clear();
             batch_priv.clear();
-            batch_is_opp.clear();
+            batch_is_oracle.clear();
             fast_hashes.clear();
             fast_obs.clear();
             fast_tok.clear();
@@ -7950,6 +8144,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let mut local_rng = MinStdRng::new(task_seed);
                         det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
                         det.search_round_rng_salt = None;
+                        det.search_roll_stratify = None;
                         if root_kind == RootKind::Mulligan {
                             shuffle_own_pile(det, observer, &mut local_rng);
                         }
@@ -7959,6 +8154,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let particle_salt = seed.wrapping_mul(0x9E37_79B1)
                             ^ (u32::from(pid).wrapping_add(1).wrapping_mul(0x85EB_CA77));
                         det.search_round_rng_salt = Some(particle_salt.max(1));
+                        det.search_roll_stratify = cfg.stratified_roll_crn.then_some((
+                            pid,
+                            k_particles as u8,
+                            seed.max(1),
+                        ));
                     }
                 }
 
@@ -7970,6 +8170,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         break;
                     }
                     let det = &mut det_scratch[det_base + ti];
+                    let effective_na_rho = if cfg.public_obs_merge {
+                        0.0
+                    } else {
+                        cfg.na_st_mpc_rho
+                    };
                     let Some((leaf_node, leaf_actor, term_opt, leaf_bits)) = tree
                         .descend_from_root_edge_inner(
                             reg,
@@ -7983,7 +8188,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             cfg.rpo_mcts,
                             root_round,
                             cfg.mg_round_cutoff,
-                            cfg.na_st_mpc_rho,
+                            effective_na_rho,
+                            cfg.public_obs_merge,
                             &mut stats,
                         )
                     else {
@@ -8039,8 +8245,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         encode_my_deck_ids(leaf_game, &mut md);
                         let mut hash =
                             hash_mix_my_deck(hash_public_obs(&obs, &tok, &eq, bits), &md);
-                        let is_opp = use_opp_oracle && item.leaf_actor != observer;
-                        if is_opp {
+                        let is_oracle =
+                            use_sym_oracle || (use_opp_oracle && item.leaf_actor != observer);
+                        if is_oracle {
                             if is_v10 {
                                 encode_critic_priv_v10(reg, &leaf_game.state, &mut priv_vec);
                             } else {
@@ -8057,7 +8264,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             md,
                             mask,
                             priv_vec,
-                            is_opp,
+                            is_oracle,
                             bits,
                             hash,
                         }
@@ -8141,9 +8348,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             batch_eq.extend_from_slice(&enc.eq);
                             batch_md.extend_from_slice(&enc.md);
                             batch_mask.extend_from_slice(&enc.mask);
-                            if use_opp_oracle {
+                            if use_any_oracle {
                                 batch_priv.extend_from_slice(&enc.priv_vec[..priv_dim]);
-                                batch_is_opp.push(enc.is_opp);
+                                batch_is_oracle.push(enc.is_oracle);
                             }
                             slot
                         };
@@ -8214,7 +8421,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         .padded_evals
                         .saturating_add(padded_bsz.saturating_sub(bsz) as u32);
                     let t_gpu0 = Instant::now();
-                    let res = if use_opp_oracle {
+                    let res = if use_any_oracle {
                         (
                             eval.eval_leaves_with_oracle_deck(
                                 &batch_obs,
@@ -8280,7 +8487,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     let row = &packed_vec[bi * stride..(bi + 1) * stride];
                     let mut lp_arr = [0.0f32; ACTION_SPACE_SIZE];
                     lp_arr.copy_from_slice(&row[..ACTION_SPACE_SIZE]);
-                    let raw_v = if use_opp_oracle && batch_is_opp[bi] {
+                    let raw_v = if use_any_oracle && batch_is_oracle[bi] {
                         row[ACTION_SPACE_SIZE + 1]
                     } else {
                         row[ACTION_SPACE_SIZE]
