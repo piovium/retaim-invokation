@@ -12,8 +12,9 @@ use rayon::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
 use retaim_core::deck_pool::{
-    DeckPool, OwnedDeckSpec, SynthTier, VERIFIED_CHAR_IDS, generate_synergy_deck,
-    generate_synth_deck_v2, mutate_deck, mutate_deck_tech,
+    DeckPool, DeckSamplingConfig, OwnedDeckSpec, SynthTier, VERIFIED_CHAR_IDS,
+    compute_effective_deck_weights, generate_synergy_deck, generate_synth_deck_v2, mutate_deck,
+    mutate_deck_tech,
 };
 use retaim_core::encoder::{
     ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, GLOBAL_FEAT_DIM, MY_DECK_SLOTS, NUM_ENTITY_TOKENS,
@@ -104,6 +105,7 @@ pub struct V9CurriculumConfig {
     band_total_weights: [f32; 4],
     slice_cdf: [f32; 4],
     sharp_mirror_prob: f32,
+    cross_slice_sharp_prob: f32,
 }
 
 impl V9CurriculumConfig {
@@ -185,7 +187,30 @@ impl V9CurriculumConfig {
             band_total_weights,
             slice_cdf,
             sharp_mirror_prob: eff_mirror,
+            cross_slice_sharp_prob: 0.0,
         }
+    }
+
+    /// Apply Stage-1 deck de-skewing (`12.2b`) to within-band quantile CDFs and Slice 1/2
+    /// cross-slice sharp pairing probability.
+    pub fn apply_deskew(&mut self, deck_pool: &DeckPool, cfg: DeckSamplingConfig) {
+        let eff_weights = compute_effective_deck_weights(&deck_pool.decks, cfg);
+        for b in 0..4usize {
+            self.band_cum_weights[b].clear();
+            self.band_cum_weights[b].reserve(self.quantile_bands[b].len());
+            let mut bacc = 0.0f32;
+            for &idx in &self.quantile_bands[b] {
+                let w = eff_weights.get(idx).copied().unwrap_or(1.0);
+                bacc += w;
+                self.band_cum_weights[b].push(bacc);
+            }
+            self.band_total_weights[b] = bacc;
+        }
+        self.cross_slice_sharp_prob = if cfg.cross_slice_sharp_prob.is_finite() {
+            cfg.cross_slice_sharp_prob.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
     }
 
     #[inline]
@@ -699,7 +724,8 @@ fn spawn_match_v9(
             }
         }
         1 => {
-            // Slice 1: SynthDeckV2-vs-SynthDeckV2 same tier (25% exact-30 mirror, 75% intra-tier)
+            // Slice 1: SynthDeckV2-vs-SynthDeckV2 same tier (25% exact-30 mirror, 75% intra-tier),
+            // or SynthDeckV2-vs-Sharp with probability `cross_slice_sharp_prob` (0.0 skips RNG draw).
             // Intentionally unaffected by `mutate_ratio` so exact mirrors remain intact.
             let tier = match rng.next_bound(4) {
                 0 => SynthTier::Tempo,
@@ -708,7 +734,17 @@ fn spawn_match_v9(
                 _ => SynthTier::Brew,
             };
             let (a_c, a_k) = generate_synth_deck_v2(&mut rng, tier);
-            if rng.next_bound(4) == 0 {
+            if cfg.cross_slice_sharp_prob >= 1.0
+                || (cfg.cross_slice_sharp_prob > 0.0
+                    && (rng.next_u32() as f32 / 2_147_483_647.0) < cfg.cross_slice_sharp_prob)
+            {
+                let sd = cfg.sharp_pool.sample(&mut rng);
+                if (rng.next_u32() & 1) == 0 {
+                    (a_c, a_k, sd.characters, sd.cards, 255)
+                } else {
+                    (sd.characters, sd.cards, a_c, a_k, 255)
+                }
+            } else if rng.next_bound(4) == 0 {
                 (a_c, a_k, a_c, a_k, 255)
             } else {
                 let (b_c, b_k) = generate_synth_deck_v2(&mut rng, tier);
@@ -716,13 +752,27 @@ fn spawn_match_v9(
             }
         }
         2 => {
-            // Slice 2: Universal same weight-quantile band (apply `mutate_deck` with prob `mutate_ratio`).
+            // Slice 2: Universal same weight-quantile band (apply `mutate_deck` with prob `mutate_ratio`),
+            // or Universal-vs-Sharp with probability `cross_slice_sharp_prob` (0.0 skips RNG draw).
             let band = rng.next_bound(4);
             let da = cfg.sample_band(pool, band, &mut rng);
-            let db = cfg.sample_band(pool, band, &mut rng);
-            let (a_c, a_k) = maybe_mutate(da, &mut rng);
-            let (b_c, b_k) = maybe_mutate(db, &mut rng);
-            (a_c, a_k, b_c, b_k, 255)
+            if cfg.cross_slice_sharp_prob >= 1.0
+                || (cfg.cross_slice_sharp_prob > 0.0
+                    && (rng.next_u32() as f32 / 2_147_483_647.0) < cfg.cross_slice_sharp_prob)
+            {
+                let sd = cfg.sharp_pool.sample(&mut rng);
+                let (a_c, a_k) = maybe_mutate(da, &mut rng);
+                if (rng.next_u32() & 1) == 0 {
+                    (a_c, a_k, sd.characters, sd.cards, 255)
+                } else {
+                    (sd.characters, sd.cards, a_c, a_k, 255)
+                }
+            } else {
+                let db = cfg.sample_band(pool, band, &mut rng);
+                let (a_c, a_k) = maybe_mutate(da, &mut rng);
+                let (b_c, b_k) = maybe_mutate(db, &mut rng);
+                (a_c, a_k, b_c, b_k, 255)
+            }
         }
         _ => {
             // Slice 3: Focus/Cross (keep focus/sharp deck unmutated; mutate general opponent with `mutate_ratio`).
@@ -1045,6 +1095,7 @@ pub struct RustBatchEnv {
     focus_pool: Option<DeckPool>,
     focus_ratio: f32,
     fast_op_nums: Box<FastOpNums>,
+    deck_sampling: DeckSamplingConfig,
     v9_curriculum: Option<V9CurriculumConfig>,
     lethal_capture_cap: usize,
     lethal_ring: Vec<LethalCandidate>,
@@ -1103,6 +1154,7 @@ impl RustBatchEnv {
             focus_pool,
             focus_ratio: f_ratio,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            deck_sampling: DeckSamplingConfig::default(),
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
@@ -1206,6 +1258,7 @@ impl RustBatchEnv {
             focus_pool: None,
             focus_ratio: 0.0,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            deck_sampling: DeckSamplingConfig::default(),
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
@@ -1278,6 +1331,7 @@ impl RustBatchEnv {
             focus_pool: Some(focus_pool.clone()),
             focus_ratio: 1.0,
             fast_op_nums: Box::new(DEFAULT_FAST_OP_NUMS),
+            deck_sampling: DeckSamplingConfig::default(),
             v9_curriculum: None,
             lethal_capture_cap: 0,
             lethal_ring: Vec::new(),
@@ -1312,6 +1366,43 @@ impl RustBatchEnv {
         self.configure_v9_curriculum_with_mirror(sharp_pool, slice_probs, 0.0);
     }
 
+    /// Configure Stage-1 deck de-skewing (`12.2b`).
+    /// Default values (`1.0, false, 0.0`) preserve exact legacy sampling bit-for-bit.
+    pub fn configure_deck_deskew(
+        &mut self,
+        deck_temp_alpha: f32,
+        min_char_card_floor: bool,
+        cross_slice_sharp_prob: f32,
+    ) -> Result<(), String> {
+        if !deck_temp_alpha.is_finite() || deck_temp_alpha < 0.0 {
+            return Err(format!(
+                "invalid deck_temp_alpha {deck_temp_alpha}: must be finite and >= 0.0"
+            ));
+        }
+        if !cross_slice_sharp_prob.is_finite() || !(0.0..=1.0).contains(&cross_slice_sharp_prob) {
+            return Err(format!(
+                "invalid cross_slice_sharp_prob {cross_slice_sharp_prob}: must be finite and in [0.0, 1.0]"
+            ));
+        }
+        let cfg = DeckSamplingConfig {
+            deck_temp_alpha,
+            min_char_card_floor,
+            cross_slice_sharp_prob,
+        };
+        self.deck_sampling = cfg;
+        self.deck_pool.set_sampling_config(cfg);
+        if let Some(ref mut v9) = self.v9_curriculum {
+            v9.apply_deskew(&self.deck_pool, cfg);
+        }
+        Ok(())
+    }
+
+    /// Return Kish's Effective Sample Size of the active deck pool under `deck_sampling`.
+    #[inline]
+    pub fn deck_pool_ess(&self) -> f32 {
+        self.deck_pool.effective_sample_size()
+    }
+
     /// Enable the 4-slice balanced v9 curriculum with an optional exact-30 mirror probability in Slice 0.
     pub fn configure_v9_curriculum_with_mirror(
         &mut self,
@@ -1321,8 +1412,11 @@ impl RustBatchEnv {
     ) {
         let sp = sharp_pool.unwrap_or_else(DeckPool::builtin_meta);
         let probs = slice_probs.unwrap_or([0.25, 0.20, 0.40, 0.15]);
-        let cfg =
+        let mut cfg =
             V9CurriculumConfig::build_with_mirror(&self.deck_pool, sp, probs, sharp_mirror_prob);
+        if self.deck_sampling != DeckSamplingConfig::default() {
+            cfg.apply_deskew(&self.deck_pool, self.deck_sampling);
+        }
         let pool = &self.deck_pool;
         let mix = self.mix_random;
         let mutate = self.mutate_ratio;
@@ -3890,5 +3984,98 @@ mod tests {
             s3_opp_mutated > n / 2,
             "expected Slice 3 general opponent mutated under mutate_ratio=1.0, got {s3_opp_mutated}/{n}"
         );
+    }
+
+    #[test]
+    fn deck_deskew_default_bit_identical_and_cross_slice_sharp_pairs_with_slice0() {
+        let n = 32usize;
+        let base = DeckPool::builtin_meta();
+        let mut skewed_decks = base.decks.clone();
+        for (i, d) in skewed_decks.iter_mut().enumerate() {
+            d.weight = if i == 0 {
+                100.0
+            } else if i == 1 {
+                50.0
+            } else {
+                1.0
+            };
+        }
+        let skewed_pool = DeckPool::from_owned("skewed", skewed_decks).unwrap();
+        let sharp_pool = DeckPool::builtin_classic();
+
+        // Validation rejects invalid parameters.
+        let mut env_val = RustBatchEnv::with_decks(4, 1, 0.0, skewed_pool.clone(), 0.0);
+        assert!(env_val.configure_deck_deskew(-0.5, false, 0.0).is_err());
+        assert!(env_val.configure_deck_deskew(f32::NAN, false, 0.0).is_err());
+        assert!(env_val.configure_deck_deskew(1.0, false, 1.5).is_err());
+        assert!(env_val.configure_deck_deskew(1.0, false, -0.1).is_err());
+
+        // Default (1.0, false, 0.0) stays bit-identical to unconfigured v9 curriculum.
+        let mut env_base = RustBatchEnv::with_decks(n, 2026_1229, 0.0, skewed_pool.clone(), 0.0);
+        env_base.configure_v9_curriculum(Some(sharp_pool.clone()), Some([0.25, 0.25, 0.25, 0.25]));
+        let mut env_def = RustBatchEnv::with_decks(n, 2026_1229, 0.0, skewed_pool.clone(), 0.0);
+        env_def
+            .configure_deck_deskew(1.0, false, 0.0)
+            .expect("default deskew");
+        env_def.configure_v9_curriculum(Some(sharp_pool.clone()), Some([0.25, 0.25, 0.25, 0.25]));
+        for (sa, sb) in env_base.envs.iter().zip(env_def.envs.iter()) {
+            assert_eq!(sa.slice_id, sb.slice_id);
+            assert_eq!(
+                sa.game.state.players[0].initial_char_ids,
+                sb.game.state.players[0].initial_char_ids
+            );
+            assert_eq!(
+                sa.game.state.players[1].initial_char_ids,
+                sb.game.state.players[1].initial_char_ids
+            );
+            assert_eq!(
+                sa.game.state.players[0].initial_pile_defs.as_slice(),
+                sb.game.state.players[0].initial_pile_defs.as_slice()
+            );
+        }
+
+        // `deck_temp_alpha = 0.5` increases ESS substantially.
+        let ess_before = env_def.deck_pool_ess();
+        env_def
+            .configure_deck_deskew(0.5, false, 0.0)
+            .expect("alpha=0.5 deskew");
+        let ess_after = env_def.deck_pool_ess();
+        assert!(
+            ess_after > ess_before * 2.0,
+            "expected ESS lift: before={ess_before:.2} after={ess_after:.2}"
+        );
+
+        // `cross_slice_sharp_prob = 1.0` pairs Slice 1 and Slice 2 decks against a sharp Slice-0 deck.
+        let sharp_teams: Vec<[u32; 3]> = sharp_pool
+            .decks
+            .iter()
+            .map(|d| {
+                let mut t = d.characters;
+                t.sort_unstable();
+                t
+            })
+            .collect();
+        for slice_probs in [[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] {
+            let mut env_cross = RustBatchEnv::with_decks(n, 424242, 0.0, skewed_pool.clone(), 0.0);
+            env_cross
+                .configure_deck_deskew(1.0, false, 1.0)
+                .expect("cross_slice_sharp_prob=1.0");
+            env_cross.configure_v9_curriculum(Some(sharp_pool.clone()), Some(slice_probs));
+            for slot in &env_cross.envs {
+                let mut c0 = slot.game.state.players[0]
+                    .characters
+                    .map(|c| REGISTRY_V2.characters[usize::from(c.def_idx)].official_id);
+                let mut c1 = slot.game.state.players[1]
+                    .characters
+                    .map(|c| REGISTRY_V2.characters[usize::from(c.def_idx)].official_id);
+                c0.sort_unstable();
+                c1.sort_unstable();
+                assert!(
+                    sharp_teams.contains(&c0) || sharp_teams.contains(&c1),
+                    "expected one seat in slice {} to match sharp_pool",
+                    slot.slice_id
+                );
+            }
+        }
     }
 }

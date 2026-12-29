@@ -43,6 +43,9 @@ const OT_SIM_MAX_DISCOUNT: f32 = 0.65;
 /// Burst / tempo staple card IDs eligible for opt-in posterior tilting
 /// (Gambler's, Gladiator's, Lyresong, Narration Footnotes, Blessing From 'M', Cleaning Time).
 pub const BURST_STAPLE_IDS: [OfficialId; 6] = [312004, 312029, 332024, 332052, 332054, 332062];
+/// Opt-in W0.3b ambush/tech candidate IDs (星天 332008, 本大爷 332005, 绝缘 312008, 仙跳墙 333002).
+/// Kept separate from `BURST_STAPLE_IDS` until validated by the W0.3b A/B gate.
+pub const AMBUSH_TECH_IDS_V12: &[u32] = &[332008, 332005, 312008, 333002];
 
 #[inline]
 fn sanitize_burst_tilt(burst_tilt: f32) -> f32 {
@@ -3866,6 +3869,29 @@ mod tests {
         assert!(
             (0.05..=0.35).contains(&front_frac),
             "expected uniform hand/pile distribution (~0.167 in slots 0..5), got {front_frac:.3} ({front_swaps}/{total_swaps_pos})"
+        );
+    }
+
+    #[test]
+    fn ambush_tech_ids_v12_are_valid_deck_legal_cards() {
+        use retaim_core::deck_pool::is_obtainable_action_card;
+
+        assert_eq!(AMBUSH_TECH_IDS_V12, &[332008, 332005, 312008, 333002]);
+        for &oid in AMBUSH_TECH_IDS_V12 {
+            let di = REGISTRY_V2
+                .find_entity(oid)
+                .unwrap_or_else(|| panic!("ambush tech id {oid} missing from REGISTRY_V2"));
+            let ed = &REGISTRY_V2.entities[usize::from(di)];
+            assert!(
+                is_obtainable_action_card(ed),
+                "ambush tech id {oid} is not DECK_LEGAL in REGISTRY_V2 (flags={})",
+                ed.flags
+            );
+        }
+        // Keep default BURST_STAPLE_IDS unchanged until W0.3b A/B gate passes.
+        assert_eq!(
+            BURST_STAPLE_IDS,
+            [312004, 312029, 332024, 332052, 332054, 332062]
         );
     }
 }

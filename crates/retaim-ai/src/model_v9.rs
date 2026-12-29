@@ -69,6 +69,20 @@ const V9_DEEP_L8_SCHEDULE: [(bool, bool); 8] = [
     (false, true),  // L7 [SF]
 ];
 
+/// Explicit `3C+5S+10F` schedule for `RetaimNetV9` (`L=10`), lockstep with `model_v9.py` & Metal.
+const V9_DEEP_L10_SCHEDULE: [(bool, bool); 10] = [
+    (true, true),   // L0 [CSF]
+    (false, false), // L1 [F]
+    (false, true),  // L2 [SF]
+    (true, false),  // L3 [CF]
+    (false, true),  // L4 [SF]
+    (false, false), // L5 [F]
+    (false, true),  // L6 [SF]
+    (true, false),  // L7 [CF]
+    (false, false), // L8 [F]
+    (false, true),  // L9 [SF]
+];
+
 pub const V9_TRAIN_ONLY_PREFIXES: &[&str] = &[
     "gts_encoder.",
     "critic_opp_hand_",
@@ -101,6 +115,8 @@ pub fn is_v9_train_only_key(key: &str) -> bool {
 pub fn layer_schedule_v9(layer: usize, n_layers: usize) -> (bool, bool) {
     if n_layers == 8 {
         V9_DEEP_L8_SCHEDULE[layer]
+    } else if n_layers == 10 {
+        V9_DEEP_L10_SCHEDULE[layer]
     } else {
         layer_schedule(layer, n_layers)
     }

@@ -456,7 +456,8 @@ pub enum CardOrigin {
     /// Generated card returned to hand/pile whose `def_id` belongs to `own_deck.initial_deck`:
     /// displays as `not_initial = false`, but excluded from `OwnDeckTracker` pile subtraction.
     ReturnedGeneratedToInitial,
-    /// Moved across players (e.g. `332024` / `332030` / `332049` steal effects).
+    /// Moved across players (`:stealHandCard` sites: `techniques.gts:67`,
+    /// `gluttonous_yumkasaur_mountain_king.gts:203`, `kinich.gts:161,237`).
     /// Excluded from both `OwnDeckTracker` and opponent initial-deck evidence.
     StolenFromOther,
 }

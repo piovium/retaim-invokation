@@ -605,6 +605,22 @@ impl PyBatchEnv {
         Ok(())
     }
 
+    #[pyo3(signature = (deck_temp_alpha = 1.0, min_char_card_floor = false, cross_slice_sharp_prob = 0.0))]
+    fn configure_deck_deskew(
+        &mut self,
+        deck_temp_alpha: f32,
+        min_char_card_floor: bool,
+        cross_slice_sharp_prob: f32,
+    ) -> PyResult<()> {
+        self.inner
+            .configure_deck_deskew(deck_temp_alpha, min_char_card_floor, cross_slice_sharp_prob)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn deck_pool_ess(&self) -> f32 {
+        self.inner.deck_pool_ess()
+    }
+
     fn enable_lethal_capture(&mut self, cap: usize) {
         self.inner.enable_lethal_capture(cap);
     }

@@ -5,6 +5,7 @@ pub mod action;
 pub mod deck_pool;
 pub mod encoder;
 pub mod encoder_v10;
+pub mod encoder_v12;
 pub mod fixed_vec;
 pub mod generated_schema;
 pub mod generated_share_ids;

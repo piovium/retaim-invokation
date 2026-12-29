@@ -559,6 +559,8 @@ struct SearchTelemetryAccum {
     tt_probes: u64,
     tt_hits: u64,
     na_st_mpc_fired: u64,
+    obs_dag_merges: u64,
+    opp_unseen_appended: u64,
     budget_util_sum: f64,
     deadline_hits: u64,
 }
@@ -570,6 +572,10 @@ impl SearchTelemetryAccum {
         self.tt_probes = self.tt_probes.saturating_add(other.tt_probes);
         self.tt_hits = self.tt_hits.saturating_add(other.tt_hits);
         self.na_st_mpc_fired = self.na_st_mpc_fired.saturating_add(other.na_st_mpc_fired);
+        self.obs_dag_merges = self.obs_dag_merges.saturating_add(other.obs_dag_merges);
+        self.opp_unseen_appended = self
+            .opp_unseen_appended
+            .saturating_add(other.opp_unseen_appended);
         self.budget_util_sum += other.budget_util_sum;
         self.deadline_hits = self.deadline_hits.saturating_add(other.deadline_hits);
     }
@@ -732,6 +738,12 @@ fn choose_action<E: SearchEvaluator>(
         tel.na_st_mpc_fired = tel
             .na_st_mpc_fired
             .saturating_add(u64::from(dec.stats.na_st_mpc_fired));
+        tel.obs_dag_merges = tel
+            .obs_dag_merges
+            .saturating_add(u64::from(dec.stats.obs_dag_merges));
+        tel.opp_unseen_appended = tel
+            .opp_unseen_appended
+            .saturating_add(u64::from(dec.stats.opp_unseen_appended));
         let budget = (scfg.num_worlds.max(1) * scfg.sims_per_world.max(1)) as f64;
         tel.budget_util_sum += ((dec.sims_used as f64) / budget).clamp(0.0, 1.0);
         if dec.stats.stop_reason == "deadline" {
@@ -1630,6 +1642,8 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "a_intra_pid_tt_probes": tel_a.tt_probes,
                 "a_intra_pid_tt_hit_rate": tel_a.tt_hit_rate(),
                 "a_na_st_mpc_fired": tel_a.na_st_mpc_fired,
+                "a_obs_dag_merges": tel_a.obs_dag_merges,
+                "a_opp_unseen_appended": tel_a.opp_unseen_appended,
                 "a_budget_util": tel_a.budget_util(),
                 "a_deadline_rate": tel_a.deadline_rate(),
                 "b_searches": tel_b.searches,
@@ -1637,6 +1651,8 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                 "b_intra_pid_tt_probes": tel_b.tt_probes,
                 "b_intra_pid_tt_hit_rate": tel_b.tt_hit_rate(),
                 "b_na_st_mpc_fired": tel_b.na_st_mpc_fired,
+                "b_obs_dag_merges": tel_b.obs_dag_merges,
+                "b_opp_unseen_appended": tel_b.opp_unseen_appended,
                 "b_budget_util": tel_b.budget_util(),
                 "b_deadline_rate": tel_b.deadline_rate(),
             },

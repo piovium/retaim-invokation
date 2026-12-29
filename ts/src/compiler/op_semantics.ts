@@ -865,6 +865,27 @@ export const HANDLED_HOOK_OPS: ReadonlySet<string> = new Set([
   ":consumeUsage",
 ]);
 
+/// The 11 hook ops promoted from `EXPLICITLY_IGNORED_HOOK_OPS` into `v12` bus tables.
+export const PROMOTED_HOOK_OPS_V12: ReadonlySet<string> = new Set([
+  ":adventure",
+  ":finishAdventure",
+  ":continueNextTurn",
+  ":cleanAura",
+  ":dispose",
+  ":e.addCost",
+  ":e.cancelApplyAura",
+  ":e.divideDamage",
+  ":e.increaseDamage",
+  ":e.multiplyDamage",
+  ":switchCards",
+]);
+
+/// Full set of `hook.ops[*].op` strings handled under `v12` (`HANDLED_HOOK_OPS ∪ PROMOTED_HOOK_OPS_V12`).
+export const HANDLED_HOOK_OPS_V12: ReadonlySet<string> = new Set([
+  ...HANDLED_HOOK_OPS,
+  ...PROMOTED_HOOK_OPS_V12,
+]);
+
 /// `hook.ops[*].op` strings explicitly classified as non-bus-emitted (keeps `v9`
 /// `static_sem_v9.bin` / `gts_bus_v9.bin` bit-identical while preventing silent skips
 /// of newly introduced upstream `.gts` ops).
@@ -941,6 +962,7 @@ function scanHookBodyIntoBus(
   queryById: Map<number, unknown>,
   knownEntIds: Set<number>,
   v10Clean = false,
+  v12Clean = false,
 ): void {
   if (!hook) return;
   if (hook.queries) {
@@ -1047,6 +1069,39 @@ function scanHookBodyIntoBus(
         prod[30] = 1.0;
       } else if (op === ":gainNightsoul" || op === ":consumeNightsoul" || op === ":consumeUsage") {
         prod[31] = 1.0;
+      } else if (v12Clean) {
+        if (op === ":adventure" || op === ":finishAdventure") {
+          prod[21] = Math.max(prod[21] ?? 0, 0.8);
+          cons[21] = Math.max(cons[21] ?? 0, 0.8);
+        } else if (op === ":continueNextTurn") {
+          prod[17] = 1.0;
+        } else if (op === ":cleanAura") {
+          prod[10] = Math.max(prod[10] ?? 0, 0.7);
+          cons[10] = Math.max(cons[10] ?? 0, 0.7);
+          if (typeof args[0] === "number" && args[0] >= 1 && args[0] <= 7) {
+            cons[args[0] - 1] = Math.max(cons[args[0] - 1] ?? 0, 0.8);
+          }
+        } else if (op === ":dispose") {
+          cons[27] = Math.max(cons[27] ?? 0, 0.7);
+          prod[28] = Math.max(prod[28] ?? 0, 0.6);
+        } else if (op === ":e.addCost") {
+          cons[13] = Math.max(cons[13] ?? 0, 0.8);
+          if (typeof args[0] === "number" && args[0] >= 1 && args[0] <= 7) {
+            cons[args[0] - 1] = Math.max(cons[args[0] - 1] ?? 0, 0.6);
+          }
+        } else if (op === ":e.cancelApplyAura") {
+          prod[19] = Math.max(prod[19] ?? 0, 0.6);
+        } else if (op === ":e.divideDamage") {
+          prod[19] = Math.max(prod[19] ?? 0, 0.9);
+          cons[7] = Math.max(cons[7] ?? 0, 0.8);
+        } else if (op === ":e.increaseDamage") {
+          cons[7] = Math.max(cons[7] ?? 0, 0.7);
+        } else if (op === ":e.multiplyDamage") {
+          cons[7] = Math.max(cons[7] ?? 0, 0.9);
+        } else if (op === ":switchCards") {
+          prod[14] = 1.0;
+          prod[28] = Math.max(prod[28] ?? 0, 0.8);
+        }
       }
     }
   }
@@ -1156,6 +1211,39 @@ function scanHookBodyIntoBus(
         if (rawName === "selectAndPlay") addSymArg(args[0]);
       } else if (rawName === "gainNightsoul" || rawName === "consumeNightsoul" || rawName === "consumeUsage") {
         prod[31] = 1.0;
+      } else if (v12Clean && (rawName === "adventure" || rawName === "finishAdventure")) {
+        prod[21] = Math.max(prod[21] ?? 0, 0.8);
+        cons[21] = Math.max(cons[21] ?? 0, 0.8);
+      } else if (v12Clean && rawName === "continueNextTurn") {
+        prod[17] = 1.0;
+      } else if (v12Clean && rawName === "cleanAura") {
+        prod[10] = Math.max(prod[10] ?? 0, 0.7);
+        cons[10] = Math.max(cons[10] ?? 0, 0.7);
+        const dt = resolveAstEnumOrNum(args[0], DAMAGE_TYPE_MAP);
+        if (dt !== null && dt >= 1 && dt <= 7) {
+          cons[dt - 1] = Math.max(cons[dt - 1] ?? 0, 0.8);
+        }
+      } else if (v12Clean && rawName === "dispose") {
+        cons[27] = Math.max(cons[27] ?? 0, 0.7);
+        prod[28] = Math.max(prod[28] ?? 0, 0.6);
+      } else if (v12Clean && isEventMethod && rawName === "addCost") {
+        cons[13] = Math.max(cons[13] ?? 0, 0.8);
+        const dk = resolveAstEnumOrNum(args[0], DICE_TYPE_MAP);
+        if (dk !== null && dk >= 1 && dk <= 7) {
+          cons[dk - 1] = Math.max(cons[dk - 1] ?? 0, 0.6);
+        }
+      } else if (v12Clean && isEventMethod && rawName === "cancelApplyAura") {
+        prod[19] = Math.max(prod[19] ?? 0, 0.6);
+      } else if (v12Clean && isEventMethod && rawName === "divideDamage") {
+        prod[19] = Math.max(prod[19] ?? 0, 0.9);
+        cons[7] = Math.max(cons[7] ?? 0, 0.8);
+      } else if (v12Clean && isEventMethod && rawName === "increaseDamage") {
+        cons[7] = Math.max(cons[7] ?? 0, 0.7);
+      } else if (v12Clean && isEventMethod && rawName === "multiplyDamage") {
+        cons[7] = Math.max(cons[7] ?? 0, 0.9);
+      } else if (v12Clean && rawName === "switchCards") {
+        prod[14] = 1.0;
+        prod[28] = Math.max(prod[28] ?? 0, 0.8);
       } else if (rawName === "mutate") {
         const arg0 = unwrapTsNode(args[0]);
         if (arg0?.type === "ObjectExpression" && Array.isArray(arg0.properties)) {
@@ -1237,6 +1325,8 @@ function analyzeSkillClean(
   knownEntIds: Set<number>,
   isCharSkill: boolean,
   v10Clean = false,
+  v12Clean = false,
+  ownerHasSpecialEnergy = false,
 ): void {
   const trig = sk.triggerOn ?? "";
   const det = sk.origin?.detailedEvent ?? sk.detailedEvent ?? "";
@@ -1410,7 +1500,8 @@ function analyzeSkillClean(
       sk.initiativeConfig.gainEnergy &&
       isCharSkill &&
       (sk.skillType === "normal" || sk.skillType === "elemental" || sk.skillType === "burst") &&
-      sk.ownerType !== "equipment"
+      sk.ownerType !== "equipment" &&
+      !(v12Clean && ownerHasSpecialEnergy)
     ) {
       prod[15] = 1.0;
     }
@@ -1428,7 +1519,7 @@ function analyzeSkillClean(
     }
   }
 
-  scanHookBodyIntoBus(sk.hook, prod, cons, spawnsOut, queryById, knownEntIds, v10Clean);
+  scanHookBodyIntoBus(sk.hook, prod, cons, spawnsOut, queryById, knownEntIds, v10Clean, v12Clean);
 }
 
 interface CleanGtsBusResult {
@@ -1443,6 +1534,7 @@ function computeCleanGtsBusTables(
   ir: unknown,
   vocabEntries: Record<string, number>,
   v10Clean: boolean,
+  v12Clean = false,
 ): CleanGtsBusResult {
   const validIr = assertValidSemExportedIr(ir);
   const allEntities: SemEntityIr[] = [
@@ -1456,6 +1548,22 @@ function computeCleanGtsBusTables(
   const queryById = new Map<number, unknown>();
   for (const q of validIr.queries ?? []) {
     queryById.set(q.queryId, q.sexpr);
+  }
+  const specialEnergyCharIds = new Set<number>();
+  for (const ch of validIr.characters) {
+    if (typeof ch.specialEnergy === "object" && ch.specialEnergy !== null) {
+      specialEnergyCharIds.add(ch.id);
+    }
+  }
+  const specialEnergySkillIds = new Set<number>();
+  if (v12Clean) {
+    for (const ch of validIr.characters) {
+      if (specialEnergyCharIds.has(ch.id)) {
+        for (const sk of ch.skills ?? []) {
+          specialEnergySkillIds.add(Math.floor(sk.id + 1e-6));
+        }
+      }
+    }
   }
 
   const entProd1 = new Map<number, Float32Array>();
@@ -1471,13 +1579,13 @@ function computeCleanGtsBusTables(
       if (mod.type === "decreaseCardCost") p[13] = 1.0;
     }
     for (const sh of e.stagedHooks ?? []) {
-      scanHookBodyIntoBus(sh, p, c, sp, queryById, knownEntIds, v10Clean);
+      scanHookBodyIntoBus(sh, p, c, sp, queryById, knownEntIds, v10Clean, v12Clean);
     }
     for (const sn of e.snippets ?? []) {
-      scanHookBodyIntoBus(sn.hook, p, c, sp, queryById, knownEntIds, v10Clean);
+      scanHookBodyIntoBus(sn.hook, p, c, sp, queryById, knownEntIds, v10Clean, v12Clean);
     }
     for (const sk of e.skills ?? []) {
-      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, false, v10Clean);
+      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, false, v10Clean, v12Clean, false);
     }
     entProd1.set(e.id, p);
     entCons1.set(e.id, c);
@@ -1528,8 +1636,9 @@ function computeCleanGtsBusTables(
     ) {
       c[15] = Math.max(c[15] ?? 0, 0.8);
     }
+    const chHasSp = v12Clean && specialEnergyCharIds.has(ch.id);
     for (const sk of ch.skills ?? []) {
-      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, true, v10Clean);
+      analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, true, v10Clean, v12Clean, chHasSp);
     }
     for (const sid of sp) {
       const ep = entProd2.get(sid);
@@ -1549,7 +1658,11 @@ function computeCleanGtsBusTables(
     return `s:${main}.${sub}`;
   };
   const seenSkillVids = new Set<number>();
-  const populateSkill = (sk: SemSkillIr | undefined, isCharSkill: boolean): void => {
+  const populateSkill = (
+    sk: SemSkillIr | undefined,
+    isCharSkill: boolean,
+    ownerHasSpecialEnergy = false,
+  ): void => {
     if (!sk || typeof sk.id !== "number") return;
     const vid = vocabEntries[skillKey(sk.id)];
     if (vid === undefined || seenSkillVids.has(vid)) return;
@@ -1558,7 +1671,13 @@ function computeCleanGtsBusTables(
     const c = new Float32Array(BUS_DIM_V9);
     const sp = new Set<number>();
     addCleanTagsToBus(sk.tags, undefined, p, c);
-    analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, isCharSkill, v10Clean);
+    const skMain = Math.floor(sk.id + 1e-6);
+    const hasSp =
+      v12Clean &&
+      (ownerHasSpecialEnergy ||
+        specialEnergySkillIds.has(skMain) ||
+        specialEnergyCharIds.has(Math.floor(skMain / 10)));
+    analyzeSkillClean(sk, p, c, sp, queryById, knownEntIds, isCharSkill, v10Clean, v12Clean, hasSp);
     for (const sid of sp) {
       const ep = entProd2.get(sid);
       const ec = entCons2.get(sid);
@@ -1567,12 +1686,15 @@ function computeCleanGtsBusTables(
     }
     writeRow(vid, p, c);
   };
-  for (const ch of validIr.characters) for (const sk of ch.skills ?? []) populateSkill(sk, true);
-  for (const e of allEntities) for (const sk of e.skills ?? []) populateSkill(sk, false);
+  for (const ch of validIr.characters) {
+    const chHasSp = v12Clean && specialEnergyCharIds.has(ch.id);
+    for (const sk of ch.skills ?? []) populateSkill(sk, true, chHasSp);
+  }
+  for (const e of allEntities) for (const sk of e.skills ?? []) populateSkill(sk, false, false);
   for (const top of validIr.skills) {
     const isCh = top.skill?.ownerType === "character";
-    populateSkill(top.skill, isCh);
-    for (const sub of top.skills ?? []) populateSkill(sub, sub.ownerType === "character");
+    populateSkill(top.skill, isCh, false);
+    for (const sub of top.skills ?? []) populateSkill(sub, sub.ownerType === "character", false);
   }
 
   return { prodTable, consTable, entProd2, entCons2, populated };
@@ -1586,7 +1708,7 @@ export function computeCleanGtsBusV9Tables(
   ir: unknown,
   vocabEntries: Record<string, number>,
 ): CleanGtsBusResult {
-  return computeCleanGtsBusTables(ir, vocabEntries, false);
+  return computeCleanGtsBusTables(ir, vocabEntries, false, false);
 }
 
 /**
@@ -1597,7 +1719,20 @@ export function computeCleanGtsBusV10Tables(
   ir: unknown,
   vocabEntries: Record<string, number>,
 ): CleanGtsBusResult {
-  return computeCleanGtsBusTables(ir, vocabEntries, true);
+  return computeCleanGtsBusTables(ir, vocabEntries, true, false);
+}
+
+/**
+ * Compute `v12` 32-channel `PROD_BUS_V12` and `CONS_BUS_V12` (`[VOCAB_SIZE * 32]`) tables
+ * promoting the 11 deferred ops (`PROMOTED_HOOK_OPS_V12`) and suppressing `PROD_BUS[15]`
+ * `gainEnergy` on `SpecialEnergy(11)` character skills (`11161, 11162, 13151, 13152`, etc.),
+ * `PlayCard`, and `Technique`. Keeps `v9` and `v10` outputs bit-identical.
+ */
+export function computeCleanGtsBusV12Tables(
+  ir: unknown,
+  vocabEntries: Record<string, number>,
+): CleanGtsBusResult {
+  return computeCleanGtsBusTables(ir, vocabEntries, true, true);
 }
 
 /** Audit dead channels and noisy false-positive rates on `[VOCAB_SIZE * 32]` tables. */

@@ -384,6 +384,181 @@ pub fn verify_deck_strict(
     Ok(())
 }
 
+/// Controls how raw deck weights are transformed when building `DeckPool` sampling CDFs.
+///
+/// Default values (`deck_temp_alpha = 1.0`, `min_char_card_floor = false`,
+/// `cross_slice_sharp_prob = 0.0`) preserve exact legacy sampling bit-for-bit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeckSamplingConfig {
+    /// Temper raw weights via `w.max(0.01).powf(deck_temp_alpha)`.
+    /// `1.0` preserves exact legacy weights; `< 1.0` (e.g. `0.5`) raises ESS on skewed pools.
+    pub deck_temp_alpha: f32,
+    /// When `true`, boosts sampling weights of decks containing under-represented playable
+    /// characters or `DECK_LEGAL` action cards (discovered dynamically from `REGISTRY_V2`,
+    /// zero hardcoded IDs) so every char/card present in the pool gets a minimum exposure floor.
+    pub min_char_card_floor: bool,
+    /// Under `v9_curriculum`, probability that Slice 1/2 pairs against a sharp Slice-0 deck
+    /// instead of intra-slice pairing.
+    pub cross_slice_sharp_prob: f32,
+}
+
+impl Default for DeckSamplingConfig {
+    fn default() -> Self {
+        Self {
+            deck_temp_alpha: 1.0,
+            min_char_card_floor: false,
+            cross_slice_sharp_prob: 0.0,
+        }
+    }
+}
+
+/// Transform raw deck weights according to `cfg` using `reg` to identify playable characters and
+/// `DECK_LEGAL` action cards (zero hardcoded IDs).
+///
+/// When `deck_temp_alpha == 1.0` and `min_char_card_floor == false`, each weight is strictly
+/// `w.max(0.01)` (or `1.0` if non-finite), matching legacy `DeckPool::from_owned` bit-for-bit.
+pub fn compute_effective_deck_weights_with_reg(
+    reg: &RegistryV2,
+    decks: &[OwnedDeckSpec],
+    cfg: DeckSamplingConfig,
+) -> Vec<f32> {
+    let alpha = if cfg.deck_temp_alpha.is_finite() {
+        cfg.deck_temp_alpha.max(0.0)
+    } else {
+        1.0
+    };
+    let use_pow = alpha != 1.0;
+    let mut weights: Vec<f32> = decks
+        .iter()
+        .map(|d| {
+            let raw = if d.weight.is_finite() {
+                d.weight.max(0.01)
+            } else {
+                1.0
+            };
+            if use_pow { raw.powf(alpha) } else { raw }
+        })
+        .collect();
+
+    if !cfg.min_char_card_floor || decks.is_empty() {
+        return weights;
+    }
+
+    let total_w: f64 = weights.iter().map(|&w| f64::from(w)).sum();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return weights;
+    }
+
+    // Track total probability mass and deck frequency for every playable char & DECK_LEGAL card
+    // present in the pool (discovered purely from `reg` with zero hardcoded IDs).
+    let mut char_mass: HashMap<OfficialId, (f64, usize)> = HashMap::new();
+    let mut card_mass: HashMap<OfficialId, (f64, usize)> = HashMap::new();
+    let mut seen_cards: Vec<OfficialId> = Vec::with_capacity(30);
+
+    for (deck, &w) in decks.iter().zip(weights.iter()) {
+        let p = f64::from(w) / total_w;
+        for &cid in &deck.characters {
+            if reg.find_char(cid).is_some() {
+                let entry = char_mass.entry(cid).or_insert((0.0, 0));
+                entry.0 += p;
+                entry.1 += 1;
+            }
+        }
+        seen_cards.clear();
+        for &card_id in &deck.cards {
+            if seen_cards.contains(&card_id) {
+                continue;
+            }
+            if let Some(idx) = reg.find_entity(card_id)
+                && is_obtainable_action_card(&reg.entities[idx as usize])
+            {
+                seen_cards.push(card_id);
+                let entry = card_mass.entry(card_id).or_insert((0.0, 0));
+                entry.0 += p;
+                entry.1 += 1;
+            }
+        }
+    }
+
+    let char_floor = if !char_mass.is_empty() {
+        let sum_c: f64 = char_mass.values().map(|&(m, _)| m).sum();
+        0.25 * (sum_c / char_mass.len() as f64)
+    } else {
+        0.0
+    };
+    let card_floor = if !card_mass.is_empty() {
+        let sum_k: f64 = card_mass.values().map(|&(m, _)| m).sum();
+        0.15 * (sum_k / card_mass.len() as f64)
+    } else {
+        0.0
+    };
+
+    for (deck, w) in decks.iter().zip(weights.iter_mut()) {
+        let mut max_boost = 0.0f64;
+        for &cid in &deck.characters {
+            if let Some(&(mass, count)) = char_mass.get(&cid)
+                && count > 0
+                && mass < char_floor
+            {
+                let b = (char_floor - mass) * total_w / (count as f64);
+                if b > max_boost {
+                    max_boost = b;
+                }
+            }
+        }
+        seen_cards.clear();
+        for &card_id in &deck.cards {
+            if seen_cards.contains(&card_id) {
+                continue;
+            }
+            seen_cards.push(card_id);
+            if let Some(&(mass, count)) = card_mass.get(&card_id)
+                && count > 0
+                && mass < card_floor
+            {
+                let b = (card_floor - mass) * total_w / (count as f64);
+                if b > max_boost {
+                    max_boost = b;
+                }
+            }
+        }
+        if max_boost.is_finite() && max_boost > 0.0 {
+            let next = (f64::from(*w) + max_boost).min(f64::from(f32::MAX / 4.0));
+            *w = next as f32;
+        }
+    }
+
+    weights
+}
+
+/// Transform raw deck weights according to `cfg` using the embedded `REGISTRY_V2`.
+#[inline]
+pub fn compute_effective_deck_weights(
+    decks: &[OwnedDeckSpec],
+    cfg: DeckSamplingConfig,
+) -> Vec<f32> {
+    compute_effective_deck_weights_with_reg(&REGISTRY_V2, decks, cfg)
+}
+
+/// Compute Kish's Effective Sample Size `(sum w)^2 / sum(w^2)` over a slice of weights.
+#[inline]
+pub fn effective_sample_size_of(weights: &[f32]) -> f32 {
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    for &w in weights {
+        if w.is_finite() && w > 0.0 {
+            let wf = f64::from(w);
+            sum += wf;
+            sum_sq += wf * wf;
+        }
+    }
+    if sum_sq <= 0.0 {
+        0.0
+    } else {
+        ((sum * sum) / sum_sq) as f32
+    }
+}
+
 /// Weighted collection of decks used for training, evaluation, and differential auditing.
 #[derive(Clone, Debug)]
 pub struct DeckPool {
@@ -391,6 +566,7 @@ pub struct DeckPool {
     pub decks: Vec<OwnedDeckSpec>,
     cum_weights: Vec<f32>,
     total_weight: f32,
+    sampling_config: DeckSamplingConfig,
 }
 
 impl DeckPool {
@@ -401,14 +577,11 @@ impl DeckPool {
         if decks.is_empty() {
             return Err("deck pool cannot be empty".to_string());
         }
-        let mut cum = Vec::with_capacity(decks.len());
+        let cfg = DeckSamplingConfig::default();
+        let eff = compute_effective_deck_weights(&decks, cfg);
+        let mut cum = Vec::with_capacity(eff.len());
         let mut acc = 0.0f32;
-        for d in &decks {
-            let w = if d.weight.is_finite() {
-                d.weight.max(0.01)
-            } else {
-                1.0
-            };
+        for w in eff {
             acc += w;
             cum.push(acc);
         }
@@ -417,7 +590,46 @@ impl DeckPool {
             decks,
             cum_weights: cum,
             total_weight: acc,
+            sampling_config: cfg,
         })
+    }
+
+    /// Return the currently active [`DeckSamplingConfig`].
+    #[inline]
+    pub fn sampling_config(&self) -> DeckSamplingConfig {
+        self.sampling_config
+    }
+
+    /// Recompute sampling CDF weights from raw `self.decks` weights using `cfg`.
+    /// Never mutates raw `OwnedDeckSpec::weight` values, so reverting to default is exact.
+    pub fn set_sampling_config(&mut self, cfg: DeckSamplingConfig) {
+        let eff = compute_effective_deck_weights(&self.decks, cfg);
+        self.cum_weights.clear();
+        self.cum_weights.reserve(eff.len());
+        let mut acc = 0.0f32;
+        for w in eff {
+            acc += w;
+            self.cum_weights.push(acc);
+        }
+        self.total_weight = acc;
+        self.sampling_config = cfg;
+    }
+
+    /// Builder-style variant of [`Self::set_sampling_config`].
+    pub fn with_sampling_config(mut self, cfg: DeckSamplingConfig) -> Self {
+        self.set_sampling_config(cfg);
+        self
+    }
+
+    /// Active per-deck effective sampling weights (derived from raw weights + `sampling_config`).
+    pub fn effective_weights(&self) -> Vec<f32> {
+        compute_effective_deck_weights(&self.decks, self.sampling_config)
+    }
+
+    /// Kish's Effective Sample Size `(sum w)^2 / sum(w^2)` under the active `sampling_config`.
+    pub fn effective_sample_size(&self) -> f32 {
+        let eff = self.effective_weights();
+        effective_sample_size_of(&eff)
     }
 
     /// Classic 8-archetype Meta pool embedded from `decks/classic.toml`.
@@ -2327,5 +2539,156 @@ mod tests {
             verify_deck_strict(&REGISTRY_V2, &m.characters, &m.cards)
                 .unwrap_or_else(|e| panic!("mutate_deck_tech(2,4) failed on `{}`: {e}", d.name));
         }
+    }
+
+    #[test]
+    fn deck_sampling_config_default_is_bit_identical_and_reversible() {
+        let mut pool = DeckPool::builtin_meta();
+        let baseline_cum = pool.cum_weights.clone();
+        let baseline_total = pool.total_weight;
+        let baseline_ess = pool.effective_sample_size();
+
+        let mut rng_a = MinStdRng::new(2026_1229);
+        let picks_a: Vec<String> = (0..64)
+            .map(|_| pool.sample(&mut rng_a).name.clone())
+            .collect();
+
+        pool.set_sampling_config(DeckSamplingConfig {
+            deck_temp_alpha: 0.5,
+            min_char_card_floor: true,
+            cross_slice_sharp_prob: 0.25,
+        });
+        assert_ne!(pool.cum_weights, baseline_cum);
+
+        pool.set_sampling_config(DeckSamplingConfig::default());
+        assert_eq!(pool.cum_weights, baseline_cum);
+        assert_eq!(pool.total_weight.to_bits(), baseline_total.to_bits());
+        assert_eq!(
+            pool.effective_sample_size().to_bits(),
+            baseline_ess.to_bits()
+        );
+
+        let mut rng_b = MinStdRng::new(2026_1229);
+        let picks_b: Vec<String> = (0..64)
+            .map(|_| pool.sample(&mut rng_b).name.clone())
+            .collect();
+        assert_eq!(picks_a, picks_b);
+    }
+
+    #[test]
+    fn deck_temp_alpha_lifts_ess_on_skewed_weights() {
+        let base = DeckPool::builtin_meta();
+        let mut skewed_decks = base.decks.clone();
+        // Create power-law skew: first 2 decks dominate raw probability mass.
+        for (i, d) in skewed_decks.iter_mut().enumerate() {
+            d.weight = if i == 0 {
+                100.0
+            } else if i == 1 {
+                50.0
+            } else {
+                1.0
+            };
+        }
+        let mut pool = DeckPool::from_owned("skewed", skewed_decks).expect("skewed pool");
+        let ess_raw = pool.effective_sample_size();
+        pool.set_sampling_config(DeckSamplingConfig {
+            deck_temp_alpha: 0.5,
+            ..DeckSamplingConfig::default()
+        });
+        let ess_tempered = pool.effective_sample_size();
+        assert!(
+            ess_tempered > ess_raw * 2.0,
+            "expected alpha=0.5 to raise ESS substantially: raw={ess_raw:.2} tempered={ess_tempered:.2}"
+        );
+        // Raw weights must stay untouched.
+        assert_eq!(pool.decks[0].weight, 100.0);
+        assert_eq!(pool.decks[2].weight, 1.0);
+    }
+
+    #[test]
+    fn min_char_card_floor_boosts_rare_chars_and_cards_without_hardcoded_ids() {
+        use std::collections::BTreeSet;
+        let base = DeckPool::builtin_meta();
+        let mut decks = base.decks.clone();
+        for (i, d) in decks.iter_mut().enumerate() {
+            d.weight = if i == 0 { 10_000.0 } else { 0.01 };
+        }
+        let mut pool = DeckPool::from_owned("floor-test", decks).expect("floor pool");
+
+        let present_chars: BTreeSet<OfficialId> = pool
+            .decks
+            .iter()
+            .flat_map(|d| d.characters.iter().copied())
+            .filter(|&cid| REGISTRY_V2.find_char(cid).is_some())
+            .collect();
+        let present_cards: BTreeSet<OfficialId> = pool
+            .decks
+            .iter()
+            .flat_map(|d| d.cards.iter().copied())
+            .filter(|&cid| {
+                REGISTRY_V2.find_entity(cid).is_some_and(|idx| {
+                    is_obtainable_action_card(&REGISTRY_V2.entities[idx as usize])
+                })
+            })
+            .collect();
+
+        let char_mass_of = |p: &DeckPool| -> HashMap<OfficialId, f64> {
+            let eff = p.effective_weights();
+            let tot: f64 = eff.iter().map(|&w| f64::from(w)).sum();
+            let mut m = HashMap::new();
+            for (d, &w) in p.decks.iter().zip(eff.iter()) {
+                for &cid in &d.characters {
+                    *m.entry(cid).or_insert(0.0) += f64::from(w) / tot;
+                }
+            }
+            m
+        };
+        let card_mass_of = |p: &DeckPool| -> HashMap<OfficialId, f64> {
+            let eff = p.effective_weights();
+            let tot: f64 = eff.iter().map(|&w| f64::from(w)).sum();
+            let mut m = HashMap::new();
+            for (d, &w) in p.decks.iter().zip(eff.iter()) {
+                let uniq: BTreeSet<OfficialId> = d.cards.iter().copied().collect();
+                for cid in uniq {
+                    *m.entry(cid).or_insert(0.0) += f64::from(w) / tot;
+                }
+            }
+            m
+        };
+
+        let before_min_char = present_chars
+            .iter()
+            .map(|cid| char_mass_of(&pool).get(cid).copied().unwrap_or(0.0))
+            .fold(f64::INFINITY, f64::min);
+        let before_min_card = present_cards
+            .iter()
+            .map(|cid| card_mass_of(&pool).get(cid).copied().unwrap_or(0.0))
+            .fold(f64::INFINITY, f64::min);
+
+        pool.set_sampling_config(DeckSamplingConfig {
+            deck_temp_alpha: 1.0,
+            min_char_card_floor: true,
+            cross_slice_sharp_prob: 0.0,
+        });
+        let cm = char_mass_of(&pool);
+        let km = card_mass_of(&pool);
+        let after_min_char = present_chars
+            .iter()
+            .map(|cid| cm.get(cid).copied().unwrap_or(0.0))
+            .fold(f64::INFINITY, f64::min);
+        let after_min_card = present_cards
+            .iter()
+            .map(|cid| km.get(cid).copied().unwrap_or(0.0))
+            .fold(f64::INFINITY, f64::min);
+
+        assert!(
+            after_min_char > before_min_char * 100.0,
+            "expected char exposure floor lift: before={before_min_char:.3e} after={after_min_char:.3e}"
+        );
+        assert!(
+            after_min_card > before_min_card * 100.0,
+            "expected card exposure floor lift: before={before_min_card:.3e} after={after_min_card:.3e}"
+        );
+        assert!(after_min_char > 0.0 && after_min_card > 0.0);
     }
 }

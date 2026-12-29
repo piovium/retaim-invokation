@@ -332,14 +332,10 @@ pub fn eval_detailed_event(
         (
             DetailedEvent::IncreaseDamage,
             CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
-                via,
-                target_area,
-                is_self_debuff,
-                ..
+                via, target_area, ..
             }),
         ) => {
-            !*is_self_debuff
-                && via.caller_area.who != target_area.who
+            via.caller_area.who != target_area.who
                 && check_relative(
                     caller_uid,
                     caller_area,
@@ -351,14 +347,10 @@ pub fn eval_detailed_event(
         (
             DetailedEvent::IncreaseSkillDamage | DetailedEvent::MultiplySkillDamage,
             CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
-                via,
-                from_reaction,
-                is_self_debuff,
-                ..
+                via, from_reaction, ..
             }),
         ) => {
-            !*is_self_debuff
-                && from_reaction.is_none()
+            from_reaction.is_none()
                 && via.owner_kind == EntityKind::Character
                 && check_relative(
                     caller_uid,
@@ -371,14 +363,10 @@ pub fn eval_detailed_event(
         (
             DetailedEvent::IncreaseTechniqueDamage,
             CurrentEventRo::Inline(InlineEventArg::ModifyDamage {
-                via,
-                from_reaction,
-                is_self_debuff,
-                ..
+                via, from_reaction, ..
             }),
         ) => {
-            !*is_self_debuff
-                && from_reaction.is_none()
+            from_reaction.is_none()
                 && via.skill_kind == SkillKind::Technique
                 && check_relative(
                     caller_uid,

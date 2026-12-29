@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { VOCAB_SIZE } from "./generated_schema.ts";
 import {
   computeCleanGtsBusV10Tables,
+  computeCleanGtsBusV12Tables,
   computeCleanGtsBusV9Tables,
   summarizeBusChannels,
 } from "./op_semantics.ts";
@@ -753,6 +754,16 @@ function main(): void {
   const v10Stats = summarizeBusChannels(cleanV10.prodTable, cleanV10.consTable);
   const sparseV10Path = path.join(path.dirname(sparseBinPath), "gts_bus_v10.bin");
   const sparseV10Buf = writeSparseBus(sparseV10Path, cleanV10.prodTable, cleanV10.consTable);
+
+  if (process.argv.includes("--emit-v12")) {
+    const cleanV12 = computeCleanGtsBusV12Tables(ir, vocab.entries);
+    const v12Stats = summarizeBusChannels(cleanV12.prodTable, cleanV12.consTable);
+    const sparseV12Path = path.join(path.dirname(sparseBinPath), "gts_bus_v12.bin");
+    const sparseV12Buf = writeSparseBus(sparseV12Path, cleanV12.prodTable, cleanV12.consTable);
+    console.log(
+      `[analyze_semantics_v12] -> ${sparseV12Path} (${v12Stats.nonZeroRows} rows, ${(sparseV12Buf.length / 1024).toFixed(1)} KiB) live_e2e=${v12Stats.liveE2e}/32 dead_prod=[${v12Stats.deadProd.join(",")}] dead_cons=[${v12Stats.deadCons.join(",")}] prod7=${v12Stats.prod7Pct.toFixed(1)}% cons18=${v12Stats.cons18Pct.toFixed(1)}%`,
+    );
+  }
 
   console.log(
     `[analyze_semantics] populated=${populated} vocab rows -> ${outBinPath} (${(outBuf.length / 1024).toFixed(1)} KiB) + sparse ${sparseBinPath} (${nonZeroVids.length} non-zero rows, ${(sparseBuf.length / 1024).toFixed(1)} KiB)`,
