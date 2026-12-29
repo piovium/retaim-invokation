@@ -10253,3 +10253,40 @@ fn symmetric_roll_rerolls_left_and_nested_phase_trigger_stack() {
     let view = sess_p.prepare_decision_with_schema(&st_act, &sel_req, 9);
     assert!(view.actor_obs.iter().all(|x| x.is_finite()));
 }
+
+#[test]
+fn roll_phase_placeholder_dice_respects_config_and_clamps() {
+    use retaim_core::v2::state::GameConfigV2;
+    use retaim_core::v2::types::DiceKind;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Roll as i32;
+    st.round_number = 2;
+    // Deliberately leave opponent's stale dice at a different count (3) to verify placeholder replacement.
+    st.player[1].dice = vec![pb::DiceType::Pyro as i32; 3];
+    let reroll_req = pb::Request {
+        request: Some(pb::request::Request::RerollDice(pb::RerollDiceRequest {})),
+    };
+
+    for (configured, expected) in [(6u8, 6u8), (10, 10), (0, 1), (20, 16)] {
+        let cfg = GameConfigV2 {
+            roll_dice_count: configured,
+            ..GameConfigV2::default()
+        };
+        let sess = ShadowSession::new(0, None).with_config(cfg);
+        let game = sess
+            .build_shadow_game(&st, 0, Some(&reroll_req), None, false)
+            .expect("roll shadow game");
+        assert_eq!(game.state.config.roll_dice_count, configured);
+        assert_eq!(
+            game.state.players[1].dice.total(),
+            expected,
+            "configured roll_dice_count={configured} should yield {expected} placeholder dice"
+        );
+        assert_eq!(
+            game.state.players[1].dice.count(DiceKind::OmniOrAligned),
+            expected
+        );
+    }
+}

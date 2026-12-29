@@ -524,6 +524,36 @@ fn synthesize_target_char_skills(
     let _ = synthesize_target_char_skills_with_pv(p_me, target_char_id, None, seen_keys, others);
 }
 
+fn has_required_energy_and_legend(
+    p_me: &pb::PlayerState,
+    ch: &pb::CharacterState,
+    special_energy_var: u8,
+    required_cost: &ExactCost,
+) -> bool {
+    let req_energy = required_cost.counts[DiceKind::Energy as usize];
+    if req_energy > 0 && special_energy_var == u8::MAX && ch.energy < i32::from(req_energy) {
+        return false;
+    }
+    let req_special = required_cost.counts[DiceKind::SpecialEnergy as usize];
+    // Upstream io.ts populates `pb::CharacterState.energy = ch.variables[specialEnergyName]`
+    // and `max_energy = slotSize` (e.g. Skirk 1116: req_special=2, max_energy=7).
+    if req_special > 0 && ch.energy < i32::from(req_special) {
+        return false;
+    }
+    let req_legend = required_cost.counts[DiceKind::Legend as usize];
+    req_legend == 0 || !p_me.legend_used
+}
+
+fn char_is_skill_disabled(ch: &pb::CharacterState) -> bool {
+    ch.entity.iter().any(|ent| {
+        REGISTRY_V2
+            .find_entity(ent.definition_id as u32)
+            .is_some_and(|ei| {
+                (REGISTRY_V2.entities[ei as usize].tags & tag_bit::DISABLE_SKILL) != 0
+            })
+    })
+}
+
 fn synthesize_target_char_skills_with_pv(
     p_me: &pb::PlayerState,
     target_char_id: i32,
@@ -539,7 +569,7 @@ fn synthesize_target_char_skills_with_pv(
     else {
         return false;
     };
-    if ch.defeated || ch.health <= 0 {
+    if ch.defeated || ch.health <= 0 || char_is_skill_disabled(ch) {
         return false;
     }
     let Some(cidx) = REGISTRY_V2.find_char(ch.definition_id as u32) else {
@@ -560,19 +590,7 @@ fn synthesize_target_char_skills_with_pv(
         }
         let slot_idx = visible_slot;
         visible_slot += 1;
-        let req_energy = cfg.required_cost.counts[DiceKind::Energy as usize];
-        if req_energy > 0 && cdef.special_energy_var == u8::MAX && ch.energy < i32::from(req_energy)
-        {
-            continue;
-        }
-        let req_special = cfg.required_cost.counts[DiceKind::SpecialEnergy as usize];
-        // Upstream io.ts populates `pb::CharacterState.energy = ch.variables[specialEnergyName]`
-        // and `max_energy = slotSize` (e.g. Skirk 1116: req_special=2, max_energy=7).
-        if req_special > 0 && ch.energy < i32::from(req_special) {
-            continue;
-        }
-        let req_legend = cfg.required_cost.counts[DiceKind::Legend as usize];
-        if req_legend > 0 && p_me.legend_used {
+        if !has_required_energy_and_legend(p_me, ch, cdef.special_energy_var, &cfg.required_cost) {
             continue;
         }
         let key = (0u8, sdef.official_id as i32);
@@ -588,28 +606,51 @@ fn synthesize_target_char_skills_with_pv(
         seen_keys.push(key);
         others.push((cost, weight));
     }
-    if !pv_applied && pv_followup_rl_idx == Some(IDX_TECHNIQUE) {
-        for ent in &ch.entity {
-            if let Some(ei) = REGISTRY_V2.find_entity(ent.definition_id as u32) {
-                let ts = REGISTRY_V2.entities[ei as usize].technique_skill;
-                if ts != INVALID_SKILL
-                    && let Some(sdef) = REGISTRY_V2.skills.get(ts as usize)
-                    && let Some(cfg) = sdef.init_cfg
-                    && !cfg.hidden
-                {
-                    let key = (0u8, sdef.official_id as i32);
-                    if !seen_keys.contains(&key) {
-                        seen_keys.push(key);
-                        others.push((
-                            parsed_cost_from_exact(&cfg.required_cost),
-                            WEIGHT_USE_SKILL + WEIGHT_PV_FOLLOWUP,
-                        ));
-                        pv_applied = true;
-                        break;
-                    }
-                }
-            }
+    // Synthesize legal Techniques even when PV did not predict IDX_TECHNIQUE.
+    // Note: `pb::PlayerState` does not carry GameV2 `ModifyAction` listeners, so base
+    // `cfg.required_cost` is used for post-switch synthesis; non-switch actions already
+    // come from `act_req.action` with server-computed modified costs.
+    for ent in &ch.entity {
+        let Some(ei) = REGISTRY_V2.find_entity(ent.definition_id as u32) else {
+            continue;
+        };
+        let edef = &REGISTRY_V2.entities[ei as usize];
+        let ts = edef.technique_skill;
+        if ts == INVALID_SKILL {
+            continue;
         }
+        let Some(sdef) = REGISTRY_V2.skills.get(ts as usize) else {
+            continue;
+        };
+        let Some(cfg) = sdef.init_cfg else {
+            continue;
+        };
+        if sdef.trigger_on != TriggerOn::Initiative || cfg.hidden {
+            continue;
+        }
+        if sdef.usage_var != u8::MAX
+            && edef.visible_var == sdef.usage_var
+            && ent.variable_value.is_some_and(|v| v <= 0)
+        {
+            continue;
+        }
+        if sdef.usage_per_round_var != u8::MAX && !ent.has_usage_per_round {
+            continue;
+        }
+        if !has_required_energy_and_legend(p_me, ch, cdef.special_energy_var, &cfg.required_cost) {
+            continue;
+        }
+        let key = (0u8, sdef.official_id as i32);
+        if seen_keys.contains(&key) {
+            continue;
+        }
+        let mut weight = WEIGHT_USE_SKILL;
+        if !pv_applied && pv_followup_rl_idx == Some(IDX_TECHNIQUE) {
+            weight += WEIGHT_PV_FOLLOWUP;
+            pv_applied = true;
+        }
+        seen_keys.push(key);
+        others.push((parsed_cost_from_exact(&cfg.required_cost), weight));
     }
     pv_applied
 }
@@ -1786,6 +1827,157 @@ mod tests {
         let (mut k3, mut o3) = (Vec::new(), Vec::new());
         synthesize_target_char_skills_with_pv(&mavuika_me, 11, None, &mut k3, &mut o3);
         assert!(k3.contains(&(0, 13153)), "Mavuika Burst must accept 3/3");
+    }
+
+    #[test]
+    fn special_energy_helper_ignores_normal_energy_when_special_var_set() {
+        let ch = pb::CharacterState {
+            id: 10,
+            definition_id: 1116,
+            health: 10,
+            max_health: 10,
+            energy: 0,
+            max_energy: 7,
+            special_energy_name: Some("serpentsSubtlety".to_string()),
+            ..Default::default()
+        };
+        let p_me = pb::PlayerState {
+            character: vec![ch.clone()],
+            ..Default::default()
+        };
+        let energy_cost = ExactCost::from_pairs(&[(DiceKind::Energy as u8, 2)]);
+        assert!(
+            has_required_energy_and_legend(&p_me, &ch, 96, &energy_cost),
+            "special-energy char must not be rejected on normal Energy cost via wire energy field"
+        );
+        assert!(
+            !has_required_energy_and_legend(&p_me, &ch, u8::MAX, &energy_cost),
+            "normal-energy char must be rejected when wire energy < req_energy"
+        );
+    }
+
+    #[test]
+    fn switch_active_preserves_technique_without_pv_and_checks_frozen_and_usage() {
+        // Technique 313003 -> skill 3130031 (cost: 1 Aligned, usage_var=128, usage_per_round_var=129).
+        let tech_ready = pb::EntityState {
+            id: 500,
+            definition_id: 313003,
+            variable_value: Some(2),
+            has_usage_per_round: true,
+            ..Default::default()
+        };
+        let make_player = |entities: Vec<pb::EntityState>| pb::PlayerState {
+            active_character_id: Some(1),
+            character: vec![
+                pb::CharacterState {
+                    id: 1,
+                    definition_id: 1211, // Furina (Hydro)
+                    health: 10,
+                    max_health: 10,
+                    ..Default::default()
+                },
+                pb::CharacterState {
+                    id: 2,
+                    definition_id: 1701, // Collei (Dendro)
+                    health: 10,
+                    max_health: 10,
+                    entity: entities,
+                    ..Default::default()
+                },
+            ],
+            dice: vec![pb::DiceType::Hydro as i32, pb::DiceType::Dendro as i32],
+            ..Default::default()
+        };
+
+        // 1. Non-PV synthesis still includes ready Technique with base WEIGHT_USE_SKILL.
+        let p_ready = make_player(vec![tech_ready.clone()]);
+        let (mut keys, mut others) = (Vec::new(), Vec::new());
+        let pv_applied =
+            synthesize_target_char_skills_with_pv(&p_ready, 2, None, &mut keys, &mut others);
+        assert!(!pv_applied);
+        let tech_pos = keys
+            .iter()
+            .position(|&k| k == (0, 3130031))
+            .expect("ready Technique 3130031 must be synthesized without PV");
+        assert_eq!(others[tech_pos].1, WEIGHT_USE_SKILL);
+
+        // 2. PV predicting IDX_TECHNIQUE boosts weight cleanly.
+        let (mut k_pv, mut o_pv) = (Vec::new(), Vec::new());
+        let pv_hit = synthesize_target_char_skills_with_pv(
+            &p_ready,
+            2,
+            Some(IDX_TECHNIQUE),
+            &mut k_pv,
+            &mut o_pv,
+        );
+        assert!(pv_hit);
+        let tech_pv_pos = k_pv.iter().position(|&k| k == (0, 3130031)).unwrap();
+        assert_eq!(o_pv[tech_pv_pos].1, WEIGHT_USE_SKILL + WEIGHT_PV_FOLLOWUP);
+
+        // 3. `has_usage_per_round = false` excludes Technique 3130031.
+        let mut tech_used_round = tech_ready.clone();
+        tech_used_round.has_usage_per_round = false;
+        let p_used_round = make_player(vec![tech_used_round]);
+        let (mut k_ur, mut o_ur) = (Vec::new(), Vec::new());
+        synthesize_target_char_skills_with_pv(&p_used_round, 2, None, &mut k_ur, &mut o_ur);
+        assert!(
+            !k_ur.contains(&(0, 3130031)),
+            "Technique with has_usage_per_round=false must not be synthesized"
+        );
+
+        // 4. Exhausted usage (`variable_value = 0`) excludes Technique 3130031.
+        let mut tech_empty = tech_ready.clone();
+        tech_empty.variable_value = Some(0);
+        let p_empty = make_player(vec![tech_empty]);
+        let (mut k_ev, mut o_ev) = (Vec::new(), Vec::new());
+        synthesize_target_char_skills_with_pv(&p_empty, 2, None, &mut k_ev, &mut o_ev);
+        assert!(
+            !k_ev.contains(&(0, 3130031)),
+            "Technique with variable_value=0 must not be synthesized"
+        );
+
+        // 5. Frozen (106, DISABLE_SKILL) disables BOTH innate skills and Technique.
+        let frozen = pb::EntityState {
+            id: 501,
+            definition_id: 106,
+            ..Default::default()
+        };
+        let p_frozen = make_player(vec![tech_ready, frozen]);
+        let (mut k_frz, mut o_frz) = (Vec::new(), Vec::new());
+        let pv_frz = synthesize_target_char_skills_with_pv(
+            &p_frozen,
+            2,
+            Some(IDX_TECHNIQUE),
+            &mut k_frz,
+            &mut o_frz,
+        );
+        assert!(!pv_frz);
+        assert!(
+            k_frz.is_empty(),
+            "Frozen target must not synthesize innate skills or Techniques, got {k_frz:?}"
+        );
+
+        // 6. Non-PV dice-opt end-to-end: switching into a char with ready Technique 313002 (2 Aligned)
+        // preserves the 2-Pyro aligned pair by spending Hydro (+100), whereas when usage is 0,
+        // keeping standby Hydro beats Pyro so auto-selected Pyro is kept.
+        let pyro = pb::DiceType::Pyro as i32;
+        let hydro = pb::DiceType::Hydro as i32;
+        let mut p_opt = make_player(vec![pb::EntityState {
+            id: 502,
+            definition_id: 313002, // skill 3130021 costs 2 Aligned
+            variable_value: Some(2),
+            has_usage_per_round: true,
+            ..Default::default()
+        }]);
+        p_opt.dice = vec![pyro, pyro, hydro];
+        let sw = switch_action(2, vec![req(pb::DiceRequirementType::Void, 1)], vec![pyro]);
+        let req_sw = pb::ActionRequest {
+            action: vec![sw.clone()],
+        };
+        assert_eq!(choose_optimal_used_dice(&p_opt, &req_sw, &sw), vec![hydro]);
+
+        p_opt.character[1].entity[0].variable_value = Some(0);
+        assert_eq!(choose_optimal_used_dice(&p_opt, &req_sw, &sw), vec![pyro]);
     }
 
     #[test]

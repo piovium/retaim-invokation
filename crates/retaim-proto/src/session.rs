@@ -799,6 +799,7 @@ pub struct ShadowSession {
     /// Fallback spent initial cards list used only when `own_deck` was passed to legacy free functions
     /// rather than configured on the session.
     legacy_my_spent_cards: Vec<u32>,
+    config: GameConfigV2,
 }
 
 impl Default for ShadowSession {
@@ -867,7 +868,13 @@ impl ShadowSession {
             opp_card_conductive: HashMap::new(),
             seen_mutations: false,
             legacy_my_spent_cards: Vec::new(),
+            config: GameConfigV2::default(),
         }
+    }
+
+    pub fn with_config(mut self, config: GameConfigV2) -> Self {
+        self.config = config;
+        self
     }
 
     pub fn set_my_who(&mut self, my_who: usize) {
@@ -4697,10 +4704,13 @@ impl ShadowSession {
                 && matches!(waiting, WaitingV2::RerollDice { .. })
             {
                 // Live server leaves opponent's stale previous-round dice (`0..=16`) in `pb::PlayerState`
-                // when seat 0 rerolls before seat 1's `resetDice(1, 8)`. Core always rolls 8 dice for both
-                // players before rerolls, and extra-dice cards (Vanarana/Paimon/Liben) only fire in Action.
+                // when seat 0 rerolls before seat 1's `resetDice(1, N)`. Use the configured roll dice count
+                // clamped to `1..=16`; extra-dice cards (Vanarana/Paimon/Liben) only fire in Action.
                 pool = DicePoolV2::EMPTY;
-                pool.add(DiceKind::OmniOrAligned, 8);
+                pool.add(
+                    DiceKind::OmniOrAligned,
+                    self.config.roll_dice_count.clamp(1, 16),
+                );
             }
             ps.dice = pool;
             ps.declared_end = pb_p.declared_end;
@@ -5139,7 +5149,7 @@ impl ShadowSession {
                 },
                 ..self.extensions
             },
-            config: GameConfigV2::default(),
+            config: self.config,
             rng: RngV2::new_exact(1337),
             next_uid,
             phase,

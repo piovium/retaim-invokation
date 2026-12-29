@@ -603,13 +603,13 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         });
     }
 
-    // D7: Cross-round RollPhase Stratified CRN (32 states × 4 independent root_salts, K-particle mean variance cut).
+    // D7: Cross-round RollPhase Stratified CRN (32 states × 16 independent root_salts, K-particle mean variance cut).
     {
         let mut passed = 0usize;
         let mut var_s_sum = 0.0f64;
         let mut var_i_sum = 0.0f64;
         let k = 16usize;
-        const M_TRIALS: usize = 4;
+        const M_TRIALS: usize = 16;
         for i in 0..32usize {
             let d0 = &pool.decks[i % pool.decks.len()];
             let d1 = &pool.decks[(i + 1) % pool.decks.len()];
@@ -693,7 +693,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             total: 32,
             passed,
             metric: format!("var_cut={ratio:.2}x"),
-            hard_ok: ratio >= 2.0,
+            hard_ok: passed == 32 && ratio >= 2.0,
         });
     }
 

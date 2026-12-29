@@ -9162,3 +9162,528 @@ fn sym_oracle_leaf_evaluates_both_observer_and_opponent_leaves() {
         dec.stats.world_v_mean
     );
 }
+
+#[test]
+fn d6_obs_dag_multi_path_opp_partition_zero_unseen_and_leak_free() {
+    use retaim_core::v2::state::CombatStatusInst;
+
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_file(
+        reg,
+        std::path::Path::new("../../decks/meta.toml"),
+    )
+    .expect("meta.toml");
+    let d0 = &pool.decks[0];
+    let d1 = &pool.decks[1 % pool.decks.len()];
+    let mut g = GameV2::new_game(
+        reg,
+        d0.characters,
+        &d0.cards,
+        d1.characters,
+        &d1.cards,
+        GameConfigV2 {
+            always_omni: false,
+            ..GameConfigV2::default()
+        },
+        404,
+    )
+    .expect("new game");
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::SwitchHands(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    g.step_rl(reg, Action::ChooseActive(0));
+    while matches!(g.state.waiting, WaitingV2::RerollDice { .. }) {
+        let a = g.legal_action_bits(reg).trailing_zeros() as usize;
+        if let Some(act) = Action::from_index(a, false) {
+            g.step_rl(reg, act);
+        } else {
+            break;
+        }
+    }
+    let narwhal_def = reg.find_entity(122041).expect("122041 exists");
+    let _ = g.state.players[1].combat_statuses.push(CombatStatusInst {
+        uid: Uid(890),
+        def_idx: narwhal_def,
+        vars: [1, 0, 1, 0, 0, 0],
+        ..CombatStatusInst::default()
+    });
+    g.state.players[1].invalidate_listen();
+    g.state.players[0].dice = DicePoolV2::EMPTY;
+    g.state.players[0].dice.add(DiceKind::OmniOrAligned, 8);
+    let bits = g.legal_action_bits(reg);
+
+    // 1. Direct check: `opp_private_route_hash` separates distinct hidden opp state & rng.
+    let mut g_alt_opp = g;
+    g_alt_opp.state.players[1].combat_statuses.as_mut_slice()[0].vars[0] = 4;
+    assert_ne!(
+        opp_private_route_hash(&g, 1, bits, true),
+        opp_private_route_hash(&g_alt_opp, 1, bits, true),
+        "opp_private_route_hash must partition distinct hidden opp vars"
+    );
+    let mut g_alt_rng = g;
+    g_alt_rng.state.rng = RngV2::new_exact(g.state.rng.raw_state().wrapping_add(17).max(1));
+    assert_ne!(
+        opp_private_route_hash(&g, 1, bits, true),
+        opp_private_route_hash(&g_alt_rng, 1, bits, true),
+        "opp_private_route_hash must partition distinct state.rng when include_rng=true"
+    );
+    assert_eq!(
+        opp_private_route_hash(&g, 1, bits, false),
+        opp_private_route_hash(&g_alt_rng, 1, bits, false),
+        "opp_private_route_hash must ignore state.rng when include_rng=false"
+    );
+
+    // 2. Multi-path observer DAG merge -> opponent child transition with SAME particle_id = 0
+    //    but differing opponent hidden hand card & rng MUST produce `obs_dag_merges > 0`
+    //    and `opp_unseen_appended == 0` with disjoint bit-63 route keys.
+    let mut tree = SoTree::new(0, 16);
+    let root_edge_a = tree.edges.len();
+    tree.edges.push(SoEdge {
+        key: SemanticMoveKey::pack(0, 0, 0, IDX_DECLARE_END as u16),
+        action_idx: IDX_DECLARE_END as u8,
+        sub_target: 0,
+        prior: 0.5,
+        prior_count: 1,
+        visits: 0,
+        in_flight: 0,
+        avail_count: 0,
+        value_sum: 0.0,
+        first_child: -1,
+        next_edge: -1,
+    });
+    let root_edge_b = tree.edges.len();
+    tree.edges.push(SoEdge {
+        key: SemanticMoveKey::pack(0, 1, 0, IDX_DECLARE_END as u16),
+        action_idx: IDX_DECLARE_END as u8,
+        sub_target: 0,
+        prior: 0.5,
+        prior_count: 1,
+        visits: 0,
+        in_flight: 0,
+        avail_count: 0,
+        value_sum: 0.0,
+        first_child: -1,
+        next_edge: root_edge_a as i32,
+    });
+    tree.nodes[0].first_edge = root_edge_b as i32;
+    tree.nodes[0].expanded = true;
+
+    let path = Vec::new();
+    // Create a clean observer state with a DeclareEnd -> opp transition.
+    let mut g_obs = g;
+    g_obs.state.waiting = WaitingV2::Action { who: 0 };
+    let obs_mkey = obs_merge_key(reg, &g_obs, 0, g_obs.legal_action_bits(reg));
+    let (merged_node, created_1) =
+        tree.get_or_merge_observer_child(root_edge_a, obs_mkey, 5, 0, 0, &path);
+    assert!(created_1);
+    tree.nodes[merged_node].expanded = true;
+    // Second distinct path merges into the SAME observer DAG node.
+    let (merged_node_2, created_2) =
+        tree.get_or_merge_observer_child(root_edge_b, obs_mkey, 5, 0, 0, &path);
+    assert!(!created_2);
+    assert_eq!(merged_node, merged_node_2);
+
+    // Seed an edge on `merged_node` corresponding to DeclareEnd transitioning to opp (actor = 1).
+    let edge_end = tree.edges.len();
+    tree.edges.push(SoEdge {
+        key: SemanticMoveKey::pack(0, 0, 0, IDX_DECLARE_END as u16),
+        action_idx: IDX_DECLARE_END as u8,
+        sub_target: 0,
+        prior: 1.0,
+        prior_count: 1,
+        visits: 0,
+        in_flight: 0,
+        avail_count: 0,
+        value_sum: 0.0,
+        first_child: -1,
+        next_edge: -1,
+    });
+    tree.nodes[merged_node].first_edge = edge_end as i32;
+
+    // Two distinct opponent states for the SAME particle_id = 0 arriving from `merged_node`
+    // MUST receive distinct opponent child nodes (bit 63 == 0) with 0 unseen-edge appends.
+    let mut g_p1 = g_obs;
+    g_p1.step_rl(reg, Action::DeclareEnd);
+    let mut g_p2 = g_obs;
+    let alt_card = reg.find_entity(311303).expect("311303 exists");
+    g_p2.state.players[1].hands.as_mut_slice()[0].def_idx = alt_card;
+    g_p2.state.players[1].dice = DicePoolV2::EMPTY;
+    g_p2.state.players[1].dice.add(DiceKind::Pyro, 4);
+    g_p2.step_rl(reg, Action::DeclareEnd);
+    assert_eq!(g_p1.state.current_actor(), Some(1));
+    assert_eq!(g_p2.state.current_actor(), Some(1));
+    let bits1 = g_p1.legal_action_bits(reg);
+    let bits2 = g_p2.legal_action_bits(reg);
+    let rk1 = fnv1a_u64_mix(
+        u64::from(outcome_bucket_key(&g_p1.state)),
+        opp_private_route_hash(&g_p1, 1, bits1, true),
+    ) & !(1u64 << 63);
+    let rk2 = fnv1a_u64_mix(
+        u64::from(outcome_bucket_key(&g_p2.state)),
+        opp_private_route_hash(&g_p2, 1, bits2, true),
+    ) & !(1u64 << 63);
+    assert_ne!(rk1, rk2);
+    assert_eq!(rk1 & (1u64 << 63), 0);
+    assert_eq!(rk2 & (1u64 << 63), 0);
+    let (opp_n1, c1) = tree.get_or_insert_child(edge_end, rk1, 1, 0);
+    let (opp_n2, c2) = tree.get_or_insert_child(edge_end, rk2, 1, 0);
+    assert!(c1 && c2);
+    assert_ne!(opp_n1, opp_n2);
+    drop(path);
+
+    // 2b. Verify `opp_private_route_hash` mixes `first_end_player`, `round_first_player`,
+    //     `non_initial_played[opp]`, `removed_entities`, and public `opp ^ 1` board target sig.
+    let base_oprh = opp_private_route_hash(&g, 1, bits, false);
+    let mut g_fep = g;
+    g_fep.state.first_end_player = g_fep.state.first_end_player.wrapping_add(1);
+    assert_ne!(opp_private_route_hash(&g_fep, 1, bits, false), base_oprh);
+    let mut g_rfp = g;
+    g_rfp.state.round_first_player ^= 1;
+    assert_ne!(opp_private_route_hash(&g_rfp, 1, bits, false), base_oprh);
+    let mut g_nip = g;
+    let _ = g_nip.state.extensions.non_initial_played[1].push(42);
+    assert_ne!(opp_private_route_hash(&g_nip, 1, bits, false), base_oprh);
+    let mut g_rm = g;
+    let _ = g_rm.state.players[1]
+        .removed_entities
+        .push(retaim_core::v2::state::RemovedInst::default());
+    assert_ne!(opp_private_route_hash(&g_rm, 1, bits, false), base_oprh);
+    let mut g_tgt = g;
+    g_tgt.state.players[0].characters[1].alive = !g_tgt.state.players[0].characters[1].alive;
+    assert_ne!(opp_private_route_hash(&g_tgt, 1, bits, false), base_oprh);
+
+    // 3. End-to-end search with `public_obs_merge: true` is invariant to hidden opp pile swap.
+    struct UniformEval;
+    impl SearchEvaluator for UniformEval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            let legal_n = mask.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+            let lp = -(legal_n.ln());
+            for a in 0..ACTION_SPACE_SIZE {
+                out[a] = if mask[a] > 0.5 { lp } else { -1e9 };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal_n = row.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+                let lp = -(legal_n.ln());
+                for a in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_STRIDE + a] = if row[a] > 0.5 { lp } else { -1e9 };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let legal_n = row.iter().filter(|&&m| m > 0.5).count().max(1) as f32;
+                let lp = -(legal_n.ln());
+                for a in 0..ACTION_SPACE_SIZE {
+                    out[b * LEAVES_ORACLE_STRIDE + a] = if row[a] > 0.5 { lp } else { -1e9 };
+                }
+            }
+            out
+        }
+    }
+    let mut g_search = g;
+    let fast_a = reg.find_entity(332005).expect("332005 Changing Shifts");
+    let fast_b = reg.find_entity(332012).expect("332012 Leave It to Me!");
+    g_search.state.players[0].hands.clear();
+    let _ = g_search.state.players[0].hands.push(CardInst {
+        uid: Uid(950),
+        def_idx: fast_a,
+        ..CardInst::default()
+    });
+    let _ = g_search.state.players[0].hands.push(CardInst {
+        uid: Uid(951),
+        def_idx: fast_b,
+        ..CardInst::default()
+    });
+    g_search.state.players[0].invalidate_listen();
+    let mut g_pile_alt = g_search;
+    if g_pile_alt.state.players[1].pile.len() >= 2 {
+        g_pile_alt.state.players[1].pile.as_mut_slice().swap(0, 1);
+    }
+    let cfg = BeliefSearchConfig {
+        num_worlds: 4,
+        sims_per_world: 32,
+        max_considered_actions: 6,
+        public_obs_merge: true,
+        disable_def_guard: true,
+        max_lethal_depth: 0,
+        ..BeliefSearchConfig::default()
+    };
+    let d1_res = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &g_search,
+        &UniformEval,
+        cfg.clone(),
+        909,
+        None,
+        None,
+        None,
+    );
+    let d2_res = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &g_pile_alt,
+        &UniformEval,
+        cfg,
+        909,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        d1_res.stats.obs_dag_merges > 0,
+        "real search with commuting fast cards must trigger obs_dag_merges > 0"
+    );
+    assert!(
+        d2_res.stats.obs_dag_merges > 0,
+        "real search on pile-swapped state must trigger obs_dag_merges > 0"
+    );
+    assert_eq!(d1_res.stats.opp_unseen_appended, 0);
+    assert_eq!(d2_res.stats.opp_unseen_appended, 0);
+    assert_eq!(d1_res.action_idx, d2_res.action_idx);
+    assert!((d1_res.root_v_pub - d2_res.root_v_pub).abs() < 1e-6);
+}
+
+#[test]
+fn lethal_dfs_hash_tracks_special_energy_and_supports_non_action_roots() {
+    use retaim_core::v2::events::{PlayTargetMode, SkillRef};
+    use retaim_core::v2::resolver::{DeferredStep, PendingRequestCtx};
+    use retaim_core::v2::state::SummonInst;
+    use retaim_core::v2::types::{EntryStatusKind, INVALID_DEF};
+
+    let reg = &REGISTRY_V2;
+    let cards = [332004u32; 30];
+    let oz_def = reg.find_entity(114011).expect("114011 Oz");
+    let non_dmg_def = reg.find_entity(332004).expect("332004 exists");
+
+    // 1. SpecialEnergy (Skirk 1116 & Mavuika 1315) reflected via `char_disp_energy` in `hash_lethal_state`.
+    let mut g_se = GameV2::new_game(
+        reg,
+        [1116, 1315, 1101],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        505,
+    )
+    .expect("new game");
+    let c0_def = &reg.characters[g_se.state.players[0].characters[0].def_idx as usize];
+    assert_ne!(c0_def.special_energy_var, u8::MAX);
+    assert_eq!(g_se.state.players[0].characters[0].energy, 0);
+    let h0 = hash_lethal_state(reg, &g_se.state, 0);
+    let mut se_slot = 0usize;
+    for vc in c0_def.var_configs {
+        if vc.var_id == c0_def.special_energy_var {
+            break;
+        }
+        // Skip core character vars (hp, max_hp, energy, max_energy, etc.) matching encoder.rs.
+        if !matches!(vc.var_id, 4 | 7 | 50 | 65 | 79 | 80) {
+            se_slot += 1;
+        }
+    }
+    g_se.state.players[0].characters[0].extra_vars[se_slot] = 3;
+    let (en, max_en) =
+        retaim_core::encoder::char_disp_energy(reg, &g_se.state.players[0].characters[0]);
+    assert_eq!((en, max_en), (3, c0_def.special_energy_max));
+    assert_ne!(hash_lethal_state(reg, &g_se.state, 0), h0);
+    // `pub_infoset_hash_inner` (and `hash_lethal_state`) must be invariant to raw `ch.energy`
+    // when `special_energy_var != u8::MAX`.
+    let pub_h_se = pub_infoset_hash_inner(reg, &g_se.state, 0, false);
+    let lth_h_se = hash_lethal_state(reg, &g_se.state, 0);
+    let mut g_se_raw = g_se;
+    g_se_raw.state.players[0].characters[0].energy = 2;
+    assert_eq!(
+        pub_infoset_hash_inner(reg, &g_se_raw.state, 0, false),
+        pub_h_se,
+        "pub_infoset_hash_inner must use char_disp_energy and ignore raw ch.energy for SpecialEnergy chars"
+    );
+    assert_eq!(
+        hash_lethal_state(reg, &g_se_raw.state, 0),
+        lth_h_se,
+        "hash_lethal_state must use char_disp_energy and ignore raw ch.energy for SpecialEnergy chars"
+    );
+
+    // 2. Death-switch root `WaitingV2::ChooseActive { who: 0, is_init: false }`.
+    let mut g_ds = GameV2::new_game(
+        reg,
+        [1101, 1102, 1103],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        506,
+    )
+    .expect("new game");
+    g_ds.state.phase = PhaseKind::Action;
+    g_ds.state.current_turn = 0;
+    g_ds.state.players[0].active_char_uid = g_ds.state.players[0].characters[0].uid;
+    g_ds.state.players[0].characters[0].hp = 0;
+    g_ds.state.players[0].characters[0].alive = false;
+    g_ds.state.players[0].hands.clear();
+    g_ds.state.players[0].dice = DicePoolV2::EMPTY;
+    g_ds.state.players[0].summons.push(SummonInst {
+        uid: Uid(810),
+        def_idx: oz_def,
+        entry_status: EntryStatusKind::Settled,
+        vars: [4, 1, 0, 0],
+    });
+    g_ds.state.players[0].listen_dirty = true;
+    g_ds.state.players[1].active_char_uid = g_ds.state.players[1].characters[0].uid;
+    g_ds.state.players[1].characters[0].hp = 1;
+    g_ds.state.players[1].characters[1].hp = 0;
+    g_ds.state.players[1].characters[1].alive = false;
+    g_ds.state.players[1].characters[2].hp = 0;
+    g_ds.state.players[1].characters[2].alive = false;
+    g_ds.state.players[1].declared_end = true;
+    g_ds.state.first_end_player = 1;
+    retaim_core::v2::primitives::ensure_listen_masks(reg, &mut g_ds.state);
+    g_ds.stack.clear();
+    g_ds.stack
+        .push_deferred(DeferredStep::FinishActionTurn { fast: true });
+    g_ds.stack
+        .push_frame(retaim_core::v2::events::ContFrame::PostSkillDefeated {
+            caused_defeat: true,
+            saved_flags: 0,
+            pending_mask: 1,
+            chosen_slot: [255, 255],
+        });
+    g_ds.state.waiting = WaitingV2::ChooseActive {
+        who: 0,
+        is_init: false,
+    };
+    // Empty-stack or sentinel `saved_flags == 0xFF` death-switch must fail closed (return None).
+    let mut g_ds_empty = g_ds;
+    g_ds_empty.stack.clear();
+    assert!(
+        find_forced_lethal_line(reg, &g_ds_empty, 0, 3, 1024, 200).is_none(),
+        "empty-stack ChooseActive death-switch must fail closed"
+    );
+    let mut g_ds_sentinel = g_ds;
+    g_ds_sentinel.stack.clear();
+    g_ds_sentinel
+        .stack
+        .push_frame(retaim_core::v2::events::ContFrame::PostSkillDefeated {
+            caused_defeat: true,
+            saved_flags: 0xFF,
+            pending_mask: 1,
+            chosen_slot: [255, 255],
+        });
+    assert!(
+        find_forced_lethal_line(reg, &g_ds_sentinel, 0, 3, 1024, 200).is_none(),
+        "saved_flags=0xFF sentinel PostSkillDefeated must fail closed"
+    );
+    let ds_line = find_forced_lethal_line(reg, &g_ds, 0, 3, 1024, 200);
+    assert!(
+        ds_line.is_some(),
+        "find_forced_lethal_line must solve ChooseActive death-switch root"
+    );
+    let (_, ds_pv) = ds_line.unwrap();
+    assert!(
+        ds_pv.len() >= 2,
+        "expected switch + DeclareEnd PV, got {ds_pv:?}"
+    );
+    assert_eq!(ds_pv.last().copied(), Some(IDX_DECLARE_END));
+
+    // InitActives (`is_init: true`) must still return None.
+    let mut g_init = g_ds;
+    g_init.state.waiting = WaitingV2::ChooseActive {
+        who: 0,
+        is_init: true,
+    };
+    assert!(find_forced_lethal_line(reg, &g_init, 0, 3, 1024, 200).is_none());
+
+    // 3. Deterministic `WaitingV2::SelectCard` root (kind=0 summon: candidate 0 = non-damage, candidate 1 = Oz).
+    let mut g_sc = g_ds;
+    g_sc.state.players[0].characters[0].hp = 10;
+    g_sc.state.players[0].characters[0].alive = true;
+    g_sc.state.players[0].active_char_uid = g_sc.state.players[0].characters[0].uid;
+    g_sc.state.players[0].summons.clear();
+    g_sc.state.players[0].listen_dirty = true;
+    retaim_core::v2::primitives::ensure_listen_masks(reg, &mut g_sc.state);
+    let cands = [non_dmg_def, oz_def, INVALID_DEF, INVALID_DEF, INVALID_DEF];
+    g_sc.stack.clear();
+    g_sc.stack
+        .push_deferred(DeferredStep::FinishActionTurn { fast: true });
+    g_sc.stack.pending_request = Some(PendingRequestCtx::SelectCard {
+        who: 0,
+        count: 2,
+        candidates: cands,
+        kind: 0,
+        target_mode: PlayTargetMode::SkipIfRequired,
+        via: SkillRef::default(),
+    });
+    g_sc.state.waiting = WaitingV2::SelectCard {
+        who: 0,
+        candidates: cands,
+        count: 2,
+        kind: 0,
+    };
+    // Missing pending_request must fail closed (return None).
+    let mut g_sc_noreq = g_sc;
+    g_sc_noreq.stack.pending_request = None;
+    assert!(find_forced_lethal_line(reg, &g_sc_noreq, 0, 3, 1024, 200).is_none());
+
+    let sc_line = find_forced_lethal_line(reg, &g_sc, 0, 3, 1024, 200);
+    assert!(
+        sc_line.is_some(),
+        "find_forced_lethal_line must solve SelectCard root when pending_request is present"
+    );
+    let (_, sc_pv) = sc_line.unwrap();
+    assert_eq!(sc_pv.first().copied(), Some(IDX_SELECT_BASE + 1));
+
+    // 4. Deterministic `WaitingV2::SelectOption` root (with Oz already on board and opp declared_end).
+    let mut g_so = g_sc;
+    g_so.state.players[0].summons.push(SummonInst {
+        uid: Uid(811),
+        def_idx: oz_def,
+        entry_status: EntryStatusKind::Settled,
+        vars: [4, 1, 0, 0],
+    });
+    g_so.state.players[0].listen_dirty = true;
+    retaim_core::v2::primitives::ensure_listen_masks(reg, &mut g_so.state);
+    g_so.stack.clear();
+    g_so.stack
+        .push_deferred(DeferredStep::FinishActionTurn { fast: true });
+    g_so.stack.pending_request = Some(PendingRequestCtx::SelectOption {
+        who: 0,
+        via: SkillRef::default(),
+    });
+    g_so.state.waiting = WaitingV2::SelectOption { who: 0, count: 2 };
+    let mut g_so_noreq = g_so;
+    g_so_noreq.stack.pending_request = None;
+    assert!(find_forced_lethal_line(reg, &g_so_noreq, 0, 3, 1024, 200).is_none());
+
+    let so_line = find_forced_lethal_line(reg, &g_so, 0, 3, 1024, 200);
+    assert!(
+        so_line.is_some(),
+        "find_forced_lethal_line must solve SelectOption root when pending_request is present"
+    );
+}
