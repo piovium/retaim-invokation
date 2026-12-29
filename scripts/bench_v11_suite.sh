@@ -78,6 +78,13 @@ abs_path() {
 }
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
+  if [[ "$NATIVE_METAL" -eq 1 || "$BACKEND" == "metal" ]] && [[ "$(uname -s)" == "Darwin" ]]; then
+    active_koth="$(launchctl list 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $3 ~ /^org\.piovium\.retaim\.koth-/ {print $3 " (PID " $1 ")"}')"
+    if [[ -n "$active_koth" ]]; then
+      echo "[bench] ERROR: live KOTH Metal agent is running: $active_koth — stop it or use --backend flex" >&2
+      exit 1
+    fi
+  fi
   [[ -n "$CKPT_A" ]] && A_PATH="$(abs_path "$CKPT_A")"
   [[ -n "$CKPT_B" ]] && B_PATH="$(abs_path "$CKPT_B")"
   [[ -n "$REPLAY_DIR" ]] && R_DIR="$(abs_path "$REPLAY_DIR")"

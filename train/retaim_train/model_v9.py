@@ -124,7 +124,8 @@ _TRAIN_ONLY_EXPORT_PREFIXES = (
 
 
 def layer_schedule_v9(layer: int, n_layers: int) -> tuple[bool, bool]:
-    """Explicit `3C+4S+8F` schedule for `L=8`; falls back to `Alt-A1-Fixed` otherwise."""
+    """Explicit `3C+4S+8F` schedule for `L=8`; falls back to `Alt-A1-Fixed` (`2C`) otherwise.
+    Any new non-8 `L` arm MUST be updated in lockstep in Burn and Metal `layer_schedule_v9`."""
     if n_layers == 8:
         return _V9_DEEP_L8_SCHEDULE[layer]
     return layer_schedule(layer, n_layers)
