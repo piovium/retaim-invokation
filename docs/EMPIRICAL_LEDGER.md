@@ -2,6 +2,19 @@
 
 > Pin every experimentally tested architecture, optimizer, RL, search, and data factor here (`< 90` lines). Every new training RFC MUST reconcile against every `KEEP` / `DROP` row before spending `> $10` on GPU compute.
 
+## Red-Team Hard Stops (`DO NOT REPEAT` Quick-Ref)
+
+| Trap | Why Blocked |
+| --- | --- |
+| `v10 P1` / `P3-clean` | `live_meta -20.7` ECE spike / `-7.9 Elo p=0.0201` (`0/6` pools) |
+| Dense `Isotropic-96` / `Packed-Varlen` | `-27.6/-51.3 Elo`, `torch.compile` bwd breaks, `1.41×` more FFN tokens than `Arm B` |
+| `--mg-gae` / unvalidated intra-turn `λ=1.0` | `-115.3 Elo`, Gate 6 `+0.121` variance blowup |
+| `4–8` upd stale PPG Mini-Reanalyze | Loses iso-wall-clock (`1M sps` Rust sim; GPU bwd is bottleneck) |
+| Unclamped `piKL`/QRE on GI-TCG root | Collapsed-prior veto (`-9.21` nats crushes `+0.20 Q` `113155`); `poke-engine`/`liars-dice` only |
+| Naive `K=32` online SMC on GI-TCG | `ESS→1` in 2–4 moves; `mask==0` kills `31/32` particles on unseen cards/dice |
+| 1-sim `voi_probe_commit (p>=0.90)` / raw early stop | Locks in `332044`/Mavuika blunders; must check `!def_penalized` + Paired-CRN LCB |
+| `4096 envs + mb=32768 + GPU DefMC` on 96 GiB | `~88–93 GiB` OOM cliff; keep `num_envs=2048` (`~4.15–7.6 GiB` DefMC) |
+
 | Factor | Control Baseline | Measured ΔElo [95% CI] | ΔBrier / ECE / Bias | Regime / Caveats | Primary Artifact | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`SlicedSOAP + Lean-PPG`** (`ep=1, ppg=4`) | `AdamW + ep=2` (`v6` arch) | **`+75.8 Elo`** `[+32.4, +119.3]` | Brier `0.0891` vs `0.1027` | Unbatched `freq=10` adds ~3–5s on PPG upd; batch 3D + `freq=20` in `v9` | `runs/v8_archive/runs/tier_b_arena_b1_soap_ppg.ema_vs_base.json` | **KEEP** |

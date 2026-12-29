@@ -150,3 +150,4 @@ related: []
 2. Require a `< $15` Python-only 1-factor control probe before porting new neural modules to Burn/Metal.
 3. Use recurring `CronExpression` watchdogs for remote GPU or `> 15m` subagent runs; kill superseded crons before adding new ones.
 4. Flush state to the active GitHub Issue and checkpoint on `>= 2` context compactions inside one turn.
+5. **Scoped rules**: Before editing `crates/retaim-search/`, `train/`, `crates/retaim-infer-metal/`, or `ts/src/compiler/`, read its local `AGENTS.md` (and update `docs/META_LOG.md` at Wave ends).

@@ -25,6 +25,9 @@ use retaim_core::deck_pool::{DeckPool, verify_deck, verify_deck_parts, verify_de
 use retaim_core::share_code::{contains_block_word, decode_share_code, encode_share_code};
 
 const AGENTS_MD_MAX_BYTES: u64 = 20_000;
+const SUB_AGENTS_MD_MAX_BYTES: u64 = 4_000;
+const TOTAL_AGENTS_MD_MAX_BYTES: u64 = 36_000;
+const META_LOG_MAX_LINES: usize = 100;
 const COLD_96_EXPECTED_DECKS: usize = 96;
 
 fn workspace_root() -> PathBuf {
@@ -875,6 +878,7 @@ fn check_spdx(root: &Path) -> Result<(), String> {
         root.join("train/retaim_train"),
         root.join("train/scripts"),
         root.join("train/tests"),
+        root.join(".agents"),
     ];
     let mut missing: Vec<String> = Vec::new();
     let mut checked = 0usize;
@@ -958,10 +962,90 @@ fn check_agents_md_size_at(path: &Path, max_bytes: u64) -> Result<u64, String> {
     Ok(len)
 }
 
-/// Fail-closed guard verifying `AGENTS.md` exists and stays strictly under 20,000 bytes.
+fn collect_sub_agents_md(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|e| format!("failed to read dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to read dir entry: {e}"))?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_dir() {
+            if matches!(
+                name_str.as_ref(),
+                "target" | "node_modules" | ".venv" | ".git"
+            ) {
+                continue;
+            }
+            collect_sub_agents_md(root, &path, out)?;
+        } else if name_str == "AGENTS.md" && path != root.join("AGENTS.md") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_meta_log_lines_at(path: &Path, max_lines: usize) -> Result<usize, String> {
+    let content =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let lines = content.lines().count();
+    if lines > max_lines {
+        return Err(format!(
+            "{} has {lines} lines (must be <= {max_lines})",
+            path.display()
+        ));
+    }
+    Ok(lines)
+}
+
+fn check_hooks_json_at(path: &Path) -> Result<(), String> {
+    let content =
+        fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let val: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("invalid JSON in {}: {e}", path.display()))?;
+    if !val.is_object() {
+        return Err(format!("{} root must be a JSON object", path.display()));
+    }
+    Ok(())
+}
+
+/// Fail-closed guard verifying root/subdir `AGENTS.md` size caps, `docs/META_LOG.md` line cap, and `.agents/hooks.json` validity.
 fn check_agents_md_size(root: &Path) -> Result<(), String> {
-    let len = check_agents_md_size_at(&root.join("AGENTS.md"), AGENTS_MD_MAX_BYTES)?;
-    println!("[check-agents] OK AGENTS.md is {len} bytes (< {AGENTS_MD_MAX_BYTES} B)");
+    let root_len = check_agents_md_size_at(&root.join("AGENTS.md"), AGENTS_MD_MAX_BYTES)?;
+    let mut total_bytes = root_len;
+    let mut sub_files: Vec<PathBuf> = Vec::new();
+    for top in ["crates", "train", "ts"] {
+        let dir = root.join(top);
+        if dir.is_dir() {
+            collect_sub_agents_md(root, &dir, &mut sub_files)?;
+        }
+    }
+    sub_files.sort();
+    for path in &sub_files {
+        let sub_len = check_agents_md_size_at(path, SUB_AGENTS_MD_MAX_BYTES)?;
+        total_bytes += sub_len;
+    }
+    if total_bytes > TOTAL_AGENTS_MD_MAX_BYTES {
+        return Err(format!(
+            "aggregate AGENTS.md size is {total_bytes} bytes (must be <= {TOTAL_AGENTS_MD_MAX_BYTES} B)"
+        ));
+    }
+    let meta_log = root.join("docs/META_LOG.md");
+    let meta_lines = if meta_log.is_file() {
+        Some(check_meta_log_lines_at(&meta_log, META_LOG_MAX_LINES)?)
+    } else {
+        None
+    };
+    let hooks_json = root.join(".agents/hooks.json");
+    if hooks_json.is_file() {
+        check_hooks_json_at(&hooks_json)?;
+    }
+    println!(
+        "[check-agents] OK root={root_len}B (<{AGENTS_MD_MAX_BYTES}B), sub={} files, total={total_bytes}B (<={TOTAL_AGENTS_MD_MAX_BYTES}B), meta_log={} lines, hooks_json={}",
+        sub_files.len(),
+        meta_lines.map_or_else(|| "absent".to_string(), |n| n.to_string()),
+        if hooks_json.is_file() { "ok" } else { "absent" }
+    );
     Ok(())
 }
 
@@ -1380,6 +1464,51 @@ mod tests {
         assert!(check_agents_md_size_at(&missing_path, AGENTS_MD_MAX_BYTES).is_err());
         assert!(check_agents_md_size_at(&base, AGENTS_MD_MAX_BYTES).is_err());
         assert!(check_agents_md_size(&workspace_root()).is_ok());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn check_sub_agents_meta_log_and_hooks_json_enforce_caps() {
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("retaim_xtask_sub_agents_test_{pid}"));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("crates/sub")).expect("mkdir sub");
+        fs::create_dir_all(base.join("docs")).expect("mkdir docs");
+        fs::create_dir_all(base.join(".agents")).expect("mkdir .agents");
+
+        fs::write(base.join("AGENTS.md"), b"# root\n").expect("write root");
+        fs::write(
+            base.join("crates/sub/AGENTS.md"),
+            vec![b'a'; (SUB_AGENTS_MD_MAX_BYTES - 1) as usize],
+        )
+        .expect("write sub ok");
+        fs::write(
+            base.join("docs/META_LOG.md"),
+            "line\n".repeat(META_LOG_MAX_LINES),
+        )
+        .expect("write meta ok");
+        fs::write(base.join(".agents/hooks.json"), r#"{"g":{}}"#).expect("write hooks ok");
+        assert!(check_agents_md_size(&base).is_ok());
+
+        fs::write(
+            base.join("crates/sub/AGENTS.md"),
+            vec![b'a'; SUB_AGENTS_MD_MAX_BYTES as usize],
+        )
+        .expect("write sub big");
+        assert!(check_agents_md_size(&base).is_err());
+
+        fs::write(base.join("crates/sub/AGENTS.md"), b"# sub\n").expect("restore sub");
+        fs::write(
+            base.join("docs/META_LOG.md"),
+            "line\n".repeat(META_LOG_MAX_LINES + 1),
+        )
+        .expect("write meta big");
+        assert!(check_agents_md_size(&base).is_err());
+
+        fs::write(base.join("docs/META_LOG.md"), "ok\n").expect("restore meta");
+        fs::write(base.join(".agents/hooks.json"), "[]").expect("write bad hooks");
+        assert!(check_agents_md_size(&base).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }
