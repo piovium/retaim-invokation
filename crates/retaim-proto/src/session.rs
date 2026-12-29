@@ -44,7 +44,8 @@ use retaim_core::v2::types::{
 use crate::action_map::{fill_mask_from_pb_request, pb_target_slot};
 use crate::client::DeckPayload;
 use crate::entity_vars::{
-    reconcile_adventure_stages, reconcile_char_extra_vars, reconcile_entity_vars,
+    reconcile_adventure_stages, reconcile_adventure_stages_capped, reconcile_char_extra_vars,
+    reconcile_entity_vars,
 };
 use crate::pb;
 
@@ -136,6 +137,29 @@ fn decode_pb_dice_pool(pb_p: &pb::PlayerState) -> DicePoolV2 {
         pool.add(DiceKind::OmniOrAligned, hidden_dice);
     }
     pool
+}
+
+/// Extract exact paid `used_dice` from an outgoing `pb::Response::Action` into a `DicePoolV2`.
+/// Returns `None` for non-Action responses or empty `used_dice`.
+pub fn pb_response_used_dice(resp: &pb::Response) -> Option<DicePoolV2> {
+    let Some(pb::response::Response::Action(act)) = resp.response.as_ref() else {
+        return None;
+    };
+    if act.used_dice.is_empty() {
+        return None;
+    }
+    let mut pool = DicePoolV2::EMPTY;
+    for &d in &act.used_dice {
+        if let Some(lane) = pb_dice_to_pool_lane(d) {
+            let dk = if lane == 0 {
+                DiceKind::OmniOrAligned
+            } else {
+                DiceKind::from_u8(lane as u8)
+            };
+            pool.add(dk, 1);
+        }
+    }
+    (pool.total() > 0).then_some(pool)
 }
 
 /// Total Roll-phase reroll budget for a player (`1` base + `1` per `321002` Knights of Favonius Library).
@@ -750,14 +774,19 @@ pub struct ShadowSession {
     tuned_count: [u8; 2],
     in_action_window: bool,
     in_before_or_action_phase: bool,
-    /// Cached pre-action shadow game + chosen RL index for our most recent `Action` RPC.
-    prev_own_action_shadow: Option<(Box<GameV2>, usize, u8)>,
+    /// Cached pre-action shadow game, chosen RL index, sub-target, and exact paid `used_dice`
+    /// for our most recent `Action` (or chained mid-action) RPC.
+    prev_own_action_shadow: Option<(Box<GameV2>, usize, u8, Option<DicePoolV2>)>,
+    /// Cached continuation shadow paused inside `OnActionPhase` or `OnBeforeAction`.
+    phase_trigger_shadow: Option<Box<GameV2>>,
     /// Cached pre-skill shadow game captured immediately before opponent's `SkillUsed` in `Action` phase.
     prev_opp_turn_shadow: Option<Box<GameV2>>,
     /// Pending opponent initiative skill `official_id` recorded on `SkillUsed` in `Action` phase.
     pending_opp_skill_def_id: Option<u32>,
     /// Pre-EndPhase continuation shadow advanced across `EndPhase` `ChooseActive`/`SelectOption` prompts.
     end_phase_shadow: Option<Box<GameV2>>,
+    /// Per-support Adventure `exp` snapshot from the most recent quiescent `Action`/`Roll` state.
+    last_action_adventure_exp: HashMap<i32, i32>,
     /// Immutable starting character official IDs latched once on earliest observed state (`0` = unset).
     initial_char_ids: [[u32; 3]; 2],
     extensions: ExtensionsState,
@@ -824,9 +853,11 @@ impl ShadowSession {
             in_action_window: false,
             in_before_or_action_phase: false,
             prev_own_action_shadow: None,
+            phase_trigger_shadow: None,
             prev_opp_turn_shadow: None,
             pending_opp_skill_def_id: None,
             end_phase_shadow: None,
+            last_action_adventure_exp: HashMap::new(),
             initial_char_ids: [[0; 3]; 2],
             extensions: ExtensionsState::default(),
             round_skill_log: [FixedVec::new(), FixedVec::new()],
@@ -1511,11 +1542,28 @@ impl ShadowSession {
         let mut batch_skill_who_and_caller: Option<(usize, u32)> = None;
         let mut batch_event_card_who_and_caller: Option<(usize, u32)> = None;
         let mut opp_active_skill_in_notif: Option<u32> = None;
+        let mut open_phase_trigger: Option<TriggerOn> = None;
+        let mut first_end_in_notif: Option<u8> = None;
         for em in &notif.mutation {
             let Some(m) = em.mutation.as_ref() else {
                 continue;
             };
             match m {
+                pb::exposed_mutation::Mutation::HandleEvent(he) => {
+                    if !he.is_close {
+                        if he.event_name == "onActionPhase" {
+                            open_phase_trigger = Some(TriggerOn::OnActionPhase);
+                        } else if he.event_name == "onBeforeAction" {
+                            open_phase_trigger = Some(TriggerOn::OnBeforeAction);
+                        }
+                    } else if (he.event_name == "onActionPhase"
+                        && open_phase_trigger == Some(TriggerOn::OnActionPhase))
+                        || (he.event_name == "onBeforeAction"
+                            && open_phase_trigger == Some(TriggerOn::OnBeforeAction))
+                    {
+                        open_phase_trigger = None;
+                    }
+                }
                 pb::exposed_mutation::Mutation::ModifyEntityVar(mv) => {
                     if mv.variable_name == "alive" && mv.variable_value == 0 {
                         defeated_in_notif.insert(mv.entity_id);
@@ -1565,6 +1613,9 @@ impl ShadowSession {
                 pb::exposed_mutation::Mutation::SetPlayerFlag(pf) => {
                     if pf.flag_name == pb::PlayerFlag::DeclaredEnd as i32 && pf.flag_value {
                         has_new_action_in_notif = true;
+                        if self.first_end_player > 1 && first_end_in_notif.is_none() {
+                            first_end_in_notif = Some((pf.who as u8) & 1);
+                        }
                     }
                 }
                 pb::exposed_mutation::Mutation::RemoveEntity(rem) => {
@@ -1635,6 +1686,38 @@ impl ShadowSession {
             batch_skill_who_and_caller = batch_event_card_who_and_caller;
         }
 
+        // Snapshot quiescent pre-phase-trigger Adventure `exp` and continuation shadow before Pass 2
+        // mutates `self` (covers `331008` / `onActionPhase` / `onBeforeAction` Select prompts).
+        let mut pre_phase_trigger_shadow: Option<Box<GameV2>> = None;
+        if let Some(trigger) = open_phase_trigger
+            && let Some(prev_st) = self.prev_state.clone()
+        {
+            self.snapshot_adventure_exp(&prev_st);
+            if !has_new_action_in_notif
+                && notif
+                    .state
+                    .as_ref()
+                    .is_some_and(|st| st.phase == pb::PhaseType::Action as i32)
+            {
+                let turn_who = notif
+                    .state
+                    .as_ref()
+                    .map_or(self.tracked_turn, |st| st.current_turn.clamp(0, 1) as u8);
+                if let Some(mut g) = self.build_shadow_game_inner(&prev_st, me, None, None, true) {
+                    self.reconcile_shadow_adventure_stages(&mut g, &prev_st);
+                    self.project_counters_into(&mut g, &prev_st);
+                    let cand = GameV2::from_phase_trigger_shadow(reg, g.state, trigger, turn_who);
+                    if matches!(
+                        cand.state.waiting,
+                        WaitingV2::SelectCard { who, .. } | WaitingV2::SelectOption { who, .. }
+                            if who as usize == me
+                    ) {
+                        pre_phase_trigger_shadow = Some(Box::new(cand));
+                    }
+                }
+            }
+        }
+
         // Capture pre-skill shadow state for opponent's initiative skill in Action phase BEFORE
         // the mutation loop updates `self` (`extensions`, `has_defeated`, `round_skill_log`, ...).
         if let Some(opp_sid) = opp_active_skill_in_notif
@@ -1644,11 +1727,14 @@ impl ShadowSession {
         {
             let opp = me ^ 1;
             if let Some(mut g) = self.build_shadow_game_inner(ps, self.my_who, None, None, true) {
+                self.reconcile_shadow_adventure_stages(&mut g, ps);
+                self.project_counters_into(&mut g, ps);
                 g.state.current_turn = opp as u8;
                 g.state.waiting = WaitingV2::Action { who: opp as u8 };
                 self.prev_opp_turn_shadow = Some(Box::new(g));
                 self.pending_opp_skill_def_id = Some(opp_sid);
                 self.prev_own_action_shadow = None;
+                self.phase_trigger_shadow = None;
             }
         }
 
@@ -1877,6 +1963,8 @@ impl ShadowSession {
                         self.end_phase_shadow = self.prev_state.as_ref().and_then(|prev_st| {
                             let mut g =
                                 self.build_shadow_game_inner(prev_st, me, None, None, true)?;
+                            self.reconcile_shadow_adventure_stages(&mut g, prev_st);
+                            self.project_counters_into(&mut g, prev_st);
                             g.state.phase = PhaseKind::End;
                             g.state.players[0].declared_end = false;
                             g.state.players[1].declared_end = false;
@@ -1888,6 +1976,8 @@ impl ShadowSession {
                             g.state.players[1].phase_reaction_log.clear();
                             if self.first_end_player <= 1 {
                                 g.state.current_turn = self.first_end_player;
+                            } else if let Some(fe) = first_end_in_notif {
+                                g.state.current_turn = fe;
                             } else if let Some(st) = notif.state.as_ref() {
                                 g.state.current_turn = st.current_turn.clamp(0, 1) as u8;
                             }
@@ -1928,6 +2018,7 @@ impl ShadowSession {
                             || x == pb::PhaseType::GameEnd as i32
                     ) {
                         self.prev_own_action_shadow = None;
+                        self.phase_trigger_shadow = None;
                         self.prev_opp_turn_shadow = None;
                         self.pending_opp_skill_def_id = None;
                     }
@@ -1958,6 +2049,7 @@ impl ShadowSession {
                     self.tracked_turn ^= 1;
                     if (self.tracked_turn as usize) == me {
                         self.prev_own_action_shadow = None;
+                        self.phase_trigger_shadow = None;
                         self.prev_opp_turn_shadow = None;
                         self.pending_opp_skill_def_id = None;
                     }
@@ -1969,9 +2061,11 @@ impl ShadowSession {
                     self.post_consume_dice_len = [None; 2];
                     self.opp_min_known_dice = [0; 8];
                     self.prev_own_action_shadow = None;
+                    self.phase_trigger_shadow = None;
                     self.prev_opp_turn_shadow = None;
                     self.pending_opp_skill_def_id = None;
                     self.end_phase_shadow = None;
+                    self.last_action_adventure_exp.clear();
                     self.pending_action_is_fast = false;
                     self.own_pending_action_is_fast = None;
                     self.active_gen_skill = [(0, 0); 2];
@@ -2667,6 +2761,91 @@ impl ShadowSession {
                     // Upstream `primitive_operations.ts:1129` only sets `PlungingStatus.ELIGIBLE`
                     // inside `switchActive` (`SwitchActiveEM`), never on `ChooseActiveDone`
                     // (e.g., `InitActives`).
+                }
+                pb::exposed_mutation::Mutation::SelectCardDone(sc) => {
+                    let w = (sc.who as usize) & 1;
+                    if w != me
+                        && self.last_phase == pb::PhaseType::End as i32
+                        && self.end_phase_shadow.as_ref().is_some_and(|eg| {
+                            matches!(
+                                eg.state.waiting,
+                                WaitingV2::SelectCard { who, .. } if who as usize == w
+                            )
+                        })
+                        && let Some(mut end_game) = self.end_phase_shadow.take()
+                        && let WaitingV2::SelectCard {
+                            mut candidates,
+                            count,
+                            who,
+                            kind,
+                        } = end_game.state.waiting
+                    {
+                        let sel_def = reg.find_entity(sc.selected_definition_id as u32);
+                        let n = (count as usize).min(candidates.len());
+                        let pick_idx = sel_def
+                            .and_then(|di| candidates[..n].iter().position(|&c| c == di))
+                            .unwrap_or_else(|| {
+                                if let Some(di) = sel_def
+                                    && n > 0
+                                {
+                                    candidates[0] = di;
+                                    end_game.state.waiting = WaitingV2::SelectCard {
+                                        who,
+                                        candidates,
+                                        count,
+                                        kind,
+                                    };
+                                    if let Some(PendingRequestCtx::SelectCard {
+                                        candidates: ref mut req_cands,
+                                        ..
+                                    }) = end_game.stack.pending_request
+                                        && !req_cands.is_empty()
+                                    {
+                                        req_cands[0] = di;
+                                    }
+                                }
+                                0
+                            });
+                        let _ = end_game.step_rl(reg, Action::SelectChoice(pick_idx as u8));
+                        if end_game.state.phase == PhaseKind::End
+                            && matches!(
+                                end_game.state.waiting,
+                                WaitingV2::ChooseActive { is_init: false, .. }
+                                    | WaitingV2::SelectOption { .. }
+                                    | WaitingV2::SelectCard { .. }
+                            )
+                        {
+                            self.end_phase_shadow = Some(end_game);
+                        }
+                    }
+                }
+                pb::exposed_mutation::Mutation::SelectOptionDone(so) => {
+                    let w = (so.who as usize) & 1;
+                    if w != me
+                        && self.last_phase == pb::PhaseType::End as i32
+                        && let Some(sel_idx) = so.selected_index
+                        && sel_idx >= 0
+                        && self.end_phase_shadow.as_ref().is_some_and(|eg| {
+                            matches!(
+                                eg.state.waiting,
+                                WaitingV2::SelectOption { who, count }
+                                    if who as usize == w && (sel_idx as u8) < count
+                            )
+                        })
+                        && let Some(mut end_game) = self.end_phase_shadow.take()
+                    {
+                        let _ = end_game.step_rl(reg, Action::SelectChoice(sel_idx as u8));
+                        if end_game.state.phase == PhaseKind::End
+                            && matches!(
+                                end_game.state.waiting,
+                                WaitingV2::ChooseActive { is_init: false, .. }
+                                    | WaitingV2::SelectOption { .. }
+                                    | WaitingV2::SelectCard { .. }
+                            )
+                        {
+                            self.end_phase_shadow = Some(end_game);
+                        }
+                    }
                 }
                 pb::exposed_mutation::Mutation::RemoveEntity(rem) => {
                     let w = (rem.who as usize) & 1;
@@ -3425,6 +3604,31 @@ impl ShadowSession {
         // Flush any remaining heals/damages from the final segment onto the current top frame.
         seg_batches.flush_into(&defeated_in_notif, self.top_frame_mut());
 
+        // Latch `phase_trigger_shadow` when the notification paused inside `onActionPhase` /
+        // `onBeforeAction` on our own `SelectCard` / `SelectOption` prompt.
+        if let Some(trigger) = open_phase_trigger
+            && let Some(st) = notif.state.as_ref()
+            && st.phase == pb::PhaseType::Action as i32
+        {
+            if let Some(pre) = pre_phase_trigger_shadow {
+                self.phase_trigger_shadow = Some(pre);
+            } else {
+                let turn_who = st.current_turn.clamp(0, 1) as u8;
+                if let Some(mut g) = self.build_shadow_game_inner(st, me, None, None, true) {
+                    self.reconcile_shadow_adventure_stages(&mut g, st);
+                    self.project_counters_into(&mut g, st);
+                    let cand = GameV2::from_phase_trigger_shadow(reg, g.state, trigger, turn_who);
+                    if matches!(
+                        cand.state.waiting,
+                        WaitingV2::SelectCard { who, .. } | WaitingV2::SelectOption { who, .. }
+                            if who as usize == me
+                    ) {
+                        self.phase_trigger_shadow = Some(Box::new(cand));
+                    }
+                }
+            }
+        }
+
         if let Some(st) = notif.state.as_ref() {
             self.sync_state_tail(st);
         }
@@ -3449,7 +3653,7 @@ impl ShadowSession {
     /// queue its target slot so the subsequent server mutation records the exact `HistoryEntry.param`
     /// without prematurely mutating history.
     pub fn observe_own_response(&mut self, state: &pb::State, req: &pb::Request, rl_idx: usize) {
-        self.observe_own_response_with_sub(state, req, rl_idx, 0);
+        self.observe_own_response_with_sub_and_dice(state, req, rl_idx, 0, None);
     }
 
     /// Sub-target-aware variant of [`Self::observe_own_response`] preserving concrete `sub_target`
@@ -3460,6 +3664,19 @@ impl ShadowSession {
         req: &pb::Request,
         rl_idx: usize,
         sub_target: u8,
+    ) {
+        self.observe_own_response_with_sub_and_dice(state, req, rl_idx, sub_target, None);
+    }
+
+    /// Full variant of [`Self::observe_own_response`] preserving both `sub_target` and exact
+    /// paid `used_dice` chosen by `dice_opt`.
+    pub fn observe_own_response_with_sub_and_dice(
+        &mut self,
+        state: &pb::State,
+        req: &pb::Request,
+        rl_idx: usize,
+        sub_target: u8,
+        used_dice: Option<DicePoolV2>,
     ) {
         if state.phase == pb::PhaseType::End as i32
             && matches!(
@@ -3475,6 +3692,13 @@ impl ShadowSession {
                 WaitingV2::SelectOption { who, .. } | WaitingV2::SelectCard { who, .. }
                     if who as usize == me
             );
+            let hand_ok = if let Some(pb_me) = state.player.get(me)
+                && end_game.state.players[me].hands.len() == pb_me.hand_card.len().min(MAX_HANDS)
+            {
+                patch_own_hand_from_pb(&mut end_game, reg, me, pb_me).is_some()
+            } else {
+                true
+            };
             let candidates_ok =
                 if let Some(pb::request::Request::SelectCard(sc)) = req.request.as_ref() {
                     patch_select_card_candidates(&mut end_game, reg, &sc.candidate_definition_ids)
@@ -3483,6 +3707,7 @@ impl ShadowSession {
                     true
                 };
             if is_expected
+                && hand_ok
                 && candidates_ok
                 && rl_idx < ACTION_SPACE_SIZE
                 && (end_game.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
@@ -3522,11 +3747,18 @@ impl ShadowSession {
                     && (g.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
                     && self
                         .build_shadow_game_inner(state, self.my_who, Some(req), None, false)
-                        .is_some_and(|canon| {
-                            verify_replay_matches_canonical(&g.state, &canon.state, self.my_who)
+                        .is_some_and(|mut verify_canon| {
+                            self.project_counters_into(&mut verify_canon, state);
+                            verify_replay_matches_canonical(
+                                &g.state,
+                                &verify_canon.state,
+                                self.my_who,
+                            )
                         })
             });
-            self.prev_own_action_shadow = next_shadow.map(|g| (Box::new(g), rl_idx, sub_target));
+            self.prev_own_action_shadow =
+                next_shadow.map(|g| (Box::new(g), rl_idx, sub_target, None));
+            self.phase_trigger_shadow = None;
             self.prev_opp_turn_shadow = None;
             self.pending_opp_skill_def_id = None;
             return;
@@ -3537,6 +3769,8 @@ impl ShadowSession {
         if state.player.len() < 2 {
             return;
         }
+        self.snapshot_adventure_exp(state);
+        self.phase_trigger_shadow = None;
         let p_me = &state.player[self.my_who & 1];
         let p_opp = &state.player[(self.my_who ^ 1) & 1];
         let Some(a) = (if sub_target != 0 {
@@ -3600,7 +3834,7 @@ impl ShadowSession {
                 *g = candidate;
             }
         }
-        self.prev_own_action_shadow = saved.map(|g| (Box::new(g), rl_idx, sub_target));
+        self.prev_own_action_shadow = saved.map(|g| (Box::new(g), rl_idx, sub_target, used_dice));
         self.prev_opp_turn_shadow = None;
         self.pending_opp_skill_def_id = None;
     }
@@ -3627,8 +3861,10 @@ impl ShadowSession {
             self.has_defeated_this_round = [false; 2];
             self.opp_min_known_dice = [0; 8];
             self.prev_own_action_shadow = None;
+            self.phase_trigger_shadow = None;
             self.prev_opp_turn_shadow = None;
             self.pending_opp_skill_def_id = None;
+            self.last_action_adventure_exp.clear();
             self.reset_all_usage_per_round();
             self.last_round = next.round_number;
         } else if next.phase == pb::PhaseType::Roll as i32
@@ -3778,6 +4014,102 @@ impl ShadowSession {
         self.prev_state = Some(next.clone());
     }
 
+    fn snapshot_adventure_exp(&mut self, state: &pb::State) {
+        self.last_action_adventure_exp.clear();
+        for p in state.player.iter().take(2) {
+            for sp in &p.support {
+                if sp.variable_name.as_deref() == Some("exp")
+                    && let Some(exp) = sp.variable_value
+                {
+                    self.last_action_adventure_exp.insert(sp.id, exp);
+                }
+            }
+        }
+    }
+
+    fn reconcile_shadow_adventure_stages(&self, g: &mut GameV2, state: &pb::State) {
+        let reg = &REGISTRY_V2;
+        for (pi, pb_p) in state.player.iter().take(2).enumerate() {
+            for (si, pb_sp) in pb_p.support.iter().take(MAX_SUPPORTS).enumerate() {
+                if let Some(sp) = g.state.players[pi].supports.as_mut_slice().get_mut(si)
+                    && let Some(sidx) = reg.find_entity(pb_sp.definition_id as u32)
+                    && sp.def_idx == sidx
+                {
+                    let tracked_vars = self
+                        .entities
+                        .get(&pb_sp.id)
+                        .map_or(&[][..], |r| r.vars.as_slice());
+                    reconcile_adventure_stages(
+                        &reg.entities[sidx as usize],
+                        pb_sp,
+                        tracked_vars,
+                        &mut sp.vars,
+                    );
+                }
+            }
+        }
+    }
+
+    fn project_counters_into(&self, g: &mut GameV2, state: &pb::State) {
+        if self.counters.is_empty() {
+            return;
+        }
+        let mut candidate: Box<GameV2> = Box::new(*g);
+        if self.counters.project(&mut candidate, state, |id, var| {
+            self.tracked_entity_vars(id)
+                .is_some_and(|vars| vars.iter().any(|&(k, _)| k == var))
+        }) {
+            GameV2::clone_into(&candidate, g);
+        }
+    }
+
+    fn replay_opp_turn_shadow_with<F>(
+        &self,
+        reg: &RegistryV2,
+        opp: usize,
+        mut check: F,
+    ) -> Option<GameV2>
+    where
+        F: FnMut(&mut GameV2) -> bool,
+    {
+        let (prev_game, opp_sid) = (
+            self.prev_opp_turn_shadow.as_ref()?,
+            self.pending_opp_skill_def_id?,
+        );
+        let mut base: Box<GameV2> = prev_game.clone();
+        let (rl_idx, skill_idx) = map_active_skill_def_to_rl_idx(reg, &base.state, opp, opp_sid)?;
+        let cost_needed = reg.skills[skill_idx as usize]
+            .init_cfg
+            .map_or(0, |ic| ic.required_cost.dice_total());
+        let orig_total = base.state.players[opp].dice.total();
+        let target_omni = orig_total.max(cost_needed).min(MAX_DICE);
+        let mut omni_pool = DicePoolV2::EMPTY;
+        omni_pool.add(DiceKind::OmniOrAligned, target_omni);
+        base.state.players[opp].dice = omni_pool;
+        base.state.current_turn = opp as u8;
+        base.state.waiting = WaitingV2::Action { who: opp as u8 };
+        if (base.legal_action_bits(reg) & (1u128 << rl_idx)) == 0 {
+            return None;
+        }
+        let action = Action::from_index(rl_idx, false)?;
+        let mut subs = [0u8; 4];
+        let n_subs = if base.has_multi_rl_target_action(reg, opp as u8) {
+            base.legal_sub_targets_for_rl_action(reg, opp as u8, rl_idx, &mut subs)
+        } else {
+            0
+        };
+        let sub_slice: &[u8] = if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
+        let mut cand: Box<GameV2> = base.clone();
+        for &sub in sub_slice {
+            GameV2::clone_into(&base, &mut cand);
+            let _ = cand.step_rl_sub(reg, action, sub);
+            if check(&mut cand) {
+                return Some(*cand);
+            }
+        }
+        None
+    }
+
     /// Fail-closed continuation replay for `SelectCard` and mid-skill `ChooseActive` (`!is_init`).
     /// Preserves the exact `ContStack` / `PendingRequestCtx` when every verified board invariant
     /// matches the authoritative `pb::State` + `pb::Request`; otherwise returns `None`.
@@ -3798,7 +4130,13 @@ impl ShadowSession {
         }
         let expected_phase = pb_phase_to_kind(state.phase);
         let expected_round = state.round_number.max(0) as u16;
+        let pb_me_dice = decode_pb_dice_pool(pb_me);
         let reg = &REGISTRY_V2;
+        let sync_dice_if_total_matches = |g: &mut GameV2| {
+            if g.state.players[me].dice.total() == pb_me_dice.total() {
+                g.state.players[me].dice = pb_me_dice;
+            }
+        };
 
         match req.request.as_ref()? {
             pb::request::Request::SelectCard(sc) => {
@@ -3820,40 +4158,63 @@ impl ShadowSession {
                         && g.state.players[me].supports.len()
                             == pb_me.support.len().min(MAX_SUPPORTS)
                 };
+                let finalize_select_card = |g: &mut GameV2| -> bool {
+                    if !check_select_card(g) {
+                        return false;
+                    }
+                    if patch_own_hand_from_pb(g, reg, me, pb_me).is_none() {
+                        return false;
+                    }
+                    if patch_select_card_candidates(g, reg, &sc.candidate_definition_ids).is_none()
+                    {
+                        return false;
+                    }
+                    sync_dice_if_total_matches(g);
+                    true
+                };
                 if expected_phase == PhaseKind::End
                     && let Some(end_game) = self.end_phase_shadow.as_ref()
-                    && check_select_card(end_game)
                 {
-                    let mut g = **end_game;
-                    patch_select_card_candidates(&mut g, reg, &sc.candidate_definition_ids)?;
-                    return Some(g);
+                    let mut g = end_game.clone();
+                    if finalize_select_card(&mut g) {
+                        return Some(*g);
+                    }
                 }
-                let (prev_game, chosen_rl_idx, chosen_sub) =
-                    self.prev_own_action_shadow.as_ref()?;
-                let mut replayed = **prev_game;
-                if *chosen_rl_idx >= ACTION_SPACE_SIZE
-                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                if expected_phase == PhaseKind::Action
+                    && let Some(pt_game) = self.phase_trigger_shadow.as_ref()
                 {
-                    return None;
+                    let mut g = pt_game.clone();
+                    if finalize_select_card(&mut g) {
+                        return Some(*g);
+                    }
                 }
-                let action =
-                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
-
-                if !check_select_card(&replayed) {
-                    return None;
+                if let Some((prev_game, chosen_rl_idx, chosen_sub, chosen_dice)) =
+                    self.prev_own_action_shadow.as_ref()
+                {
+                    let mut replayed = prev_game.clone();
+                    if *chosen_rl_idx < ACTION_SPACE_SIZE
+                        && (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) != 0
+                        && let Some(action) = Action::from_index(
+                            *chosen_rl_idx,
+                            replayed.state.waiting.is_choose_active(),
+                        )
+                    {
+                        let _ =
+                            replayed.step_rl_sub_with_dice(reg, action, *chosen_sub, *chosen_dice);
+                        if finalize_select_card(&mut replayed) {
+                            return Some(*replayed);
+                        }
+                    }
                 }
-
-                patch_select_card_candidates(&mut replayed, reg, &sc.candidate_definition_ids)?;
-                Some(replayed)
+                self.replay_opp_turn_shadow_with(reg, opp, finalize_select_card)
             }
             pb::request::Request::RerollDice(_) => {
                 if expected_phase == PhaseKind::Roll {
                     return None;
                 }
-                let (prev_game, chosen_rl_idx, chosen_sub) =
+                let (prev_game, chosen_rl_idx, chosen_sub, chosen_dice) =
                     self.prev_own_action_shadow.as_ref()?;
-                let mut replayed = **prev_game;
+                let mut replayed = prev_game.clone();
                 if *chosen_rl_idx >= ACTION_SPACE_SIZE
                     || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
                 {
@@ -3861,7 +4222,7 @@ impl ShadowSession {
                 }
                 let action =
                     Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
+                let _ = replayed.step_rl_sub_with_dice(reg, action, *chosen_sub, *chosen_dice);
                 if !(matches!(
                     replayed.state.waiting,
                     WaitingV2::RerollDice { who, .. } if who as usize == me
@@ -3880,20 +4241,19 @@ impl ShadowSession {
                 {
                     return None;
                 }
-                let pb_me_dice = decode_pb_dice_pool(pb_me);
                 if replayed.state.players[me].dice.total() != pb_me_dice.total() {
                     return None;
                 }
                 replayed.state.players[me].dice = pb_me_dice;
-                Some(replayed)
+                Some(*replayed)
             }
             pb::request::Request::SwitchHands(_) => {
                 if expected_phase == PhaseKind::InitHands {
                     return None;
                 }
-                let (prev_game, chosen_rl_idx, chosen_sub) =
+                let (prev_game, chosen_rl_idx, chosen_sub, chosen_dice) =
                     self.prev_own_action_shadow.as_ref()?;
-                let mut replayed = **prev_game;
+                let mut replayed = prev_game.clone();
                 if *chosen_rl_idx >= ACTION_SPACE_SIZE
                     || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
                 {
@@ -3901,7 +4261,7 @@ impl ShadowSession {
                 }
                 let action =
                     Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
+                let _ = replayed.step_rl_sub_with_dice(reg, action, *chosen_sub, *chosen_dice);
                 if !(matches!(
                     replayed.state.waiting,
                     WaitingV2::SwitchHands { who } if who as usize == me
@@ -3921,7 +4281,7 @@ impl ShadowSession {
                     return None;
                 }
                 patch_own_hand_from_pb(&mut replayed, reg, me, pb_me)?;
-                Some(replayed)
+                Some(*replayed)
             }
             pb::request::Request::SelectOption(so) => {
                 if so.options.is_empty() {
@@ -3945,24 +4305,51 @@ impl ShadowSession {
                         && g.state.players[me].supports.len()
                             == pb_me.support.len().min(MAX_SUPPORTS)
                 };
+                let finalize_select_option = |g: &mut GameV2| -> bool {
+                    if !check_select_option(g) {
+                        return false;
+                    }
+                    if patch_own_hand_from_pb(g, reg, me, pb_me).is_none() {
+                        return false;
+                    }
+                    sync_dice_if_total_matches(g);
+                    true
+                };
                 if expected_phase == PhaseKind::End
                     && let Some(end_game) = self.end_phase_shadow.as_ref()
-                    && check_select_option(end_game)
                 {
-                    return Some(**end_game);
+                    let mut g = end_game.clone();
+                    if finalize_select_option(&mut g) {
+                        return Some(*g);
+                    }
                 }
-                let (prev_game, chosen_rl_idx, chosen_sub) =
-                    self.prev_own_action_shadow.as_ref()?;
-                let mut replayed = **prev_game;
-                if *chosen_rl_idx >= ACTION_SPACE_SIZE
-                    || (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) == 0
+                if expected_phase == PhaseKind::Action
+                    && let Some(pt_game) = self.phase_trigger_shadow.as_ref()
                 {
-                    return None;
+                    let mut g = pt_game.clone();
+                    if finalize_select_option(&mut g) {
+                        return Some(*g);
+                    }
                 }
-                let action =
-                    Action::from_index(*chosen_rl_idx, replayed.state.waiting.is_choose_active())?;
-                let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
-                check_select_option(&replayed).then_some(replayed)
+                if let Some((prev_game, chosen_rl_idx, chosen_sub, chosen_dice)) =
+                    self.prev_own_action_shadow.as_ref()
+                {
+                    let mut replayed = prev_game.clone();
+                    if *chosen_rl_idx < ACTION_SPACE_SIZE
+                        && (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) != 0
+                        && let Some(action) = Action::from_index(
+                            *chosen_rl_idx,
+                            replayed.state.waiting.is_choose_active(),
+                        )
+                    {
+                        let _ =
+                            replayed.step_rl_sub_with_dice(reg, action, *chosen_sub, *chosen_dice);
+                        if finalize_select_option(&mut replayed) {
+                            return Some(*replayed);
+                        }
+                    }
+                }
+                self.replay_opp_turn_shadow_with(reg, opp, finalize_select_option)
             }
             pb::request::Request::ChooseActive(ca) => {
                 if state.phase == pb::PhaseType::InitActives as i32 {
@@ -3985,13 +4372,15 @@ impl ShadowSession {
                         &ca.candidate_ids,
                     )
                 {
-                    return Some(**end_game);
+                    let mut g = end_game.clone();
+                    sync_dice_if_total_matches(&mut g);
+                    return Some(*g);
                 }
                 // Sub-branch 2a: own action triggered mid-skill ChooseActive.
-                if let Some((prev_game, chosen_rl_idx, chosen_sub)) =
+                if let Some((prev_game, chosen_rl_idx, chosen_sub, chosen_dice)) =
                     self.prev_own_action_shadow.as_ref()
                 {
-                    let mut replayed = **prev_game;
+                    let mut replayed = prev_game.clone();
                     if *chosen_rl_idx < ACTION_SPACE_SIZE
                         && (replayed.legal_action_bits(reg) & (1u128 << *chosen_rl_idx)) != 0
                         && let Some(action) = Action::from_index(
@@ -3999,7 +4388,8 @@ impl ShadowSession {
                             replayed.state.waiting.is_choose_active(),
                         )
                     {
-                        let _ = replayed.step_rl_sub(reg, action, *chosen_sub);
+                        let _ =
+                            replayed.step_rl_sub_with_dice(reg, action, *chosen_sub, *chosen_dice);
                         if matches!(
                             replayed.state.waiting,
                             WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
@@ -4013,65 +4403,32 @@ impl ShadowSession {
                                 &ca.candidate_ids,
                             )
                         {
-                            return Some(replayed);
+                            sync_dice_if_total_matches(&mut replayed);
+                            return Some(*replayed);
                         }
                     }
                 }
                 // Sub-branch 2b: opponent's initiative skill triggered mid-skill ChooseActive.
-                if let (Some(prev_game), Some(opp_sid)) = (
-                    self.prev_opp_turn_shadow.as_ref(),
-                    self.pending_opp_skill_def_id,
-                ) {
-                    let mut replayed = **prev_game;
-                    if let Some((rl_idx, skill_idx)) =
-                        map_active_skill_def_to_rl_idx(reg, &replayed.state, opp, opp_sid)
+                self.replay_opp_turn_shadow_with(reg, opp, |cand| {
+                    if matches!(
+                        cand.state.waiting,
+                        WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
+                    ) && cand.state.round == expected_round
+                        && cand.state.phase == expected_phase
+                        && verify_replay_chars_match(&cand.state, me, pb_me, pb_opp)
+                        && verify_choose_active_candidates(
+                            &cand.state,
+                            me,
+                            pb_me,
+                            &ca.candidate_ids,
+                        )
                     {
-                        let cost_needed = reg.skills[skill_idx as usize]
-                            .init_cfg
-                            .map_or(0, |ic| ic.required_cost.dice_total());
-                        let orig_total = replayed.state.players[opp].dice.total();
-                        let target_omni = orig_total.max(cost_needed).min(MAX_DICE);
-                        let mut omni_pool = DicePoolV2::EMPTY;
-                        omni_pool.add(DiceKind::OmniOrAligned, target_omni);
-                        replayed.state.players[opp].dice = omni_pool;
-                        replayed.state.current_turn = opp as u8;
-                        replayed.state.waiting = WaitingV2::Action { who: opp as u8 };
-                        if (replayed.legal_action_bits(reg) & (1u128 << rl_idx)) != 0
-                            && let Some(action) = Action::from_index(rl_idx, false)
-                        {
-                            let mut subs = [0u8; 4];
-                            let n_subs = if replayed.has_multi_rl_target_action(reg, opp as u8) {
-                                replayed.legal_sub_targets_for_rl_action(
-                                    reg, opp as u8, rl_idx, &mut subs,
-                                )
-                            } else {
-                                0
-                            };
-                            let sub_slice: &[u8] =
-                                if n_subs >= 1 { &subs[..n_subs] } else { &[0u8] };
-                            for &sub in sub_slice {
-                                let mut cand = replayed;
-                                let _ = cand.step_rl_sub(reg, action, sub);
-                                if matches!(
-                                    cand.state.waiting,
-                                    WaitingV2::ChooseActive { who, is_init: false } if who as usize == me
-                                ) && cand.state.round == expected_round
-                                    && cand.state.phase == expected_phase
-                                    && verify_replay_chars_match(&cand.state, me, pb_me, pb_opp)
-                                    && verify_choose_active_candidates(
-                                        &cand.state,
-                                        me,
-                                        pb_me,
-                                        &ca.candidate_ids,
-                                    )
-                                {
-                                    return Some(cand);
-                                }
-                            }
-                        }
+                        sync_dice_if_total_matches(cand);
+                        true
+                    } else {
+                        false
                     }
-                }
-                None
+                })
             }
             _ => None,
         }
@@ -4123,12 +4480,14 @@ impl ShadowSession {
             );
         }
         let canonical_mask = shadow.legal_action_bits(&REGISTRY_V2);
+        let mut verify_canon = shadow;
+        self.project_counters_into(&mut verify_canon, state);
         let mut chosen_shadow = match self.try_replay_continuation_shadow(state, req) {
             Some(replayed)
                 if replayed.legal_action_bits(&REGISTRY_V2) == view.mask_bits
                     && verify_replay_matches_canonical(
                         &replayed.state,
-                        &shadow.state,
+                        &verify_canon.state,
                         self.my_who,
                     ) =>
             {
@@ -4546,6 +4905,25 @@ impl ShadowSession {
                             sp,
                             tracked_vars,
                             &mut vars,
+                        );
+                    } else if matches!(
+                        req.and_then(|r| r.request.as_ref()),
+                        Some(
+                            pb::request::Request::SelectCard(_)
+                                | pb::request::Request::SelectOption(_)
+                        )
+                    ) {
+                        let cap_exp = self
+                            .last_action_adventure_exp
+                            .get(&sp.id)
+                            .copied()
+                            .unwrap_or(0);
+                        reconcile_adventure_stages_capped(
+                            &reg.entities[sidx as usize],
+                            sp,
+                            tracked_vars,
+                            &mut vars,
+                            Some(cap_exp),
                         );
                     }
                     ps.supports.push(SupportInst {

@@ -751,9 +751,12 @@ fn main() {
                 } else {
                     0
                 };
-                session.observe_own_response_with_sub(st, &req, chosen_idx, chosen_sub);
                 let resp = rl_index_to_pb_response_with_pv_and_sub(
                     st, my_who, &req, chosen_idx, chosen_sub, None,
+                );
+                let used_dice = retaim_proto::session::pb_response_used_dice(&resp);
+                session.observe_own_response_with_sub_and_dice(
+                    st, &req, chosen_idx, chosen_sub, used_dice,
                 );
                 let resp_b64 = encode_response_b64(&resp);
                 let _ = writeln!(

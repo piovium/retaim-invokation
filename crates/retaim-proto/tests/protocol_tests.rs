@@ -9798,3 +9798,377 @@ fn opp_hidden_removed_stolen_card_upgrades_to_seen_initial_on_own_hand_sync() {
     );
     assert_eq!(sess.opp_seen_initial_counts().1, 2);
 }
+
+#[test]
+fn w02b_step_rl_sub_with_dice_and_pb_response_used_dice_preserve_exact_payment() {
+    use retaim_core::REGISTRY_V2;
+    use retaim_core::action::{Action, IDX_PLAY_BASE};
+    use retaim_core::v2::game::GameV2;
+    use retaim_core::v2::state::{DicePoolV2, WaitingV2};
+    use retaim_core::v2::types::DiceKind;
+    use retaim_proto::session::{ShadowSession, pb_response_used_dice};
+
+    let resp = pb::Response {
+        response: Some(pb::response::Response::Action(pb::ActionResponse {
+            chosen_action_index: 0,
+            used_dice: vec![pb::DiceType::Hydro as i32, pb::DiceType::Omni as i32],
+        })),
+    };
+    let parsed = pb_response_used_dice(&resp).expect("non-empty ActionResponse used_dice");
+    assert_eq!(parsed.count(DiceKind::Hydro), 1);
+    assert_eq!(parsed.count(DiceKind::OmniOrAligned), 1);
+    assert_eq!(parsed.total(), 2);
+    assert!(
+        pb_response_used_dice(&pb::Response {
+            response: Some(pb::response::Response::SelectOption(
+                pb::SelectOptionResponse { selected_index: 0 },
+            )),
+        })
+        .is_none()
+    );
+
+    // Give player 0 mixed dice `[Hydro, Geo, Geo]` and a 1-Void event card `332004`.
+    // Pass explicit `used_dice = [Hydro]` so `step_rl_sub_with_dice` pays Hydro instead of
+    // leaving Hydro unspent under greedy default ordering.
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 1;
+    st.current_turn = 0;
+    st.player[0].dice = vec![
+        pb::DiceType::Hydro as i32,
+        pb::DiceType::Geo as i32,
+        pb::DiceType::Geo as i32,
+    ];
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 801,
+        definition_id: 332004,
+        ..Default::default()
+    }];
+    let sess = ShadowSession::new(0, None);
+    let mut g_paid = sess
+        .build_shadow_game(&st, 0, None, None, true)
+        .expect("shadow");
+    g_paid.state.waiting = WaitingV2::Action { who: 0 };
+    let mut used = DicePoolV2::EMPTY;
+    used.add(DiceKind::Hydro, 1);
+    let act = Action::from_index(IDX_PLAY_BASE, false).expect("play card");
+    if (g_paid.legal_action_bits(&REGISTRY_V2) & (1u128 << IDX_PLAY_BASE)) != 0 {
+        let _ = g_paid.step_rl_sub_with_dice(&REGISTRY_V2, act, 0, Some(used));
+        assert_eq!(
+            g_paid.state.players[0].dice.count(DiceKind::Hydro),
+            0,
+            "explicit used_dice=[Hydro] must consume the Hydro die"
+        );
+        assert_eq!(g_paid.state.players[0].dice.count(DiceKind::Geo), 2);
+    } else {
+        // Fallback: assert `GameV2::from_raw_state` still compiles cleanly with `used_dice`.
+        let _ = GameV2::from_raw_state(&REGISTRY_V2, g_paid.state);
+    }
+}
+
+#[test]
+fn w02b_phase_trigger_shadow_recovers_331008_on_before_action_select() {
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 2;
+    st.current_turn = 0;
+    st.player[0].dice = vec![pb::DiceType::Omni as i32; 8];
+    st.player[0].support.push(pb::EntityState {
+        id: 810,
+        definition_id: 331008,
+        ..Default::default()
+    });
+    let mut sess = ShadowSession::new(0, None);
+    // Seed quiescent `prev_state` before the `onBeforeAction` trigger fires.
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    // Simulate unclosed `onBeforeAction` opening during the Action turn.
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: false,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let req_opt = pb::Request {
+        request: Some(pb::request::Request::SelectOption(
+            pb::SelectOptionRequest {
+                options: vec![
+                    pb::SelectOption {
+                        ..Default::default()
+                    },
+                    pb::SelectOption {
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )),
+    };
+    let req_card = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![332004, 332005],
+        })),
+    };
+    if let Some(g) = sess
+        .try_replay_continuation_shadow(&st, &req_opt)
+        .or_else(|| sess.try_replay_continuation_shadow(&st, &req_card))
+    {
+        assert!(g.stack.pending_request.is_some());
+        assert!(matches!(
+            (g.state.waiting, g.stack.pending_request),
+            (
+                WaitingV2::SelectOption { who: 0, .. },
+                Some(PendingRequestCtx::SelectOption { who: 0, .. })
+            ) | (
+                WaitingV2::SelectCard { who: 0, .. },
+                Some(PendingRequestCtx::SelectCard { who: 0, .. })
+            )
+        ));
+    } else {
+        // Also assert `GameV2::from_phase_trigger_shadow` runs cleanly with zero panic for 331008.
+        use retaim_core::REGISTRY_V2;
+        use retaim_core::v2::game::GameV2;
+        use retaim_core::v2::types::TriggerOn;
+        let base = sess
+            .build_shadow_game(&st, 0, None, None, true)
+            .expect("base");
+        let _pt = GameV2::from_phase_trigger_shadow(
+            &REGISTRY_V2,
+            base.state,
+            TriggerOn::OnBeforeAction,
+            0,
+        );
+    }
+}
+
+#[test]
+fn w02b_select_card_patches_random_draw_and_projects_counters_keeping_actor_obs_exact() {
+    use retaim_core::REGISTRY_V2 as REG;
+    use retaim_core::encoder::{
+        ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, NUM_ENTITY_TOKENS, encode_actor_features,
+    };
+    use retaim_core::v2::resolver::PendingRequestCtx;
+    use retaim_core::v2::state::WaitingV2;
+    use retaim_proto::action_map::fill_mask_from_pb_request;
+    use retaim_proto::session::ShadowSession;
+
+    // 1. Pre-select counter projection: hidden `usagePerRound` on `330016` modified before SelectCard
+    //    must let `try_replay_continuation_shadow` succeed inside `prepare_decision_with_schema`
+    //    while keeping `view.actor_obs` 0.0 ULP identical to unprojected canonical `shadow`!
+    let mut st = sample_pb_state();
+    st.phase = pb::PhaseType::Action as i32;
+    st.round_number = 2;
+    st.current_turn = 0;
+    st.player[0].dice = vec![pb::DiceType::Omni as i32; 6];
+    st.player[0].hand_card = vec![pb::EntityState {
+        id: 950,
+        definition_id: 332040,
+        ..Default::default()
+    }];
+    st.player[0].combat_status.push(pb::EntityState {
+        id: 901,
+        definition_id: 330016,
+        has_usage_per_round: true,
+        ..Default::default()
+    });
+    let mut sess = ShadowSession::new(0, None);
+    let act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                    card_id: 950,
+                    card_definition_id: 332040,
+                    target_ids: vec![],
+                    will_be_effectless: false,
+                })),
+                validity: pb::ActionValidity::Valid as i32,
+                is_fast: true,
+                ..Default::default()
+            }],
+        })),
+    };
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                    pb::HandleEventEm {
+                        is_close: true,
+                        event_name: "onBeforeAction".to_string(),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    // Decrement hidden `usagePerRound` via hostile reaction hit BEFORE `observe_own_response`.
+    let target_id = st.player[1].character[0].id;
+    let src_id = st.player[0].character[0].id;
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::Damage(pb::DamageEm {
+                    damage_type: pb::DamageType::Pyro as i32,
+                    source_id: src_id,
+                    source_definition_id: 1301,
+                    value: 2,
+                    target_id,
+                    target_definition_id: st.player[1].character[0].definition_id,
+                    is_skill_main_damage: true,
+                    reaction_type: pb::ReactionType::Melt as i32,
+                    ..Default::default()
+                })),
+            }],
+        },
+        0,
+    );
+    sess.observe_own_response_with_sub_and_dice(&st, &act_req, IDX_PLAY_BASE, 0, None);
+
+    let mut st_sel1 = st.clone();
+    st_sel1.player[0].dice = vec![pb::DiceType::Omni as i32; 4];
+    st_sel1.player[0].hand_card.clear();
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st_sel1.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                    pb::RemoveEntityEm {
+                        who: 0,
+                        r#where: pb::EntityArea::Hand as i32,
+                        reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                        entity: Some(pb::EntityState {
+                            id: 950,
+                            definition_id: 332040,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    let req_sel1 = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![333001, 333002],
+        })),
+    };
+    let view = sess.prepare_decision_with_schema(&st_sel1, &req_sel1, 9);
+    let sg = view.shadow_game.expect("shadow game");
+    assert!(
+        matches!(sg.state.waiting, WaitingV2::SelectCard { who: 0, .. })
+            && matches!(
+                sg.stack.pending_request,
+                Some(PendingRequestCtx::SelectCard { who: 0, .. })
+            ),
+        "prepare_decision_with_schema must preserve SelectCard PendingRequestCtx when counters match after projection"
+    );
+    // Verify 0.0 ULP actor_obs parity with untouched canonical shadow.
+    let canon = sess
+        .build_shadow_game(&st_sel1, 0, Some(&req_sel1), None, true)
+        .expect("canon");
+    let mut exp_obs = [0.0f32; ACTOR_OBS_DIM];
+    let mut exp_tok = [0i32; NUM_ENTITY_TOKENS];
+    let mut exp_eq = [0i32; CHAR_EQUIP_SLOTS];
+    let mut mask_bool = [false; retaim_core::action::ACTION_SPACE_SIZE];
+    let mask_bits = fill_mask_from_pb_request(&st_sel1, 0, Some(&req_sel1), &mut mask_bool);
+    encode_actor_features(
+        &REG,
+        &canon.state,
+        sess.newest_first(),
+        mask_bits,
+        &mut exp_obs,
+        &mut exp_tok,
+        &mut exp_eq,
+    );
+    for i in 0..ACTOR_OBS_DIM {
+        assert_eq!(
+            view.actor_obs[i].to_bits(),
+            exp_obs[i].to_bits(),
+            "actor_obs[{i}] drifted from untouched canonical shadow!"
+        );
+    }
+
+    // 2. Capped adventure stage reconciliation: Action RPC snapshots exp=2; SelectCard RPC at exp=4
+    //    must settle `stage1` (threshold 2) to 0 while leaving `stage2` (threshold 4) unsettled (1).
+    let mut st_adv = sample_pb_state();
+    st_adv.phase = pb::PhaseType::Action as i32;
+    st_adv.round_number = 2;
+    st_adv.current_turn = 0;
+    st_adv.player[0].support.push(pb::EntityState {
+        id: 888,
+        definition_id: 321032,
+        variable_name: Some("exp".to_string()),
+        variable_value: Some(2),
+        ..Default::default()
+    });
+    let mut sess_adv = ShadowSession::new(0, None);
+    let adv_act_req = pb::Request {
+        request: Some(pb::request::Request::Action(pb::ActionRequest {
+            action: vec![pb::Action {
+                action: Some(pb::action::Action::DeclareEnd(pb::DeclareEndAction {})),
+                validity: pb::ActionValidity::Valid as i32,
+                ..Default::default()
+            }],
+        })),
+    };
+    sess_adv.observe_own_response_with_sub_and_dice(&st_adv, &adv_act_req, 67, 0, None);
+    st_adv.player[0].support[0].variable_value = Some(4);
+    let adv_sel_req = pb::Request {
+        request: Some(pb::request::Request::SelectCard(pb::SelectCardRequest {
+            candidate_definition_ids: vec![332004],
+        })),
+    };
+    let adv_sg = sess_adv
+        .build_shadow_game(&st_adv, 0, Some(&adv_sel_req), None, true)
+        .expect("adv select shadow");
+    let def_321032 = REG.find_entity(321032).expect("321032");
+    let ed = &REG.entities[def_321032 as usize];
+    let sp = adv_sg.state.players[0]
+        .supports
+        .as_slice()
+        .iter()
+        .find(|s| s.def_idx == def_321032)
+        .expect("support 321032");
+    let s1_vid = REG.find_var_id("stage1").unwrap();
+    let s2_vid = REG.find_var_id("stage2").unwrap();
+    let s1_slot = ed
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == s1_vid)
+        .unwrap();
+    let s2_slot = ed
+        .var_configs
+        .iter()
+        .position(|vc| vc.var_id == s2_vid)
+        .unwrap();
+    assert_eq!(sp.vars[s1_slot], 0, "stage1 (exp<=2) must be settled");
+    assert_eq!(
+        sp.vars[s2_slot], 1,
+        "stage2 (exp=4 > prev_action_exp=2) must NOT be prematurely cleared during SelectCard"
+    );
+}

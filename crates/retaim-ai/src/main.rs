@@ -1275,15 +1275,26 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
             let ts_start_ms = unix_now_ms();
             let mut rpc_cap_ms: Option<u64> = None;
             let mut last_opp_seen_snapshot: Vec<(u32, u8)> = Vec::new();
+            let mut select_fallback_reason: &'static str = "none";
             let chosen_idx = if any_valid {
                 let search_choice = cfg.search_cfg.as_ref().cloned().and_then(|scfg| {
-                    let shadow = view.shadow_game.as_ref()?;
+                    let Some(shadow) = view.shadow_game.as_ref() else {
+                        if is_select_prompt {
+                            select_fallback_reason = "no_shadow";
+                        }
+                        return None;
+                    };
+                    if is_select_prompt && view.shadow_mask_bits != view.mask_bits {
+                        select_fallback_reason = "mask_mismatch";
+                        return None;
+                    }
                     if is_select_card_prompt {
                         if !matches!(
                             shadow.state.waiting,
                             retaim_core::v2::state::WaitingV2::SelectCard { .. }
                         ) || shadow.stack.pending_request.is_none()
                         {
+                            select_fallback_reason = "no_pending_req";
                             return None;
                         }
                     } else if is_select_option_prompt {
@@ -1292,6 +1303,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                             retaim_core::v2::state::WaitingV2::SelectOption { .. }
                         ) || shadow.stack.pending_request.is_none()
                         {
+                            select_fallback_reason = "no_pending_req";
                             return None;
                         }
                     } else if matches!(
@@ -1633,6 +1645,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     "cap_ms": rpc_cap_ms,
                     "elapsed_ms": elapsed_ms as u64,
                     "mode": mode,
+                    "select_fallback_reason": select_fallback_reason,
                     "chosen_idx": chosen_idx,
                     "chosen_action": act_desc,
                     "v_pub": v_pub_json,
@@ -1655,9 +1668,6 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 .as_ref()
                 .filter(|dec| dec.action_idx == chosen_idx)
                 .map_or(0, |dec| dec.sub_target);
-            session
-                .borrow_mut()
-                .observe_own_response_with_sub(state, req, chosen_idx, chosen_sub_target);
             let pv_followup = search_dec.as_ref().and_then(|dec| {
                 if dec.top_len > 0
                     && dec.top_candidates[0].action_idx == chosen_idx
@@ -1669,14 +1679,25 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     None
                 }
             });
-            rl_index_to_pb_response_with_pv_and_sub(
+            let resp = rl_index_to_pb_response_with_pv_and_sub(
                 state,
                 my_who,
                 req,
                 chosen_idx,
                 chosen_sub_target,
                 pv_followup,
-            )
+            );
+            let used_dice = retaim_proto::session::pb_response_used_dice(&resp);
+            session
+                .borrow_mut()
+                .observe_own_response_with_sub_and_dice(
+                    state,
+                    req,
+                    chosen_idx,
+                    chosen_sub_target,
+                    used_dice,
+                );
+            resp
         },
         |notif, my_who| {
             last_my_who.set(Some(my_who));

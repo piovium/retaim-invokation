@@ -439,6 +439,58 @@ impl GameV2 {
         game
     }
 
+    /// Construct a continuation shadow paused inside an `OnActionPhase` or `OnBeforeAction`
+    /// phase-entry trigger (preserving the real `ContStack` and `PendingRequestCtx`).
+    pub fn from_phase_trigger_shadow(
+        reg: &RegistryV2,
+        mut state: GameStateV2,
+        trigger: TriggerOn,
+        who: u8,
+    ) -> Self {
+        let who = who & 1;
+        state.phase = PhaseKind::Action;
+        state.current_turn = who;
+        state.players[0].listen_dirty = true;
+        state.players[1].listen_dirty = true;
+        ensure_listen_masks(reg, &mut state);
+        let always_omni = state.config.always_omni;
+        let mut game = Self {
+            state,
+            stack: ContStack::new(),
+            always_omni_per_player: [always_omni; 2],
+            allow_tuning_any_dice: [false; 2],
+            history: super::rl::HistoryBuf::new(),
+            search_round_rng_salt: None,
+            in_action_window: false,
+        };
+        match trigger {
+            TriggerOn::OnActionPhase => {
+                game.state.prev_phase = Some(PhaseKind::Roll);
+                game.stack.push_deferred(DeferredStep::EnterActionTurn);
+                game.stack.push_single_event(QueuedEventV2::SimplePhase {
+                    trigger: TriggerOn::OnActionPhase,
+                    who,
+                });
+            }
+            TriggerOn::OnBeforeAction => {
+                game.stack
+                    .push_deferred(DeferredStep::AfterBeforeAction { who });
+                game.stack.push_single_event(QueuedEventV2::SimplePhase {
+                    trigger: TriggerOn::OnBeforeAction,
+                    who,
+                });
+            }
+            other => {
+                game.stack.push_single_event(QueuedEventV2::SimplePhase {
+                    trigger: other,
+                    who,
+                });
+            }
+        }
+        game.drive_with_nums(reg, &DEFAULT_FAST_OP_NUMS);
+        game
+    }
+
     /// Wrap a reconstructed live-server shadow `GameStateV2` aligned strictly to `waiting`
     /// WITHOUT re-running phase-entry hooks (`enter_roll_phase` / `enter_action_phase`) that
     /// would overwrite actual server-rolled dice or emit duplicate round-begin triggers.

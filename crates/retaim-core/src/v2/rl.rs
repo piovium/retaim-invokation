@@ -401,7 +401,19 @@ impl GameV2 {
     /// Step the match using a unified RL `Action` plus an optional concrete `sub_target`
     /// (`1..=4` for `MULTI_RL_TARGET` actions; `0` = canonical default).
     pub fn step_rl_sub(&mut self, reg: &RegistryV2, action: Action, sub_target: u8) -> StepOutcome {
-        self.step_rl_with_nums_sub(reg, &DEFAULT_FAST_OP_NUMS, action, sub_target)
+        self.step_rl_with_nums_sub_dice(reg, &DEFAULT_FAST_OP_NUMS, action, sub_target, None)
+    }
+
+    /// Step the match using a unified RL `Action`, optional `sub_target`, and exact paid
+    /// `used_dice` multiset (used by `ShadowSession` replay so `dice_opt` payments stay exact).
+    pub fn step_rl_sub_with_dice(
+        &mut self,
+        reg: &RegistryV2,
+        action: Action,
+        sub_target: u8,
+        used_dice: Option<DicePoolV2>,
+    ) -> StepOutcome {
+        self.step_rl_with_nums_sub_dice(reg, &DEFAULT_FAST_OP_NUMS, action, sub_target, used_dice)
     }
 
     /// Step the match using a unified RL `Action` under a caller-supplied `FastOpNums` override table.
@@ -411,7 +423,7 @@ impl GameV2 {
         nums: &FastOpNums,
         action: Action,
     ) -> StepOutcome {
-        self.step_rl_with_nums_sub(reg, nums, action, 0)
+        self.step_rl_with_nums_sub_dice(reg, nums, action, 0, None)
     }
 
     /// Step the match using a unified RL `Action`, `FastOpNums`, and optional `sub_target`.
@@ -421,6 +433,19 @@ impl GameV2 {
         nums: &FastOpNums,
         action: Action,
         sub_target: u8,
+    ) -> StepOutcome {
+        self.step_rl_with_nums_sub_dice(reg, nums, action, sub_target, None)
+    }
+
+    /// Step the match using a unified RL `Action`, `FastOpNums`, optional `sub_target`, and
+    /// optional exact paid `used_dice` multiset.
+    pub fn step_rl_with_nums_sub_dice(
+        &mut self,
+        reg: &RegistryV2,
+        nums: &FastOpNums,
+        action: Action,
+        sub_target: u8,
+        used_dice: Option<DicePoolV2>,
     ) -> StepOutcome {
         if self.state.is_terminal() {
             return StepOutcome {
@@ -551,7 +576,7 @@ impl GameV2 {
                                 } else {
                                     Uid::NONE
                                 },
-                                used_dice: None,
+                                used_dice,
                             }
                         }
                         Some(LegalActionV2::PlayCard {
@@ -578,7 +603,7 @@ impl GameV2 {
                                 hand_idx,
                                 targets,
                                 target_len,
-                                used_dice: None,
+                                used_dice,
                             }
                         }
                         Some(LegalActionV2::ElementalTuning {
@@ -597,24 +622,41 @@ impl GameV2 {
                                     DiceKind::from_u8(burn_die as u8)
                                 }
                                 _ => {
-                                    let useful = p.useful_elem_mask(reg);
-                                    let active_elem_mask = p
-                                        .active_slot()
-                                        .map(|s| {
-                                            let cdef =
-                                                &reg.characters[p.characters[s].def_idx as usize];
-                                            let e = tag_bit::element_from_tags(cdef.tags) as u8;
-                                            if (1..=7).contains(&e) { 1u8 << e } else { 0 }
-                                        })
-                                        .unwrap_or(0);
-                                    super::game::pick_auto_tuning_die(
-                                        p.dice,
-                                        target_dice,
-                                        allow_tuning_any_dice,
-                                        useful,
-                                        active_elem_mask,
-                                    )
-                                    .unwrap_or(DiceKind::Void)
+                                    let single_used_die = used_dice
+                                        .filter(|pool| pool.total() == 1)
+                                        .and_then(|pool| {
+                                            (0..8usize).find_map(|lane| {
+                                                (pool.count_lane(lane) == 1).then_some(
+                                                    if lane == 0 {
+                                                        DiceKind::OmniOrAligned
+                                                    } else {
+                                                        DiceKind::from_u8(lane as u8)
+                                                    },
+                                                )
+                                            })
+                                        });
+                                    if let Some(dk) = single_used_die {
+                                        dk
+                                    } else {
+                                        let useful = p.useful_elem_mask(reg);
+                                        let active_elem_mask = p
+                                            .active_slot()
+                                            .map(|s| {
+                                                let cdef = &reg.characters
+                                                    [p.characters[s].def_idx as usize];
+                                                let e = tag_bit::element_from_tags(cdef.tags) as u8;
+                                                if (1..=7).contains(&e) { 1u8 << e } else { 0 }
+                                            })
+                                            .unwrap_or(0);
+                                        super::game::pick_auto_tuning_die(
+                                            p.dice,
+                                            target_dice,
+                                            allow_tuning_any_dice,
+                                            useful,
+                                            active_elem_mask,
+                                        )
+                                        .unwrap_or(DiceKind::Void)
+                                    }
                                 }
                             };
                             let ds = cost.dice_total();
@@ -647,7 +689,7 @@ impl GameV2 {
                             });
                             CoreActionV2::SwitchActive {
                                 slot: target_slot,
-                                used_dice: None,
+                                used_dice,
                             }
                         }
                         _ => {

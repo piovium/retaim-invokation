@@ -490,10 +490,8 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
         }
     }
 
-    // Update ShadowSession BEFORE encoding/sending the response so chained mid-action prompts
-    // keep `prev_own_action_shadow` and `pending_action_is_fast` aligned.
-    gs.session
-        .observe_own_response_with_sub(state, req, chosen_idx, chosen_sub_target);
+    // Build response first so exact paid `used_dice` from `dice_opt` is threaded into
+    // `ShadowSession::prev_own_action_shadow` for chained mid-action continuations.
     let pv_followup = search_dec.as_ref().and_then(|dec| {
         if dec.top_len > 0
             && dec.top_candidates[0].action_idx == chosen_idx
@@ -512,6 +510,14 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
         chosen_idx,
         chosen_sub_target,
         pv_followup,
+    );
+    let used_dice = retaim_proto::session::pb_response_used_dice(&resp);
+    gs.session.observe_own_response_with_sub_and_dice(
+        state,
+        req,
+        chosen_idx,
+        chosen_sub_target,
+        used_dice,
     );
     let response_b64 = encode_response_b64(&resp);
 

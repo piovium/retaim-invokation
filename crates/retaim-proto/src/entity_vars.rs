@@ -22,6 +22,19 @@ pub(crate) fn reconcile_adventure_stages(
     tracked: &[(u8, i32)],
     vars: &mut [i32; 4],
 ) {
+    reconcile_adventure_stages_capped(def, support, tracked, vars, None);
+}
+
+/// Capped variant of [`reconcile_adventure_stages`] used during mid-action `SelectCard` /
+/// `SelectOption` prompts so stages settled prior to the current action match replayed state
+/// without prematurely clearing a stage triggered mid-chain.
+pub(crate) fn reconcile_adventure_stages_capped(
+    def: &EntityDefV2,
+    support: &pb::EntityState,
+    tracked: &[(u8, i32)],
+    vars: &mut [i32; 4],
+    max_exp: Option<i32>,
+) {
     let reg = &retaim_core::REGISTRY_V2;
     let thresholds: &[(&str, i32)] = match def.official_id {
         321032 => &[("stage1", 2), ("stage2", 4), ("stage3", 8)],
@@ -33,6 +46,10 @@ pub(crate) fn reconcile_adventure_stages(
     let Some(exp) = support.variable_value else {
         return;
     };
+    let eff_exp = match max_exp {
+        Some(cap) => exp.min(cap),
+        None => exp,
+    };
     if Some(def.visible_var) != reg.find_var_id("exp")
         || support.variable_name.as_deref() != Some("exp")
     {
@@ -41,7 +58,7 @@ pub(crate) fn reconcile_adventure_stages(
     for (vc, value) in def.var_configs.iter().zip(vars) {
         if thresholds
             .iter()
-            .any(|&(name, n)| exp >= n && Some(vc.var_id) == reg.find_var_id(name))
+            .any(|&(name, n)| eff_exp >= n && Some(vc.var_id) == reg.find_var_id(name))
             && !tracked.iter().any(|&(id, _)| id == vc.var_id)
         {
             *value = 0;
