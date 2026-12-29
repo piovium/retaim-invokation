@@ -1491,7 +1491,7 @@ kernel void pack_simple_deck_mean_f16(
     const device half* id_emb         [[buffer(2)]],
     const device half* gts_sem        [[buffer(3)]],
     device half* deck_mean_out        [[buffer(4)]],
-    constant PackR0DeckParams& p      [[buffer(5)]],
+    constant PackGlobalEquipParams& p [[buffer(5)]],
     uint tgid                         [[threadgroup_position_in_grid]],
     uint tid                          [[thread_index_in_threadgroup]]
 ) {
