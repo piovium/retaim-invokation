@@ -7,7 +7,7 @@
 // - Packs up to `K_OPS=16` typed ops and `K_NBR=16` typed graph edges per append-only
 //   `vocab_id` row (`0..v_act`, `v_act = min(8192, ceil(max(next_id, 5400) / 64) * 64)`).
 // - Covers skills, `182` `stagedHooks`, `12` snippets, `14` builtins, `6` attachment mods,
-//   `807` filters (`fmask: u16`), and `391` `$` queries (`qmask: u16`, zero raw query/official IDs).
+//   `806` filters (`fmask: u16`), and `391` `$` queries (`qmask: u16`, zero raw query/official IDs).
 // - Computes 2-pass `ir_row_hash[v]: u64` propagating neighbor mutations to owner rows.
 
 import console from "node:console";

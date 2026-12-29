@@ -3714,7 +3714,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays> [options]"
+                "Usage: retaim-ai <eval|bot|koth|arena|stdio-bot|verify-parity|analyze|puzzle-mine|eval-replays|diag-v12> [options]"
             );
             std::process::exit(1);
         }

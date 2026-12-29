@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Stage 4 of the GTS-to-Rust AOT Compiler:
-// Compiles ALL 11 constants, ALL 807 filters, ALL 1,309 FastOps, ALL 775 NativeHooks,
+// Compiles ALL 11 constants, ALL 806 filters, ALL 1,309 FastOps, ALL 775 NativeHooks,
 // ALL 182 stagedHooks, ALL 12 extension mutators, and ALL 12 snippets from GTS IR
 // into clean, warning-free, sharded Rust (`constants.rs`, `filters.rs`, `hooks.rs`, `hooks_0..7.rs`).
 
@@ -3022,7 +3022,7 @@ export function emitHooksAndFilters(
   ];
   fs.writeFileSync(path.join(outDir, "constants.rs"), constLines.join("\n"));
 
-  // 2. Emit `filters.rs` (ALL 807 skill filters!)
+  // 2. Emit `filters.rs` (ALL 806 skill filters!)
   const filterIdxBySkillKey = new Map<string, number>();
   const filterFns: string[] = [];
   const filterArms: string[] = [];

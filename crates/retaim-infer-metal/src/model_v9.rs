@@ -10,7 +10,7 @@
 //   - `v9-Deep`: explicit `L=8` `3C+4S+8F` schedule (+ optional Kimi Block-Delta `AttnRes (G=4)`, default OFF in locked `v9-Deep`).
 //   - GEMM-fused `ADT([GLOBAL_CLS, z_speed])` FFN modulation in `[0.5, 1.5]`.
 //
-// Executes an entire batch (`B = 1..=64`) inside a SINGLE `MTLCommandBuffer` using a
+// Executes an entire batch (`B = 1..=128`, `MAX_METAL_BATCH`) inside a SINGLE `MTLCommandBuffer` using a
 // persistent bump-allocated Unified Memory `SharedArena`.
 
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -63,8 +63,8 @@ EXTRA_ARGS=(
   --max-blind-box-rooms 4
   --search-worlds 32
   --search-sims 128
-  --search-max-actions 16
-  # Optional: uncomment if using a compiled Semantic-MPS belief prior
+  --search-max-actions 16   # explicit override (koth default: 24)
+  # Optional: uncomment to override auto-default `runs/mps_prior_chi8.bin` (v2.bin is local/gitignored)
   # --mps-prior-weight 0.5
   # --mps-prior-path "<REPO_ROOT>/runs/mps_prior_v2.bin"
   # Optional: substitute AI-forged decks when live slots exceed the duplicate-trio limit (default: 1; 0 disables)

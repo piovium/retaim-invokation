@@ -6,6 +6,8 @@
 # Run `cargo xtask codegen` after editing; verified by `cargo xtask codegen --check`.
 
 schema_version = 9
+# NOTE: `arch_name` hashes into `SCHEMA_HASH` and identifies legacy `v6` metadata (`ARCH_NAME`);
+# do NOT edit without a breaking schema migration (distinct from `ARCH_V9_NAME = "v9.0-gts-core"`).
 arch_name = "v9.0-gts-core-g144"
 
 [dims]

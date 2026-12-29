@@ -53,7 +53,7 @@ impl HistoryEntry {
 
 const _: () = assert!(core::mem::size_of::<HistoryEntry>() == 8);
 
-/// Fixed newest-first ring buffer of the last 8 observable actions (72 bytes, `Copy`).
+/// Fixed newest-first ring buffer of the last 14 observable actions (114 bytes, `Copy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryBuf {
     pub entries: [HistoryEntry; MAX_HISTORY],
