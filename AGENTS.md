@@ -118,15 +118,15 @@ Run ignored Metal GPU parity/bench tests in `crates/retaim-infer-metal` **only w
 
 ## 6. Research Chronicle & Multi-Agent Handoff
 
-- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`), Master Ledger, Maintainer Baton, TOC; native sub-issues (`#1–#3, #5–#9, #13, #17, #18, #23, #26`) = audits/logs/RFCs. Never duplicate narrative prose across `ROADMAP.md` and `#4`.
+- **SSOT Split**: `AGENTS.md` = static invariants & commands; `ROADMAP.md` = current baseline, active checklists, rejected traps, 1-line Revision Log pointers; **[GitHub Issue #4](https://github.com/piovium/retaim-invokation/issues/4)** = immutable milestone chronicle (`1–3/week`), Master Ledger, Maintainer Baton, TOC; native sub-issues (`#27` unified `v12`, `#20` replay/spectator RFC; `#1–#3, #5–#9, #13–#18, #21–#26` closed) = audits/logs/RFCs. Never duplicate narrative prose across `ROADMAP.md` and `#4`.
 - **Cold-Start / Takeover**:
-  1. Conflict precedence: **`git HEAD` > live infra (`launchctl` / `gcloud`) > active Wave Issue (`#26`) > `#4` Baton > `ROADMAP.md`**.
-  2. Read `ROADMAP.md` and active Issue `#26` (or `#4` body/tail on milestone work). Update `#4` Baton only on **milestone publishing and Spot-VM launch/teardown** — skip per-session claim edits.
+  1. Conflict precedence: **`git HEAD` > live infra (`launchctl` / `gcloud`) > active Wave Issue (`#27`) > `#4` Baton > `ROADMAP.md`**.
+  2. Read `ROADMAP.md` and active Issue `#27` (or `#4` body/tail on milestone work). Update `#4` Baton only on **milestone publishing and Spot-VM launch/teardown** — skip per-session claim edits.
 - **Publishing a Milestone Entry** (major phase/pivot only):
   1. Post an immutable comment on `#4` using the compact `yaml` template below (`E<N>-C*` claims, `E<N>-H*` dead ends; omit unmeasured fields, never fabricate; tag unverified papers `[UNVERIFIED-AGENT]`). Corrections use `> **Amendment (YYYY-MM-DD, <sha>):**`.
   2. Update Baton, TOC, and Master Ledger via `gh issue edit 4` (`<= 12 KB`; roll over after 25 entries), and add a 1-line pointer (`See #4 Entry #N`) to `ROADMAP.md`.
   3. **Public privacy gate (MANDATORY)**: strip `/Users/`, `/home/`, credentials, internal IPs, player UIDs/`guest-*` IDs, room IDs, local PIDs, and non-consenting opponent handles before posting.
-- **Offline / Spot-VM Fallback**: Note any active Spot VM in the active tracking Issue (`#26`) before launch and verify teardown via `gcloud compute instances list`. Never store long-lived GitHub PATs on Spot VMs; if `gh` is unavailable, save drafts to gitignored `runs/chronicle_drafts/YYYYMMDD_<sha>.md`.
+- **Offline / Spot-VM Fallback**: Note any active Spot VM in the active tracking Issue (`#27`) before launch and verify teardown via `gcloud compute instances list`. Never store long-lived GitHub PATs on Spot VMs; if `gh` is unavailable, save drafts to gitignored `runs/chronicle_drafts/YYYYMMDD_<sha>.md`.
 
 ### Entry #N Template (`#4` Chronicle)
 ````markdown
