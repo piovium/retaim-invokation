@@ -47,6 +47,8 @@ pub struct V9Metadata {
     pub use_full_bus96: bool,
     pub use_r0_deck_compiler: bool,
     pub use_adt_modes: bool,
+    pub use_sheaf_equip: bool,
+    pub use_simple_deck_pool: bool,
     pub bus_channels: usize,
     pub r0_d_model: usize,
     pub r0_n_heads: usize,
@@ -413,6 +415,38 @@ impl CheckpointMetadata {
             let use_r0_deck_compiler =
                 parse_bool("use_r0_deck_compiler", req("use_r0_deck_compiler")?)?;
             let use_adt_modes = parse_bool("use_adt_modes", req("use_adt_modes")?)?;
+            let use_sheaf_equip = meta
+                .get("use_sheaf_equip")
+                .map(|raw| parse_bool("use_sheaf_equip", raw))
+                .transpose()?
+                .unwrap_or(true);
+            let use_simple_deck_pool = meta
+                .get("use_simple_deck_pool")
+                .map(|raw| parse_bool("use_simple_deck_pool", raw))
+                .transpose()?
+                .unwrap_or(false);
+            if use_r0_deck_compiler && use_simple_deck_pool {
+                return Err(
+                    "invalid v9 metadata: cannot enable both `use_r0_deck_compiler` and `use_simple_deck_pool`"
+                        .into(),
+                );
+            }
+            if meta
+                .get("use_isotropic_96")
+                .map(|raw| parse_bool("use_isotropic_96", raw))
+                .transpose()?
+                .unwrap_or(false)
+            {
+                return Err("`use_isotropic_96=true` is not yet supported by serving".into());
+            }
+            if meta
+                .get("use_peri_ln")
+                .map(|raw| parse_bool("use_peri_ln", raw))
+                .transpose()?
+                .unwrap_or(false)
+            {
+                return Err("`use_peri_ln=true` is not yet supported by serving".into());
+            }
             let bus_channels = parse_usize("bus_channels", req("bus_channels")?)?;
             let r0_d_model = parse_usize("r0_d_model", req("r0_d_model")?)?;
             let r0_n_heads = parse_usize("r0_n_heads", req("r0_n_heads")?)?;
@@ -456,6 +490,8 @@ impl CheckpointMetadata {
                 use_full_bus96,
                 use_r0_deck_compiler,
                 use_adt_modes,
+                use_sheaf_equip,
+                use_simple_deck_pool,
                 bus_channels,
                 r0_d_model,
                 r0_n_heads,
@@ -749,6 +785,34 @@ mod tests {
         let mut v9_bad_vocab = v9.clone();
         v9_bad_vocab.vocab_hash = "0xdeadbeefdeadbeef".into();
         assert!(v9.assert_fast_leaf_compatible(&v9_bad_vocab).is_err());
+
+        // Legacy v9_final omits `use_sheaf_equip`/`use_simple_deck_pool` and defaults to (true, false).
+        assert!(v9.v9.as_ref().unwrap().use_sheaf_equip);
+        assert!(!v9.v9.as_ref().unwrap().use_simple_deck_pool);
+
+        // Valid Arm B metadata (`use_sheaf_equip=false`, `use_simple_deck_pool=true`).
+        let mut arm_b_map = valid_v9_map();
+        arm_b_map.insert("use_full_bus96".into(), "false".into());
+        arm_b_map.insert("use_r0_deck_compiler".into(), "false".into());
+        arm_b_map.insert("use_adt_modes".into(), "false".into());
+        arm_b_map.insert("use_sheaf_equip".into(), "false".into());
+        arm_b_map.insert("use_simple_deck_pool".into(), "true".into());
+        let arm_b = CheckpointMetadata::validate_from_map(&arm_b_map).unwrap();
+        assert!(!arm_b.v9.as_ref().unwrap().use_sheaf_equip);
+        assert!(arm_b.v9.as_ref().unwrap().use_simple_deck_pool);
+
+        // Reject conflicting deck pooling / unsupported serving flags.
+        let mut bad_both_deck = arm_b_map.clone();
+        bad_both_deck.insert("use_r0_deck_compiler".into(), "true".into());
+        assert!(CheckpointMetadata::validate_from_map(&bad_both_deck).is_err());
+
+        let mut bad_iso = arm_b_map.clone();
+        bad_iso.insert("use_isotropic_96".into(), "true".into());
+        assert!(CheckpointMetadata::validate_from_map(&bad_iso).is_err());
+
+        let mut bad_peri = arm_b_map;
+        bad_peri.insert("use_peri_ln".into(), "true".into());
+        assert!(CheckpointMetadata::validate_from_map(&bad_peri).is_err());
 
         // Valid v10 metadata WITHOUT `use_v10_bus_tables` key (exact model_v9.py output)
         // and strict cross-schema rejection.

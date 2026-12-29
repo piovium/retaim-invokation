@@ -798,6 +798,8 @@ mod imp {
         pointer_5bank_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         pack_tokens_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         pack_global_and_equip_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pack_global_and_equip_mean_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        pack_simple_deck_mean_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         split_fuse_core_ctx_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         pool_ctx_cat_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         policy_ptr_proj32_f16: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -886,6 +888,8 @@ mod imp {
                 pointer_5bank_f16: make_pso("pointer_5bank_f16")?,
                 pack_tokens_f16: make_pso("pack_tokens_f16")?,
                 pack_global_and_equip_f16: make_pso("pack_global_and_equip_f16")?,
+                pack_global_and_equip_mean_f16: make_pso("pack_global_and_equip_mean_f16")?,
+                pack_simple_deck_mean_f16: make_pso("pack_simple_deck_mean_f16")?,
                 split_fuse_core_ctx_f16: make_pso("split_fuse_core_ctx_f16")?,
                 pool_ctx_cat_f16: make_pso("pool_ctx_cat_f16")?,
                 policy_ptr_proj32_f16: make_pso("policy_ptr_proj32_f16")?,
@@ -1821,6 +1825,98 @@ mod imp {
             Ok(())
         }
 
+        /// Encode `pack_global_and_equip_mean_f16`: packs `g_feat [B, 144]` + masked-mean `char_eq_in [B*6, 96]`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_global_and_equip_mean_f16(
+            &mut self,
+            actor_obs: BufferView<'_>,
+            char_equip_ids: BufferView<'_>,
+            dense_to_vocab: BufferView<'_>,
+            id_emb: BufferView<'_>,
+            equip_slot_emb: BufferView<'_>,
+            static_sem: BufferView<'_>,
+            g_feat: BufferView<'_>,
+            char_eq_in: BufferView<'_>,
+            batch: u32,
+            dense_vocab_size: u32,
+            vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            let params = PackGlobalEquipParamsRaw {
+                batch,
+                dense_vocab_size,
+                vocab_size,
+            };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pack_global_and_equip_mean_f16);
+            self.bind_buffer(actor_obs, 0);
+            self.bind_buffer(char_equip_ids, 1);
+            self.bind_buffer(dense_to_vocab, 2);
+            self.bind_buffer(id_emb, 3);
+            self.bind_buffer(equip_slot_emb, 4);
+            self.bind_buffer(static_sem, 5);
+            self.bind_buffer(g_feat, 6);
+            self.bind_buffer(char_eq_in, 7);
+            self.bind_bytes(&params, 8);
+            let grid = MTLSize {
+                width: 7,
+                height: batch as usize,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 128,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
+        /// Encode `pack_simple_deck_mean_f16`: packs masked-mean starting deck `[B, 96]` for Arm B.
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_simple_deck_mean_f16(
+            &mut self,
+            my_deck_ids: BufferView<'_>,
+            dense_to_vocab: BufferView<'_>,
+            id_emb: BufferView<'_>,
+            gts_sem: BufferView<'_>,
+            deck_mean_out: BufferView<'_>,
+            batch: u32,
+            dense_vocab_size: u32,
+            vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            let params = PackR0DeckParamsRaw {
+                batch,
+                dense_vocab_size,
+                vocab_size,
+            };
+            self.encoder
+                .setComputePipelineState(&self.pipelines.pack_simple_deck_mean_f16);
+            self.bind_buffer(my_deck_ids, 0);
+            self.bind_buffer(dense_to_vocab, 1);
+            self.bind_buffer(id_emb, 2);
+            self.bind_buffer(gts_sem, 3);
+            self.bind_buffer(deck_mean_out, 4);
+            self.bind_bytes(&params, 5);
+            let grid = MTLSize {
+                width: batch as usize,
+                height: 1,
+                depth: 1,
+            };
+            let tpg = MTLSize {
+                width: 96,
+                height: 1,
+                depth: 1,
+            };
+            self.maybe_serial_barrier();
+            self.encoder
+                .dispatchThreadgroups_threadsPerThreadgroup(grid, tpg);
+            self.dispatches += 1;
+            Ok(())
+        }
+
         /// Encode `split_fuse_core_ctx_f16`: splits & fuses `e_tok_raw` into `core`, `ctx_tok`, `ptr_ctx_raw`.
         #[allow(clippy::too_many_arguments)]
         pub fn split_fuse_core_ctx_f16(
@@ -2686,7 +2782,10 @@ mod imp {
             r0_broadcast: bool,
         ) -> Result<(), MetalError> {
             let has_r0 = z_char.is_some() && z_matchup.is_some() && z_deck.is_some();
-            let flags = u32::from(has_r0) | (u32::from(has_r0 && r0_broadcast) << 1);
+            let has_simple_deck = !has_r0 && z_deck.is_some();
+            let flags = u32::from(has_r0)
+                | (u32::from(has_r0 && r0_broadcast) << 1)
+                | (u32::from(has_simple_deck) << 2);
             let params = SplitFuseV7ParamsRaw { batch, d, flags };
             self.encoder
                 .setComputePipelineState(&self.pipelines.split_fuse_core_ctx_v9_f16);
@@ -3321,6 +3420,39 @@ mod imp {
             _static_sem: BufferView<'_>,
             _g_feat: BufferView<'_>,
             _char_eq_in: BufferView<'_>,
+            _batch: u32,
+            _dense_vocab_size: u32,
+            _vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_global_and_equip_mean_f16(
+            &mut self,
+            _actor_obs: BufferView<'_>,
+            _char_equip_ids: BufferView<'_>,
+            _dense_to_vocab: BufferView<'_>,
+            _id_emb: BufferView<'_>,
+            _equip_slot_emb: BufferView<'_>,
+            _static_sem: BufferView<'_>,
+            _g_feat: BufferView<'_>,
+            _char_eq_in: BufferView<'_>,
+            _batch: u32,
+            _dense_vocab_size: u32,
+            _vocab_size: u32,
+        ) -> Result<(), MetalError> {
+            Err(MetalError::UnsupportedPlatform)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn pack_simple_deck_mean_f16(
+            &mut self,
+            _my_deck_ids: BufferView<'_>,
+            _dense_to_vocab: BufferView<'_>,
+            _id_emb: BufferView<'_>,
+            _gts_sem: BufferView<'_>,
+            _deck_mean_out: BufferView<'_>,
             _batch: u32,
             _dense_vocab_size: u32,
             _vocab_size: u32,

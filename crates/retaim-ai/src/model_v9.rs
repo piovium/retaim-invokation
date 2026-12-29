@@ -136,6 +136,10 @@ pub struct RetaimNetV9Config {
     pub use_r0_deck_compiler: bool,
     #[config(default = true)]
     pub use_adt_modes: bool,
+    #[config(default = true)]
+    pub use_sheaf_equip: bool,
+    #[config(default = false)]
+    pub use_simple_deck_pool: bool,
     #[config(default = 32)]
     pub bus_channels: usize,
     #[config(default = 192)]
@@ -184,6 +188,8 @@ impl RetaimNetV9Config {
             .with_use_full_bus96(v9.use_full_bus96)
             .with_use_r0_deck_compiler(v9.use_r0_deck_compiler)
             .with_use_adt_modes(v9.use_adt_modes)
+            .with_use_sheaf_equip(v9.use_sheaf_equip)
+            .with_use_simple_deck_pool(v9.use_simple_deck_pool)
             .with_bus_channels(v9.bus_channels)
             .with_r0_d_model(v9.r0_d_model)
             .with_r0_n_heads(v9.r0_n_heads)
@@ -200,6 +206,10 @@ impl RetaimNetV9Config {
         assert!(
             self.d_model.is_multiple_of(self.n_heads.max(1)),
             "d_model must be divisible by n_heads"
+        );
+        assert!(
+            !(self.use_r0_deck_compiler && self.use_simple_deck_pool),
+            "RetaimNetV9 cannot enable both use_r0_deck_compiler and use_simple_deck_pool"
         );
         let d = self.d_model;
         let n_heads = self.n_heads.max(1);
@@ -250,7 +260,14 @@ impl RetaimNetV9Config {
         let id_emb = EmbeddingConfig::new(vocab_size, EMB_DIM).init(device);
         let equip_slot_emb = EmbeddingConfig::new(4, EMB_DIM).init(device);
 
-        let sheaf_equip = SheafEquipRestrictionV9::new(d, CHAR_EQUIP_IN_DIM, device);
+        let sheaf_equip = self
+            .use_sheaf_equip
+            .then(|| SheafEquipRestrictionV9::new(d, CHAR_EQUIP_IN_DIM, device));
+        let char_equip_fc = (!self.use_sheaf_equip).then(|| {
+            LinearConfig::new(CHAR_EQUIP_IN_DIM, d)
+                .with_bias(false)
+                .init(device)
+        });
         let full_bus96 = self
             .use_full_bus96
             .then(|| FullBus96Pass::new(d, self.bus_channels, device));
@@ -264,6 +281,11 @@ impl RetaimNetV9Config {
                 self.use_relu_sq,
                 device,
             )
+        });
+        let deck_simple_fc = self.use_simple_deck_pool.then(|| {
+            LinearConfig::new(CHAR_EQUIP_IN_DIM, d)
+                .with_bias(false)
+                .init(device)
         });
 
         let global_fc = LinearConfig::new(GLOBAL_FEAT_DIM, d).init(device);
@@ -363,8 +385,10 @@ impl RetaimNetV9Config {
             id_emb,
             equip_slot_emb,
             sheaf_equip,
+            char_equip_fc,
             full_bus96,
             r0_compiler,
+            deck_simple_fc,
             global_fc,
             token_fc,
             core_pos_emb,
@@ -419,6 +443,8 @@ impl RetaimNetV9Config {
             use_full_bus96: self.use_full_bus96,
             use_r0_deck_compiler: self.use_r0_deck_compiler,
             use_adt_modes: self.use_adt_modes,
+            use_sheaf_equip: self.use_sheaf_equip,
+            use_simple_deck_pool: self.use_simple_deck_pool,
             bus_channels: self.bus_channels,
             r0_d_model: self.r0_d_model,
             r0_n_heads: self.r0_n_heads,
@@ -1216,9 +1242,11 @@ pub struct RetaimNetV9 {
     gts_sem: Embedding,
     id_emb: Embedding,
     equip_slot_emb: Embedding,
-    sheaf_equip: SheafEquipRestrictionV9,
+    sheaf_equip: Option<SheafEquipRestrictionV9>,
+    char_equip_fc: Option<Linear>,
     full_bus96: Option<FullBus96Pass>,
     r0_compiler: Option<R0DeckCompiler>,
+    deck_simple_fc: Option<Linear>,
     global_fc: Linear,
     token_fc: Linear,
     core_pos_emb: Embedding,
@@ -1273,6 +1301,8 @@ pub struct RetaimNetV9 {
     use_full_bus96: bool,
     use_r0_deck_compiler: bool,
     use_adt_modes: bool,
+    use_sheaf_equip: bool,
+    use_simple_deck_pool: bool,
     bus_channels: usize,
     r0_d_model: usize,
     r0_n_heads: usize,
@@ -1310,6 +1340,8 @@ impl RetaimNetV9 {
             || saved.use_full_bus96 != self.use_full_bus96
             || saved.use_r0_deck_compiler != self.use_r0_deck_compiler
             || saved.use_adt_modes != self.use_adt_modes
+            || saved.use_sheaf_equip != self.use_sheaf_equip
+            || saved.use_simple_deck_pool != self.use_simple_deck_pool
             || saved.bus_channels != self.bus_channels
             || saved.r0_d_model != self.r0_d_model
             || saved.r0_n_heads != self.r0_n_heads
@@ -1570,12 +1602,19 @@ impl RetaimNetV9 {
 
         let slot_vec = self.equip_slot_emb.weight.val().reshape([1, 1, 4, EMB_DIM]);
         let eq_in = Tensor::cat(vec![eq_vec_4d + slot_vec, eq_sem_4d], 3);
-        let chars_fused = self.sheaf_equip.forward(
-            e_tok_raw.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..d]),
-            eq_in,
-            eq_present_4d,
-            split_k,
-        );
+        let h_chars = e_tok_raw.clone().slice([0..bsz, 0..TOTAL_CHARS_LEN, 0..d]);
+        let chars_fused = if let Some(ref sheaf) = self.sheaf_equip {
+            sheaf.forward(h_chars, eq_in, eq_present_4d, split_k)
+        } else {
+            let fc = self
+                .char_equip_fc
+                .as_ref()
+                .expect("char_equip_fc required when use_sheaf_equip=false");
+            let eq_sum = (eq_in * eq_present_4d.clone()).sum_dim(2);
+            let eq_cnt = eq_present_4d.sum_dim(2).clamp_min(1.0);
+            let eq_mean = (eq_sum / eq_cnt).reshape([bsz, TOTAL_CHARS_LEN, CHAR_EQUIP_IN_DIM]);
+            h_chars + linear_3d(fc, eq_mean, split_k)
+        };
 
         let mut core = Tensor::cat(
             vec![
@@ -1629,6 +1668,37 @@ impl RetaimNetV9 {
             );
             (z_m, z_s)
         } else {
+            if let (Some(dfc), Some(md)) = (&self.deck_simple_fc, my_deck_ids) {
+                let deck_v = self.remap_dense_ids(md);
+                let d_id = self.embed_ids(deck_v.clone(), w_dtype);
+                let d_sem = self.lookup_sem(deck_v.clone(), w_dtype);
+                let d_pres = deck_v
+                    .greater_equal_elem(1)
+                    .float()
+                    .cast(w_dtype)
+                    .unsqueeze_dim::<3>(2);
+                let cnt = d_pres.clone().sum_dim(1);
+                let has_deck = cnt
+                    .clone()
+                    .greater_equal_elem(0.5)
+                    .float()
+                    .cast(w_dtype)
+                    .reshape([bsz, 1]);
+                let d_cat = Tensor::cat(vec![d_id, d_sem], 2) * d_pres;
+                let d_mean =
+                    (d_cat.sum_dim(1) / cnt.clamp_min(1.0)).reshape([bsz, CHAR_EQUIP_IN_DIM]);
+                let z_deck = linear_2d(dfc, d_mean, split_k) * has_deck;
+                core = Tensor::cat(
+                    vec![
+                        core.clone().slice([0..bsz, 0..MY_DECK_TOK_IDX, 0..d]),
+                        core.clone()
+                            .slice([0..bsz, MY_DECK_TOK_IDX..(MY_DECK_TOK_IDX + 1), 0..d])
+                            + z_deck.unsqueeze_dim::<3>(1),
+                        core.slice([0..bsz, REGISTER_TOK_IDX..(REGISTER_TOK_IDX + 1), 0..d]),
+                    ],
+                    1,
+                );
+            }
             (
                 Tensor::<2>::zeros([bsz, d], &dev).cast(w_dtype),
                 Tensor::<2>::zeros([bsz, R0_SPEED_DIM], &dev).cast(w_dtype),

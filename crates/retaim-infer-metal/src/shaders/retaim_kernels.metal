@@ -1429,6 +1429,95 @@ kernel void pack_global_and_equip_f16(
     char_eq_in[(b * 6u + ch) * 96u + tid] = half(acc);
 }
 
+// Masked-mean equipment packer for Arm B (`use_sheaf_equip=false`, `char_equip_fc.weight`).
+kernel void pack_global_and_equip_mean_f16(
+    const device float* actor_obs      [[buffer(0)]],
+    const device int* char_equip_ids   [[buffer(1)]],
+    const device int* dense_to_vocab   [[buffer(2)]],
+    const device half* id_emb          [[buffer(3)]],
+    const device half* equip_slot_emb  [[buffer(4)]],
+    const device half* static_sem      [[buffer(5)]],
+    device half* g_feat                [[buffer(6)]],
+    device half* char_eq_in            [[buffer(7)]],
+    constant PackGlobalEquipParams& p  [[buffer(8)]],
+    uint2 tgid                         [[threadgroup_position_in_grid]],
+    uint tid                           [[thread_index_in_threadgroup]]
+) {
+    const uint kind = tgid.x;
+    const uint b = tgid.y;
+    if (b >= p.batch) {
+        return;
+    }
+
+    if (kind == 0u) {
+        g_feat[b * 144u + tid] = half(actor_obs[b * 2448u + tid]);
+        if (tid < 16u) {
+            g_feat[b * 144u + 128u + tid] = half(actor_obs[b * 2448u + 128u + tid]);
+        }
+        return;
+    }
+
+    const uint ch = kind - 1u;
+    if (ch >= 6u || tid >= 96u) {
+        return;
+    }
+
+    float acc = 0.0f;
+    uint count = 0u;
+    for (uint s = 0u; s < 4u; ++s) {
+        const int raw_eq = char_equip_ids[b * 24u + ch * 4u + s];
+        if (raw_eq > 0) {
+            count += 1u;
+            const uint d_idx = uint(min(raw_eq, int(p.dense_vocab_size) - 1));
+            const int mapped = dense_to_vocab[d_idx];
+            const uint v_idx = uint(clamp(mapped, 0, int(p.vocab_size) - 1));
+            if (tid < 32u) {
+                acc += float(id_emb[v_idx * 32u + tid]) + float(equip_slot_emb[s * 32u + tid]);
+            } else {
+                acc += float(static_sem[v_idx * 64u + (tid - 32u)]);
+            }
+        }
+    }
+    if (count > 1u) {
+        acc /= float(count);
+    }
+    char_eq_in[(b * 6u + ch) * 96u + tid] = half(acc);
+}
+
+// Masked-mean starting-deck packer for Arm B (`use_simple_deck_pool=true`, `deck_simple_fc.weight`).
+kernel void pack_simple_deck_mean_f16(
+    const device int* my_deck_ids     [[buffer(0)]],
+    const device int* dense_to_vocab  [[buffer(1)]],
+    const device half* id_emb         [[buffer(2)]],
+    const device half* gts_sem        [[buffer(3)]],
+    device half* deck_mean_out        [[buffer(4)]],
+    constant PackR0DeckParams& p      [[buffer(5)]],
+    uint tgid                         [[threadgroup_position_in_grid]],
+    uint tid                          [[thread_index_in_threadgroup]]
+) {
+    const uint b = tgid;
+    if (b >= p.batch || tid >= 96u) {
+        return;
+    }
+    float acc = 0.0f;
+    uint count = 0u;
+    for (uint s = 0u; s < 30u; ++s) {
+        const int raw_id = my_deck_ids[b * 30u + s];
+        const uint d_idx = uint(clamp(raw_id, 0, int(p.dense_vocab_size) - 1));
+        const int mapped = dense_to_vocab[d_idx];
+        const uint v_idx = uint(clamp(mapped, 0, int(p.vocab_size) - 1));
+        if (v_idx > 0u) {
+            count += 1u;
+            if (tid < 32u) {
+                acc += float(id_emb[v_idx * 32u + tid]);
+            } else {
+                acc += float(gts_sem[v_idx * 64u + (tid - 32u)]);
+            }
+        }
+    }
+    deck_mean_out[b * 96u + tid] = (count > 0u) ? half(acc / float(count)) : half(0.0h);
+}
+
 struct SplitFuseParams {
     uint batch;
     uint d;
@@ -2113,6 +2202,7 @@ struct SplitFuseV7Params {
 
 constant uint SPLIT_V7_FLAG_HAS_R0       = 1u;
 constant uint SPLIT_V7_FLAG_R0_BROADCAST = 2u;
+constant uint SPLIT_V9_FLAG_HAS_SIMPLE_DECK = 4u;
 
 kernel void split_fuse_core_ctx_v7_f16(
     const device half* e_tok_raw    [[buffer(0)]],
@@ -2754,6 +2844,7 @@ kernel void split_fuse_core_ctx_v9_f16(
 
     const uint d4 = p.d >> 2;
     const bool has_r0 = (p.flags & SPLIT_V7_FLAG_HAS_R0) != 0u;
+    const bool has_simple_deck = (p.flags & SPLIT_V9_FLAG_HAS_SIMPLE_DECK) != 0u;
     const uint r0_b = ((p.flags & SPLIT_V7_FLAG_R0_BROADCAST) != 0u) ? 0u : b;
 
     const device half4* tok4 = reinterpret_cast<const device half4*>(e_tok_raw) + (b * 96u + tok) * d4;
@@ -2763,7 +2854,7 @@ kernel void split_fuse_core_ctx_v9_f16(
         const device half4* eq4 = reinterpret_cast<const device half4*>(char_eq_proj) + (b * 6u + tok) * d4;
         const device half4* zc4 = reinterpret_cast<const device half4*>(z_char) + (r0_b * 6u + tok) * d4;
         const device half4* zm4 = reinterpret_cast<const device half4*>(z_matchup) + r0_b * d4;
-        const device half4* zd4 = reinterpret_cast<const device half4*>(z_deck) + r0_b * d4;
+        const device half4* zd4 = reinterpret_cast<const device half4*>(z_deck) + (has_r0 ? r0_b : b) * d4;
         device half4* out4 = reinterpret_cast<device half4*>(core_out) + (b * 32u + tok) * d4;
         for (uint j = tid; j < d4; j += 128u) {
             float4 v = float4(tok4[j]) + float4(pos4[j]) + float4(gp4[j]);
@@ -2772,7 +2863,7 @@ kernel void split_fuse_core_ctx_v9_f16(
                 if (has_r0) {
                     v += float4(zc4[j]);
                 }
-            } else if (tok == 30u && has_r0) {
+            } else if (tok == 30u && (has_r0 || has_simple_deck)) {
                 v += float4(zd4[j]);
             } else if (tok == 31u && has_r0) {
                 // Inject z_matchup into REGISTER_TOK_IDX (31) ONLY (deliberately excludes GLOBAL_CLS 29).

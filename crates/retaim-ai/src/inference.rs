@@ -572,6 +572,8 @@ pub(crate) fn try_load_checkpoint_on_device(
             .with_use_full_bus96(v9_meta.use_full_bus96)
             .with_use_r0_deck_compiler(v9_meta.use_r0_deck_compiler)
             .with_use_adt_modes(v9_meta.use_adt_modes)
+            .with_use_sheaf_equip(v9_meta.use_sheaf_equip)
+            .with_use_simple_deck_pool(v9_meta.use_simple_deck_pool)
             .with_bus_channels(v9_meta.bus_channels)
             .with_r0_d_model(v9_meta.r0_d_model)
             .with_r0_n_heads(v9_meta.r0_n_heads)

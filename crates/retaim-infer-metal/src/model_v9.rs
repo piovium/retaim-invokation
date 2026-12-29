@@ -284,6 +284,11 @@ struct SheafEquipWeightsV9 {
     w_ev: SharedBuffer,  // [2*D, 96]
 }
 
+enum EquipWeightsV9 {
+    Sheaf(SheafEquipWeightsV9),
+    MeanLinear(SharedBuffer), // [D, 96]
+}
+
 struct FullBus96Weights {
     d_bus: usize,
     bus_in_w: SharedBuffer,   // [d_bus, D]
@@ -352,7 +357,8 @@ struct V9Weights {
     // Input / Embedding
     id_emb_w: SharedBuffer,
     equip_slot_emb_w: SharedBuffer,
-    sheaf_equip: SheafEquipWeightsV9,
+    sheaf_equip: EquipWeightsV9,
+    deck_simple_fc_w: Option<SharedBuffer>,
     full_bus96: Option<FullBus96Weights>,
     r0_compiler: Option<R0DeckCompilerWeights>,
     adt: Option<AdtWeightsV9>,
@@ -455,6 +461,9 @@ fn required_arena_bytes_v9(meta: &CheckpointMetadata, max_batch: usize) -> usize
         + align(b * MY_HANDS_LEN * 5 * 2);
 
     let f16_v9 = align(b * CHAR_EQUIP_SLOTS * CHAR_EQUIP_IN_DIM * 2)
+        + align(b * MY_DECK_SLOTS * 4)
+        + align(b * CHAR_EQUIP_IN_DIM * 2)
+        + align(b * d * 2)
         + align(b * CHAR_EQUIP_SLOTS * 2)
         + align(b * TOTAL_CHARS_LEN * d * 2) * 2
         + align(b * CHAR_EQUIP_SLOTS * 2 * d * 2)
@@ -821,20 +830,35 @@ impl MetalRetaimV9 {
             (None, None)
         };
 
-        // SheafEquipRestriction
-        let w_r_raw = take_tensor(
-            &mut store,
-            "sheaf_equip.w_r.weight",
-            &[d, d + CHAR_EQUIP_IN_DIM],
-        )?;
-        let (w_r_h, w_r_e) = split_f16_cols(&engine, &w_r_raw, d, d, CHAR_EQUIP_IN_DIM)?;
-        let w_v = take_tensor(
-            &mut store,
-            "sheaf_equip.w_v.weight",
-            &[d, CHAR_EQUIP_IN_DIM],
-        )?;
-        let w_ev = concat_buffers(&engine, &[&w_r_e, &w_v])?;
-        let sheaf_equip = SheafEquipWeightsV9 { w_r_h, w_ev };
+        // Equipment fusion (`SheafEquipRestriction` vs Arm B masked-mean `char_equip_fc`)
+        let sheaf_equip = if v9.use_sheaf_equip {
+            let w_r_raw = take_tensor(
+                &mut store,
+                "sheaf_equip.w_r.weight",
+                &[d, d + CHAR_EQUIP_IN_DIM],
+            )?;
+            let (w_r_h, w_r_e) = split_f16_cols(&engine, &w_r_raw, d, d, CHAR_EQUIP_IN_DIM)?;
+            let w_v = take_tensor(
+                &mut store,
+                "sheaf_equip.w_v.weight",
+                &[d, CHAR_EQUIP_IN_DIM],
+            )?;
+            let w_ev = concat_buffers(&engine, &[&w_r_e, &w_v])?;
+            EquipWeightsV9::Sheaf(SheafEquipWeightsV9 { w_r_h, w_ev })
+        } else {
+            let fc_w = take_tensor(&mut store, "char_equip_fc.weight", &[d, CHAR_EQUIP_IN_DIM])?;
+            EquipWeightsV9::MeanLinear(fc_w)
+        };
+
+        let deck_simple_fc_w = if v9.use_simple_deck_pool {
+            Some(take_tensor(
+                &mut store,
+                "deck_simple_fc.weight",
+                &[d, CHAR_EQUIP_IN_DIM],
+            )?)
+        } else {
+            None
+        };
 
         // FullBus96
         let full_bus96 = if v9.use_full_bus96 {
@@ -1150,6 +1174,7 @@ impl MetalRetaimV9 {
                 id_emb_w,
                 equip_slot_emb_w,
                 sheaf_equip,
+                deck_simple_fc_w,
                 full_bus96,
                 r0_compiler,
                 adt,
@@ -2212,6 +2237,7 @@ impl MetalRetaimV9 {
                 char_eq_proj,
                 r0_gathered,
                 r0_scratch,
+                simple_deck_scratch,
                 bus_scratch,
                 ffn_mods_slice,
                 attnres_bank,
@@ -2270,6 +2296,17 @@ impl MetalRetaimV9 {
                 let t_in = arena.alloc_f16(bsz * NUM_ENTITY_TOKENS * TOKEN_IN_PADDED_DIM)?;
                 let eq_in_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * CHAR_EQUIP_IN_DIM)?;
                 let eq_present_v7 = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS)?;
+                let simple_deck_scratch = if self.weights.deck_simple_fc_w.is_some()
+                    && let Some(md) = my_deck_ids
+                {
+                    let in_d = arena.alloc_i32(bsz * MY_DECK_SLOTS)?;
+                    arena.write_i32(in_d, md)?;
+                    let d_mean = arena.alloc_f16(bsz * CHAR_EQUIP_IN_DIM)?;
+                    let z_d = arena.alloc_f16(bsz * d)?;
+                    Some((in_d, d_mean, z_d))
+                } else {
+                    None
+                };
                 let h_chars = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
                 let sheaf_r_h = arena.alloc_f16(bsz * TOTAL_CHARS_LEN * d)?;
                 let sheaf_ev = arena.alloc_f16(bsz * CHAR_EQUIP_SLOTS * 2 * d)?;
@@ -2424,6 +2461,7 @@ impl MetalRetaimV9 {
                     char_eq_proj,
                     r0_gathered,
                     r0_scratch,
+                    simple_deck_scratch,
                     bus_scratch,
                     ffn_mods_slice,
                     attnres_bank,
@@ -2484,22 +2522,41 @@ impl MetalRetaimV9 {
                     vocab_clamped,
                     TOKEN_IN_PADDED_DIM as u32,
                 )?;
-                batch.pack_global_and_equip_v7_f16(
-                    arena.view(in_obs),
-                    arena.view(in_eq),
-                    w.dense_to_vocab.view(),
-                    w.id_emb_w.view(),
-                    w.equip_slot_emb_w.view(),
-                    w.gts_sem.view(),
-                    arena.view(g_feat),
-                    arena.view(eq_in_v7),
-                    arena.view(eq_present_v7),
-                    b,
-                    DENSE_VOCAB_SIZE as u32,
-                    vocab_clamped,
-                )?;
+                match &w.sheaf_equip {
+                    EquipWeightsV9::Sheaf(_) => {
+                        batch.pack_global_and_equip_v7_f16(
+                            arena.view(in_obs),
+                            arena.view(in_eq),
+                            w.dense_to_vocab.view(),
+                            w.id_emb_w.view(),
+                            w.equip_slot_emb_w.view(),
+                            w.gts_sem.view(),
+                            arena.view(g_feat),
+                            arena.view(eq_in_v7),
+                            arena.view(eq_present_v7),
+                            b,
+                            DENSE_VOCAB_SIZE as u32,
+                            vocab_clamped,
+                        )?;
+                    }
+                    EquipWeightsV9::MeanLinear(_) => {
+                        batch.pack_global_and_equip_mean_f16(
+                            arena.view(in_obs),
+                            arena.view(in_eq),
+                            w.dense_to_vocab.view(),
+                            w.id_emb_w.view(),
+                            w.equip_slot_emb_w.view(),
+                            w.gts_sem.view(),
+                            arena.view(g_feat),
+                            arena.view(eq_in_v7),
+                            b,
+                            DENSE_VOCAB_SIZE as u32,
+                            vocab_clamped,
+                        )?;
+                    }
+                }
 
-                // Stage 2: Global + Token projections + SheafEquipRestriction
+                // Stage 2: Global + Token projections + equipment fusion
                 batch.gemm_f16(
                     arena.view(g_feat),
                     w.global_fc_w.view(),
@@ -2550,35 +2607,84 @@ impl MetalRetaimV9 {
                     },
                 )?;
 
-                batch.gather_chars_f16(arena.view(e_tok_raw), arena.view(h_chars), b, d_u32)?;
-                batch.gemm_f16(
-                    arena.view(h_chars),
-                    w.sheaf_equip.w_r_h.view(),
-                    None,
-                    None,
-                    arena.view(sheaf_r_h),
-                    GemmConfig::new(b * TOTAL_CHARS_LEN as u32, d_u32, d_u32),
-                )?;
-                batch.gemm_f16(
-                    arena.view(eq_in_v7),
-                    w.sheaf_equip.w_ev.view(),
-                    None,
-                    None,
-                    arena.view(sheaf_ev),
-                    GemmConfig::new(
-                        b * CHAR_EQUIP_SLOTS as u32,
-                        2 * d_u32,
-                        CHAR_EQUIP_IN_DIM as u32,
-                    ),
-                )?;
-                batch.sheaf_equip_reduce_f16(
-                    arena.view(sheaf_r_h),
-                    arena.view(sheaf_ev),
-                    arena.view(eq_present_v7),
-                    arena.view(char_eq_proj),
-                    b,
-                    d_u32,
-                )?;
+                match &w.sheaf_equip {
+                    EquipWeightsV9::Sheaf(sheaf) => {
+                        batch.gather_chars_f16(
+                            arena.view(e_tok_raw),
+                            arena.view(h_chars),
+                            b,
+                            d_u32,
+                        )?;
+                        batch.gemm_f16(
+                            arena.view(h_chars),
+                            sheaf.w_r_h.view(),
+                            None,
+                            None,
+                            arena.view(sheaf_r_h),
+                            GemmConfig::new(b * TOTAL_CHARS_LEN as u32, d_u32, d_u32),
+                        )?;
+                        batch.gemm_f16(
+                            arena.view(eq_in_v7),
+                            sheaf.w_ev.view(),
+                            None,
+                            None,
+                            arena.view(sheaf_ev),
+                            GemmConfig::new(
+                                b * CHAR_EQUIP_SLOTS as u32,
+                                2 * d_u32,
+                                CHAR_EQUIP_IN_DIM as u32,
+                            ),
+                        )?;
+                        batch.sheaf_equip_reduce_f16(
+                            arena.view(sheaf_r_h),
+                            arena.view(sheaf_ev),
+                            arena.view(eq_present_v7),
+                            arena.view(char_eq_proj),
+                            b,
+                            d_u32,
+                        )?;
+                    }
+                    EquipWeightsV9::MeanLinear(fc_w) => {
+                        batch.gemm_f16(
+                            arena.view(eq_in_v7),
+                            fc_w.view(),
+                            None,
+                            None,
+                            arena.view(char_eq_proj),
+                            GemmConfig::new(
+                                b * TOTAL_CHARS_LEN as u32,
+                                d_u32,
+                                CHAR_EQUIP_IN_DIM as u32,
+                            ),
+                        )?;
+                    }
+                }
+
+                let simple_z_deck = if let (Some(dfc_w), Some((in_d, d_mean, z_d))) =
+                    (&w.deck_simple_fc_w, simple_deck_scratch)
+                {
+                    batch.pack_simple_deck_mean_f16(
+                        arena.view(in_d),
+                        w.dense_to_vocab.view(),
+                        w.id_emb_w.view(),
+                        w.gts_sem.view(),
+                        arena.view(d_mean),
+                        b,
+                        DENSE_VOCAB_SIZE as u32,
+                        vocab_clamped,
+                    )?;
+                    batch.gemm_f16(
+                        arena.view(d_mean),
+                        dfc_w.view(),
+                        None,
+                        None,
+                        arena.view(z_d),
+                        GemmConfig::new(b, d_u32, CHAR_EQUIP_IN_DIM as u32),
+                    )?;
+                    Some(arena.view(z_d))
+                } else {
+                    None
+                };
 
                 // Stage 3: R0-DeckCompiler (0 dispatches on cache hit / gathered cache!)
                 let (r0_zc_v, r0_zm_v, r0_zd_v, r0_zs_v, r0_bcast) =
@@ -2654,7 +2760,7 @@ impl MetalRetaimV9 {
                                 false,
                             )
                         }
-                        _ => (None, None, None, None, false),
+                        _ => (None, None, simple_z_deck, None, false),
                     };
 
                 // Stage 4: Split Core 32 + Ctx 64 + R0 injection (0..6, 30, 31)
