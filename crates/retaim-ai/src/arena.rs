@@ -57,6 +57,8 @@ pub struct ArenaSideConfig {
     pub root_min_keep: usize,
     /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled).
     pub opp_burst_tilt: f32,
+    /// Opt-in archetype-blind Dirichlet tech-swap prior floor on exact-team draws (`0.0` = disabled).
+    pub opp_tech_floor: f32,
     /// Opt-in dynamic early-stopping based on paired-CRN inter-world Q-diff variance.
     pub adaptive_budget: bool,
     /// Opt-in tempered Belief Head `[32..64]` hand-vs-pile ordering inside template sampling.
@@ -99,6 +101,7 @@ impl ArenaSideConfig {
                 ood_tail_threshold: self.ood_tail_threshold,
                 root_min_keep: self.root_min_keep.max(2),
                 opp_burst_tilt: self.opp_burst_tilt,
+                opp_tech_floor: self.opp_tech_floor,
                 adaptive_budget: self.adaptive_budget,
                 belief_hand_order: self.belief_hand_order,
                 weight_opp_templates: self.weight_opp_templates,
@@ -151,6 +154,11 @@ impl ArenaSideConfig {
             } else {
                 String::new()
             };
+            let tf_tag = if self.opp_tech_floor.is_finite() && self.opp_tech_floor > 0.0 {
+                format!(", tf={:.2}", self.opp_tech_floor.min(0.25))
+            } else {
+                String::new()
+            };
             let ab_tag = if self.adaptive_budget { ", ab" } else { "" };
             let bh_tag = if self.belief_hand_order { ", bho" } else { "" };
             let wt_tag = if self.weight_opp_templates {
@@ -183,7 +191,7 @@ impl ArenaSideConfig {
             };
             let leg_tag = if self.legacy_search { ", legacy" } else { "" };
             format!(
-                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag}{leg_tag})",
+                "SO-ISMCTS({}x{}, m={}, c={:.2}, {dl}, blind{oracle_tag}{ood_tag}{mk_tag}{bt_tag}{tf_tag}{ab_tag}{bh_tag}{wt_tag}{ep_tag}{rpo_tag}{dro_tag}{mg_tag}{na_tag}{qep_tag}{mps_tag}{leg_tag})",
                 self.num_worlds.max(1),
                 self.sims_per_world,
                 self.max_considered_actions.max(1),
@@ -1545,6 +1553,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     "ood_tail_threshold": cfg.side_a.ood_tail_threshold,
                     "root_min_keep": cfg.side_a.root_min_keep.max(2),
                     "opp_burst_tilt": cfg.side_a.opp_burst_tilt,
+                    "opp_tech_floor": cfg.side_a.opp_tech_floor,
                     "adaptive_budget": cfg.side_a.adaptive_budget,
                     "belief_hand_order": cfg.side_a.belief_hand_order,
                     "weight_opp_templates": cfg.side_a.weight_opp_templates,
@@ -1570,6 +1579,7 @@ fn run_arena_inner<EA: SearchEvaluator, EB: SearchEvaluator>(
                     "ood_tail_threshold": cfg.side_b.ood_tail_threshold,
                     "root_min_keep": cfg.side_b.root_min_keep.max(2),
                     "opp_burst_tilt": cfg.side_b.opp_burst_tilt,
+                    "opp_tech_floor": cfg.side_b.opp_tech_floor,
                     "adaptive_budget": cfg.side_b.adaptive_budget,
                     "belief_hand_order": cfg.side_b.belief_hand_order,
                     "weight_opp_templates": cfg.side_b.weight_opp_templates,

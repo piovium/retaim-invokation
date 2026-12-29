@@ -13,6 +13,7 @@ pub const SEARCH_VALUE_FLAGS: &[&str] = &[
     "--ood-tail-thresh",
     "--root-min-keep",
     "--opp-burst-tilt",
+    "--opp-tech-floor",
     "--dro-beta",
     "--na-st-mpc-rho",
     "--quantal-eps-pool",
@@ -37,6 +38,7 @@ pub const SEARCH_VALUE_FLAGS_A: &[&str] = &[
     "--ood-tail-thresh-a",
     "--root-min-keep-a",
     "--opp-burst-tilt-a",
+    "--opp-tech-floor-a",
     "--dro-beta-a",
     "--na-st-mpc-rho-a",
     "--quantal-eps-pool-a",
@@ -51,6 +53,7 @@ pub const SEARCH_VALUE_FLAGS_B: &[&str] = &[
     "--ood-tail-thresh-b",
     "--root-min-keep-b",
     "--opp-burst-tilt-b",
+    "--opp-tech-floor-b",
     "--dro-beta-b",
     "--na-st-mpc-rho-b",
     "--quantal-eps-pool-b",
@@ -85,6 +88,7 @@ pub const SEARCH_USAGE_LINES: &str = "\
   --ood-tail-thresh <f32>      OOD tail penalty threshold for SO-ISMCTS\n\
   --root-min-keep <n>          Min top-prior candidates kept by nucleus pruning (default: 2)\n\
   --opp-burst-tilt <f32>       Posterior tilt for unseen burst-staple cards (default: 0.0)\n\
+  --opp-tech-floor <f32>       Archetype-blind Dirichlet tech-swap prior floor on exact-team draws in [0.0, 0.25] (default: 0.0)\n\
   --dro-beta <f32>             Finalist SDE-ERM beta (default: 0.0)\n\
   --na-st-mpc-rho <f32>        NA-ST-MPC Progressive Hedging non-anticipativity penalty weight (default: 0.0)\n\
   --quantal-eps-pool <f32>     Root Quantal eps-Pooling EV tolerance for finalist sampling (default: 0.0)\n\
@@ -163,6 +167,16 @@ pub fn apply_search_flag(
             cfg.opp_burst_tilt = raw
                 .parse::<f32>()
                 .map_err(|_| format!("invalid {flag}: `{raw}`"))?;
+            Ok(true)
+        }
+        "--opp-tech-floor" => {
+            let raw = val.ok_or_else(|| format!("missing value for {flag}"))?;
+            let v = raw
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("invalid {flag}: `{raw}`"))?;
+            cfg.opp_tech_floor = v.clamp(0.0, 0.25);
             Ok(true)
         }
         "--dro-beta" => {

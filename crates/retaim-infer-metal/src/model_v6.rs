@@ -4,7 +4,7 @@
 // End-to-end native Apple Silicon Metal forward pass for `RetaimNet` v6.0-final
 // (`Alt-A1-Fixed + Qwen Gate + ReLU²/SwiGLU + 5-bank pointer + p_win + belief + oracle`).
 //
-// Executes an entire batch (`B = 1..=64`) inside a SINGLE `MTLCommandBuffer` using a
+// Executes an entire batch (`B = 1..=128`) inside a SINGLE `MTLCommandBuffer` using a
 // persistent bump-allocated Unified Memory `SharedArena` (zero per-call buffer allocations).
 
 use std::cell::RefCell;
@@ -32,7 +32,7 @@ use crate::weights::{CheckpointMetadata, MappedCheckpoint, MetalWeightStore, Wei
 
 /// Maximum batch size executed in a single Metal command buffer.
 /// Larger batches are transparently chunked into sub-batches of at most `MAX_METAL_BATCH`.
-pub const MAX_METAL_BATCH: usize = 64;
+pub const MAX_METAL_BATCH: usize = 128;
 
 pub(crate) const EMB_DIM: usize = 32;
 pub(crate) const PTR_DIM: usize = 32;

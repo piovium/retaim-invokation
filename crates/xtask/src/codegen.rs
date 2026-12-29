@@ -483,6 +483,20 @@ fn render_rust_cli(spec: &ModelSpec) -> String {
                     f.flag
                 ));
             }
+            "f32" if f.field == "opp_tech_floor" => {
+                s.push_str(&format!(
+                    "        \"{}\" => {{\n            \
+                     let raw = val.ok_or_else(|| format!(\"missing value for {{flag}}\"))?;\n            \
+                     let v = raw\n                \
+                         .parse::<f32>()\n                \
+                         .ok()\n                \
+                         .filter(|v| v.is_finite())\n                \
+                         .ok_or_else(|| format!(\"invalid {{flag}}: `{{raw}}`\"))?;\n            \
+                     cfg.opp_tech_floor = v.clamp(0.0, 0.25);\n            \
+                     Ok(true)\n        }}\n",
+                    f.flag
+                ));
+            }
             "f32" => {
                 s.push_str(&format!(
                     "        \"{}\" => {{\n            \

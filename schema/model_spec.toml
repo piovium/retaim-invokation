@@ -148,6 +148,12 @@ ty = "f32"
 help = "Posterior tilt for unseen burst-staple cards (default: 0.0)"
 
 [[search_flags]]
+flag = "--opp-tech-floor"
+field = "opp_tech_floor"
+ty = "f32"
+help = "Archetype-blind Dirichlet tech-swap prior floor on exact-team draws in [0.0, 0.25] (default: 0.0)"
+
+[[search_flags]]
 flag = "--dro-beta"
 field = "dro_beta"
 ty = "f32"

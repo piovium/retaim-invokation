@@ -1611,7 +1611,11 @@ fn gpu_batch_bucket_selector_uses_finer_buckets() {
         (48, 48),
         (49, 64),
         (64, 64),
-        (65, 65),
+        (65, 96),
+        (96, 96),
+        (97, 128),
+        (128, 128),
+        (129, 129),
     ];
     for (input, expected) in cases {
         assert_eq!(
@@ -2301,71 +2305,289 @@ fn defensive_opp_lethal_guard_uses_depth3_budget() {
 
 #[test]
 fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
-    // Default mode ALSO suppresses early_high_conf under high inter-world variance (> 0.28),
-    // while still permitting moderate/unavailable variance and true early_blowout.
+    let mk = |diff_std: f32, n_shared: u32| -> PairedCrnStats {
+        PairedCrnStats {
+            diff_std,
+            std_a: diff_std,
+            std_b: diff_std,
+            n_shared,
+        }
+    };
+    // Default mode suppresses early_high_conf under high inter-world variance (> 0.28),
+    // while permitting moderate/unavailable variance and LCB-verified early_blowout.
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.50), false),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.50, 16)),
+            false,
+            true,
+            false
+        ),
         None
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.87), false),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.87, 16)),
+            false,
+            true,
+            false
+        ),
         None
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.20), false),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.20, 32)),
+            false,
+            true,
+            false
+        ),
         Some("early_high_conf")
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, false),
+        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, false, true, false),
         Some("early_high_conf")
     );
     assert_eq!(
-        adaptive_early_stop_reason(96, 96, 0.23, 0.50, true, Some(0.05), false),
+        adaptive_early_stop_reason(
+            96,
+            96,
+            0.23,
+            0.50,
+            true,
+            Some(mk(0.05, 16)),
+            false,
+            true,
+            false
+        ),
+        None
+    );
+    // Clean blowout (diff_std=0.30, n=16 -> LCB = 0.45 - 2.58*0.30/4 = 0.2565 > 0.20) passes.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.30, 16)),
+            false,
+            true,
+            false
+        ),
+        Some("early_blowout")
+    );
+    // Noisy blowout (diff_std=0.70, n=16 -> LCB = 0.45 - 2.58*0.70/4 = -0.0015 <= 0.20) blocked.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.70, 16)),
+            false,
+            true,
+            false
+        ),
+        None
+    );
+    // Def-penalized leader NEVER early-stops on any branch.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.90,
+            0.99,
+            true,
+            Some(mk(0.05, 32)),
+            true,
+            true,
+            true
+        ),
+        None
+    );
+    // Non-eligible root (`allows_high_conf = false`, e.g. InitActives/Mulligan) blocks early_high_conf
+    // while still permitting early_low_var / early_blowout.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.20, 32)),
+            false,
+            false,
+            false
+        ),
         None
     );
     assert_eq!(
-        adaptive_early_stop_reason(256, 256, 0.45, 0.30, false, Some(0.50), false),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.23,
+            0.60,
+            true,
+            Some(mk(0.11, 32)),
+            false,
+            false,
+            true
+        ),
+        Some("early_low_var")
+    );
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.30, 16)),
+            false,
+            false,
+            true
+        ),
         Some("early_blowout")
     );
 
     // Adaptive mode suppresses early_high_conf under high inter-world variance (> 0.28).
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.29), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.29, 32)),
+            false,
+            true,
+            true
+        ),
         None
     );
     // Still allows early_high_conf when variance is moderate or unavailable.
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(0.20), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(mk(0.20, 32)),
+            false,
+            true,
+            true
+        ),
         Some("early_high_conf")
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, true),
+        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, None, false, true, true),
         Some("early_high_conf")
     );
 
     // Adaptive mode triggers early_low_var when paired-CRN diff std < 0.12, visits >= 128,
-    // q_gap > 0.22, and top-prior agrees (aligned with intra-phase `cand_done >= 128` gate).
+    // q_gap > 0.22, lcb_gap > 0.14, and top-prior agrees.
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.23, 0.60, true, Some(0.11), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.23,
+            0.60,
+            true,
+            Some(mk(0.11, 32)),
+            false,
+            true,
+            true
+        ),
         Some("early_low_var")
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.23, 0.60, false, Some(0.11), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.23,
+            0.60,
+            false,
+            Some(mk(0.11, 32)),
+            false,
+            true,
+            true
+        ),
         None
     );
     assert_eq!(
-        adaptive_early_stop_reason(127, 128, 0.23, 0.60, true, Some(0.11), true),
+        adaptive_early_stop_reason(
+            127,
+            128,
+            0.23,
+            0.60,
+            true,
+            Some(mk(0.11, 32)),
+            false,
+            true,
+            true
+        ),
         None
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.23, 0.60, true, Some(0.12), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.23,
+            0.60,
+            true,
+            Some(mk(0.12, 32)),
+            false,
+            true,
+            true
+        ),
         None
     );
 
-    // Blowout overrides high inter-world variance.
+    // Clean blowout overrides moderate-high inter-world variance (0.35 @ K=32 -> LCB = 0.29 > 0.20).
     assert_eq!(
-        adaptive_early_stop_reason(256, 256, 0.45, 0.30, false, Some(0.50), true),
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.35, 32)),
+            false,
+            true,
+            true
+        ),
         Some("early_blowout")
+    );
+    // Non-finite diff_std fails closed.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.90,
+            0.99,
+            true,
+            Some(mk(f32::NAN, 32)),
+            false,
+            true,
+            true
+        ),
+        None
     );
 }
 
@@ -2380,10 +2602,24 @@ fn paired_crn_diff_std_ignores_action_gap_and_detects_disagreement() {
         sum[p] = 0.9;
         sum[k + p] = -0.9;
     }
-    let std_const = paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
-    assert!(std_const < 1e-6, "expected ~0.0, got {std_const}");
+    let st_const = paired_crn_stats(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
+    assert!(
+        st_const.diff_std < 1e-6,
+        "expected ~0.0, got {}",
+        st_const.diff_std
+    );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 1.80, 0.95, true, Some(std_const), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            1.80,
+            0.95,
+            true,
+            Some(st_const),
+            false,
+            true,
+            true
+        ),
         Some("early_high_conf")
     );
 
@@ -2392,19 +2628,30 @@ fn paired_crn_diff_std_ignores_action_gap_and_detects_disagreement() {
         sum[p] = -0.9;
         sum[k + p] = 0.9;
     }
-    let std_split = paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
+    let st_split = paired_crn_stats(&sum, &cnt, k, n_edges, 0, 1).expect("8 shared");
     assert!(
-        std_split > 1.5,
-        "expected high disagreement, got {std_split}"
+        st_split.diff_std > 1.5,
+        "expected high disagreement, got {}",
+        st_split.diff_std
     );
     assert_eq!(
-        adaptive_early_stop_reason(128, 128, 0.30, 0.95, true, Some(std_split), true),
+        adaptive_early_stop_reason(
+            128,
+            128,
+            0.30,
+            0.95,
+            true,
+            Some(st_split),
+            false,
+            true,
+            true
+        ),
         None
     );
 
     // Fewer than 6 shared particles -> None.
     cnt[5..k].fill(0);
-    assert!(paired_crn_diff_std(&sum, &cnt, k, n_edges, 0, 1).is_none());
+    assert!(paired_crn_stats(&sum, &cnt, k, n_edges, 0, 1).is_none());
 }
 
 #[test]
@@ -4202,6 +4449,16 @@ fn quantal_eps_pool_bounds_ev_loss_and_is_deterministic() {
     // Tight eps (0.01) excludes action 4 (gap = 0.02 > 0.01) -> only 1 eligible -> None.
     assert_eq!(
         select_quantal_eps_pool_action(&finalists, 0.01, 42, 999),
+        None
+    );
+
+    // A 1-visit fluke with q=1.0 must never beat/enter the pool alongside a 100-visit finalist.
+    let fluke = [(3usize, 1.00f32, 1u32), (4usize, 0.98f32, 100u32)];
+    assert_eq!(select_quantal_eps_pool_action(&fluke, 0.05, 42, 999), None);
+    // Low-visit finalist below max_v / 8 (= 12) is also excluded.
+    let under_ratio = [(3usize, 1.00f32, 11u32), (4usize, 0.98f32, 100u32)];
+    assert_eq!(
+        select_quantal_eps_pool_action(&under_ratio, 0.05, 42, 999),
         None
     );
 
@@ -8107,4 +8364,268 @@ fn schema_version_10_dispatches_v10_encoder_and_priv96() {
     for &len in e10.oracle_priv_lens.borrow().iter() {
         assert_eq!(len, retaim_core::encoder_v10::V10_PRIVILEGED_DIM);
     }
+}
+
+#[test]
+fn root_kind_matrix_isolates_non_action_roots() {
+    let cases = [
+        (
+            WaitingV2::Action { who: 0 },
+            RootKind::Action,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            0.006,
+            false,
+        ),
+        (
+            WaitingV2::ChooseActive {
+                who: 0,
+                is_init: true,
+            },
+            RootKind::InitActives,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            0.010,
+            true,
+        ),
+        (
+            WaitingV2::ChooseActive {
+                who: 0,
+                is_init: false,
+            },
+            RootKind::DeathSwitch,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            0.006,
+            false,
+        ),
+        (
+            WaitingV2::SelectCard {
+                who: 0,
+                candidates: [0; 5],
+                count: 3,
+                kind: 0,
+            },
+            RootKind::SelectCard,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            0.006,
+            false,
+        ),
+        (
+            WaitingV2::SelectOption { who: 0, count: 3 },
+            RootKind::SelectOption,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            0.006,
+            false,
+        ),
+        (
+            WaitingV2::SwitchHands { who: 0 },
+            RootKind::Mulligan,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0.022,
+            true,
+        ),
+        (
+            WaitingV2::RerollDice {
+                who: 0,
+                remaining: 2,
+            },
+            RootKind::Reroll,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            0.022,
+            true,
+        ),
+    ];
+    for (
+        w,
+        exp_kind,
+        stoch,
+        nucleus,
+        ood,
+        hv,
+        dg,
+        ldfs,
+        voi,
+        sib,
+        hc,
+        qep,
+        carry,
+        exit_ok,
+        pfloor,
+        resample,
+    ) in cases
+    {
+        let rk = RootKind::from_waiting(w);
+        assert_eq!(rk, exp_kind);
+        assert_eq!(rk.is_stochastic_root(), stoch);
+        assert_eq!(rk.allows_nucleus_pruning(), nucleus);
+        assert_eq!(rk.allows_ood_tail(), ood);
+        assert_eq!(rk.allows_high_var_penalty(), hv);
+        assert_eq!(rk.allows_def_guard(), dg);
+        assert_eq!(rk.allows_lethal_dfs(), ldfs);
+        assert_eq!(rk.allows_voi_probe_commit(), voi);
+        assert_eq!(rk.allows_sibling_tie_stop(), sib);
+        assert_eq!(rk.allows_high_conf_stop(), hc);
+        assert_eq!(rk.allows_quantal_eps_pool(), qep);
+        assert_eq!(rk.allows_particle_carryover(), carry);
+        assert_eq!(rk.is_exit_policy_valid_root(), exit_ok);
+        assert!((rk.prior_floor() - pfloor).abs() < 1e-6);
+        assert_eq!(rk.resamples_rng(), resample);
+    }
+    assert_eq!(RootKind::Mulligan.budget_cap(4096), 1024);
+    assert_eq!(RootKind::Reroll.budget_cap(4096), 1024);
+    assert_eq!(RootKind::InitActives.budget_cap(4096), 1536);
+    assert_eq!(RootKind::DeathSwitch.budget_cap(4096), 1536);
+    assert_eq!(RootKind::SelectCard.budget_cap(4096), 2048);
+    assert_eq!(RootKind::SelectOption.budget_cap(4096), 2048);
+    assert_eq!(RootKind::Action.budget_cap(4096), 4096);
+}
+
+#[test]
+fn challenger_attributed_std_fixes_high_var_anchor_inversion() {
+    // Safe challenger (std_a = 0.08) vs high-variance 332044 anchor (std_b = 0.55): zero penalty!
+    let safe_vs_gamble = challenger_attributed_std(PairedCrnStats {
+        diff_std: 0.55,
+        std_a: 0.08,
+        std_b: 0.55,
+        n_shared: 16,
+    });
+    assert!(
+        safe_vs_gamble < 0.01,
+        "expected safe challenger attribution ~0, got {safe_vs_gamble}"
+    );
+    assert_eq!(
+        high_var_prior_penalty(-6.0, Some(safe_vs_gamble), false),
+        0.0
+    );
+
+    // Noisy 332044 challenger (std_a = 0.55) vs safe anchor (std_b = 0.08): full skepticism preserved!
+    let gamble_vs_safe = challenger_attributed_std(PairedCrnStats {
+        diff_std: 0.55,
+        std_a: 0.55,
+        std_b: 0.08,
+        n_shared: 16,
+    });
+    assert!(
+        gamble_vs_safe > 0.50,
+        "expected gamble challenger attribution >0.50, got {gamble_vs_safe}"
+    );
+    assert!(high_var_prior_penalty(-9.2, Some(gamble_vs_safe), false) < -0.20);
+
+    // Correlated board uncertainty (both 0.50, diff_std = 0.05): CRN invariance preserved!
+    let correlated = challenger_attributed_std(PairedCrnStats {
+        diff_std: 0.05,
+        std_a: 0.50,
+        std_b: 0.50,
+        n_shared: 16,
+    });
+    assert!((correlated - 0.05).abs() < 1e-4);
+    assert_eq!(high_var_prior_penalty(-9.2, Some(correlated), false), 0.0);
+}
+
+#[test]
+fn match_eval_cache_recency_eviction_keeps_hot_entries_without_cliff() {
+    let mut cache = MatchEvalCache::with_capacity(MATCH_EVAL_CACHE_CAP);
+    let lp = [0.0f32; ACTION_SPACE_SIZE];
+    for k in 0..MATCH_EVAL_CACHE_CAP as u64 {
+        cache.insert(k, (lp, k as f32));
+    }
+    assert_eq!(cache.len(), MATCH_EVAL_CACHE_CAP);
+    // Touch key 0 via `&self` `get` right before eviction trigger so it is the hottest entry.
+    assert!(cache.get(&0).is_some());
+    // Insert one more key -> evicts ~25% oldest, keeping ~75% (no full-clear cliff!).
+    cache.insert(MATCH_EVAL_CACHE_CAP as u64, (lp, -1.0));
+    let expected_post = (MATCH_EVAL_CACHE_CAP * 3) / 4 + 1;
+    assert_eq!(
+        cache.len(),
+        expected_post,
+        "expected non-cliff 75% retention + new key ({expected_post}), got {}",
+        cache.len()
+    );
+    assert!(
+        cache.get(&0).is_some(),
+        "hot key 0 touched via get(&self) must survive eviction"
+    );
+    assert!(
+        cache.get(&(MATCH_EVAL_CACHE_CAP as u64)).is_some(),
+        "newly inserted key must be present"
+    );
+    assert!(
+        cache.get(&1).is_none(),
+        "oldest untouched key 1 must be evicted"
+    );
 }

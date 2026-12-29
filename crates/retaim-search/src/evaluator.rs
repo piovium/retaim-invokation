@@ -37,7 +37,7 @@ pub const LEAVES_STRIDE: usize = ACTION_SPACE_SIZE + 1;
 /// Stride of each row returned by [`SearchEvaluator::eval_leaves_with_oracle`].
 pub const LEAVES_ORACLE_STRIDE: usize = ACTION_SPACE_SIZE + 2;
 
-/// Smallest pre-warmed GPU batch bucket >= `bsz` (matches `[1, 8, 16, 24, 32, 48, 64]`).
+/// Smallest pre-warmed GPU batch bucket >= `bsz` (matches `[1, 8, 16, 24, 32, 48, 64, 96, 128]`).
 #[inline]
 pub const fn eval_batch_bucket_gpu(bsz: usize) -> usize {
     if bsz <= 1 {
@@ -54,6 +54,10 @@ pub const fn eval_batch_bucket_gpu(bsz: usize) -> usize {
         48
     } else if bsz <= 64 {
         64
+    } else if bsz <= 96 {
+        96
+    } else if bsz <= 128 {
+        128
     } else {
         bsz
     }

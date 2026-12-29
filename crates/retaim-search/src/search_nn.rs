@@ -14,6 +14,7 @@
 // - Hard `Instant` deadline bounding compatible with live `SSERpc.timer` + finer GPU buckets `[8, 16, 24, 32, 48, 64]`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use half::f16;
@@ -53,21 +54,50 @@ use crate::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, 
 
 const FPU_REDUCTION: f32 = 0.25;
 const DEFAULT_MAX_CONSIDERED_ACTIONS: usize = 8;
-const MAX_WAVE_LEAVES: usize = 64;
-/// Maximum entries kept in a match-scoped stateless `MatchEvalCache` (~4.3 MB/room in FP16).
-pub const MATCH_EVAL_CACHE_CAP: usize = 16_384;
+const MAX_WAVE_LEAVES: usize = 128;
+/// Maximum entries kept in a match-scoped stateless `MatchEvalCache`
+/// (`<= 7/8 * 65_536` hashbrown buckets ≈ `165–173 MiB` across 10 rooms, avoiding the `131_072` cliff).
+pub const MATCH_EVAL_CACHE_CAP: usize = 57_344;
+
+struct EvalCacheEntry {
+    lp16: [f16; ACTION_SPACE_SIZE],
+    v: f32,
+    last_seen: AtomicU32,
+}
+
+impl Clone for EvalCacheEntry {
+    fn clone(&self) -> Self {
+        Self {
+            lp16: self.lp16,
+            v: self.v,
+            last_seen: AtomicU32::new(self.last_seen.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+impl std::fmt::Debug for EvalCacheEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvalCacheEntry")
+            .field("v", &self.v)
+            .field("last_seen", &self.last_seen.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
 
 /// Match-scoped bounded evaluation cache storing strictly stateless `(obs+mask+r0) -> (log_probs_f16, v_pub)`.
+/// Uses non-cliff recency-based 25% eviction while preserving `&self` on [`Self::get`].
 /// NEVER stores `particles` or `SoTree` state; safe to reuse across RPCs under immutable weights.
 #[derive(Clone, Debug, Default)]
 pub struct MatchEvalCache {
-    map: HashMap<u64, ([f16; ACTION_SPACE_SIZE], f32)>,
+    map: HashMap<u64, EvalCacheEntry>,
+    clock: u32,
 }
 
 impl MatchEvalCache {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             map: HashMap::with_capacity(cap.min(MATCH_EVAL_CACHE_CAP)),
+            clock: 0,
         }
     }
 
@@ -84,28 +114,63 @@ impl MatchEvalCache {
     #[inline]
     pub fn clear(&mut self) {
         self.map.clear();
+        self.clock = 0;
     }
 
     #[inline]
     pub fn get(&self, key: &u64) -> Option<([f32; ACTION_SPACE_SIZE], f32)> {
-        let (lp16, v) = self.map.get(key)?;
+        let entry = self.map.get(key)?;
+        if entry.last_seen.load(Ordering::Relaxed) != self.clock {
+            entry.last_seen.store(self.clock, Ordering::Relaxed);
+        }
         let mut lp = [0.0f32; ACTION_SPACE_SIZE];
-        for (dst, &src) in lp.iter_mut().zip(lp16.iter()) {
+        for (dst, &src) in lp.iter_mut().zip(entry.lp16.iter()) {
             *dst = src.to_f32();
         }
-        Some((lp, *v))
+        Some((lp, entry.v))
     }
 
     #[inline]
     pub fn insert(&mut self, key: u64, val: ([f32; ACTION_SPACE_SIZE], f32)) {
+        self.clock = self.clock.wrapping_add(1);
         if self.map.len() >= MATCH_EVAL_CACHE_CAP && !self.map.contains_key(&key) {
-            self.map.clear();
+            let target_keep = (MATCH_EVAL_CACHE_CAP * 3) / 4;
+            let now = self.clock;
+            let mut ages: Vec<u32> = self
+                .map
+                .values()
+                .map(|e| now.wrapping_sub(e.last_seen.load(Ordering::Relaxed)))
+                .collect();
+            if ages.len() > target_keep {
+                let (_, cutoff, _) = ages.select_nth_unstable(target_keep);
+                let cutoff_age = *cutoff;
+                let strictly_younger = ages.iter().filter(|&&a| a < cutoff_age).count();
+                let mut tie_budget = target_keep.saturating_sub(strictly_younger);
+                self.map.retain(|_, e| {
+                    let age = now.wrapping_sub(e.last_seen.load(Ordering::Relaxed));
+                    if age < cutoff_age {
+                        true
+                    } else if age == cutoff_age && tie_budget > 0 {
+                        tie_budget -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
         }
         let mut lp16 = [f16::ZERO; ACTION_SPACE_SIZE];
         for (dst, &src) in lp16.iter_mut().zip(val.0.iter()) {
             *dst = f16::from_f32(src);
         }
-        self.map.insert(key, (lp16, val.1));
+        self.map.insert(
+            key,
+            EvalCacheEntry {
+                lp16,
+                v: val.1,
+                last_seen: AtomicU32::new(self.clock),
+            },
+        );
     }
 }
 
@@ -528,6 +593,8 @@ pub struct BeliefSearchConfig {
     pub root_min_keep: usize,
     /// Opt-in posterior tilt favoring unseen burst-staple cards (`0.0` = disabled, clamped to `[0.0, 3.0]`).
     pub opp_burst_tilt: f32,
+    /// Opt-in archetype-blind Dirichlet tech-swap prior floor on exact-team draws (`0.0` = disabled, clamped to `[0.0, 0.25]`).
+    pub opp_tech_floor: f32,
     /// Opt-in dynamic early-stopping based on paired-CRN inter-world Q-diff variance.
     pub adaptive_budget: bool,
     /// Opt-in tempered Belief Head `[32..64]` hand-vs-pile ordering inside template sampling.
@@ -600,6 +667,7 @@ impl Default for BeliefSearchConfig {
             ood_tail_threshold: DEFAULT_OOD_TAIL_THRESHOLD,
             root_min_keep: 2,
             opp_burst_tilt: 0.0,
+            opp_tech_floor: 0.0,
             adaptive_budget: false,
             belief_hand_order: false,
             weight_opp_templates: false,
@@ -924,6 +992,201 @@ impl SemanticMoveKey {
                 }
             }
             _ => Self::pack(7, action_idx as u16, 7, 0),
+        }
+    }
+}
+
+/// Exhaustive root decision kind isolating Action-root heuristics from non-Action roots
+/// (protects `DeathSwitch`, `SelectCard`, `SelectOption`, `InitActives`, `Mulligan`, and `Reroll`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootKind {
+    Action,
+    InitActives,
+    DeathSwitch,
+    SelectCard,
+    SelectOption,
+    Mulligan,
+    Reroll,
+}
+
+#[deny(clippy::wildcard_enum_match_arm)]
+impl RootKind {
+    #[inline]
+    const fn from_waiting(w: WaitingV2) -> Self {
+        match w {
+            WaitingV2::Action { .. } | WaitingV2::GameOver => Self::Action,
+            WaitingV2::ChooseActive { is_init: true, .. } => Self::InitActives,
+            WaitingV2::ChooseActive { is_init: false, .. } => Self::DeathSwitch,
+            WaitingV2::SelectCard { .. } => Self::SelectCard,
+            WaitingV2::SelectOption { .. } => Self::SelectOption,
+            WaitingV2::SwitchHands { .. } => Self::Mulligan,
+            WaitingV2::RerollDice { .. } => Self::Reroll,
+        }
+    }
+
+    #[inline]
+    const fn is_stochastic_root(self) -> bool {
+        match self {
+            Self::Mulligan | Self::Reroll => true,
+            Self::Action
+            | Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_nucleus_pruning(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_ood_tail(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_high_var_penalty(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_def_guard(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_lethal_dfs(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_voi_probe_commit(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_sibling_tie_stop(self) -> bool {
+        match self {
+            Self::Action => true,
+            Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption
+            | Self::Mulligan
+            | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_high_conf_stop(self) -> bool {
+        match self {
+            Self::Action | Self::DeathSwitch | Self::SelectCard | Self::SelectOption => true,
+            Self::InitActives | Self::Mulligan | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_quantal_eps_pool(self) -> bool {
+        match self {
+            Self::Action
+            | Self::InitActives
+            | Self::DeathSwitch
+            | Self::SelectCard
+            | Self::SelectOption => true,
+            Self::Mulligan | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn allows_particle_carryover(self) -> bool {
+        match self {
+            Self::Action | Self::DeathSwitch | Self::SelectCard | Self::SelectOption => true,
+            Self::InitActives | Self::Mulligan | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn is_exit_policy_valid_root(self) -> bool {
+        match self {
+            Self::Action | Self::DeathSwitch | Self::SelectCard | Self::SelectOption => true,
+            Self::InitActives | Self::Mulligan | Self::Reroll => false,
+        }
+    }
+
+    #[inline]
+    const fn prior_floor(self) -> f32 {
+        match self {
+            Self::Mulligan | Self::Reroll => 0.022,
+            Self::InitActives => 0.010,
+            Self::Action | Self::DeathSwitch | Self::SelectCard | Self::SelectOption => 0.006,
+        }
+    }
+
+    #[inline]
+    fn budget_cap(self, raw_budget: usize) -> usize {
+        match self {
+            Self::Mulligan | Self::Reroll => raw_budget.min(1024),
+            Self::InitActives | Self::DeathSwitch => raw_budget.min(1536),
+            Self::SelectCard | Self::SelectOption => raw_budget.min(2048),
+            Self::Action => raw_budget,
+        }
+    }
+
+    #[inline]
+    const fn resamples_rng(self) -> bool {
+        match self {
+            Self::InitActives | Self::Mulligan | Self::Reroll => true,
+            Self::Action | Self::DeathSwitch | Self::SelectCard | Self::SelectOption => false,
         }
     }
 }
@@ -2408,6 +2671,7 @@ impl OppLegalCardPool {
             observer,
             evidence,
             opp_burst_tilt,
+            0.0,
             false,
             0.0,
             None,
@@ -2423,6 +2687,7 @@ impl OppLegalCardPool {
         observer: u8,
         evidence: Option<&OppDeckEvidence>,
         opp_burst_tilt: f32,
+        opp_tech_floor: f32,
         weight_opp_templates: bool,
         mps_prior_weight: f32,
         mps_prior_path: Option<&str>,
@@ -2542,7 +2807,8 @@ impl OppLegalCardPool {
                 opp_burst_tilt,
                 weight_opp_templates,
                 forensic_lr,
-            );
+            )
+            .with_tech_floor(opp_tech_floor);
         let clamped_mps_w = if mps_prior_weight.is_finite() {
             mps_prior_weight.clamp(0.0, 1.0)
         } else {
@@ -3622,9 +3888,10 @@ pub(crate) fn compute_sde_erm_finalist_penalties(
     pens
 }
 
-/// Root Quantal `ε`-Pooling: among visited finalists (`visits > 0`) within `best_q - eps`,
-/// deterministically sample one action using quantal weights `exp((q - best_q) / (eps * 0.5))`
-/// keyed by `(seed, root_state_hash)`. Returns `None` when disabled or `< 2` finalists qualify.
+/// Root Quantal `ε`-Pooling: among visited finalists (`v >= max(max_v / 8, 8)`) within
+/// `best_q - eps`, deterministically sample one action using quantal weights
+/// `exp((q - best_q) / (eps * 0.5))` keyed by `(seed, root_state_hash)`.
+/// Returns `None` when disabled or `< 2` finalists qualify.
 pub(crate) fn select_quantal_eps_pool_action(
     finalists: &[(usize, f32, u32)],
     quantal_eps_pool: f32,
@@ -3634,11 +3901,13 @@ pub(crate) fn select_quantal_eps_pool_action(
     if !quantal_eps_pool.is_finite() || quantal_eps_pool <= 0.0 || finalists.len() < 2 {
         return None;
     }
+    let max_v = finalists.iter().map(|&(_, _, v)| v).max().unwrap_or(0);
+    let min_v = (max_v / 8).max(8);
     let mut visited: [(usize, f32); MAX_SEMANTIC_EDGES] = [(0, 0.0); MAX_SEMANTIC_EDGES];
     let mut n_vis = 0usize;
     let mut best_q = f32::NEG_INFINITY;
     for &(a, q, v) in finalists {
-        if v > 0 && q.is_finite() && n_vis < MAX_SEMANTIC_EDGES {
+        if v >= min_v && q.is_finite() && n_vis < MAX_SEMANTIC_EDGES {
             visited[n_vis] = (a, q);
             n_vis += 1;
             if q > best_q {
@@ -3689,56 +3958,111 @@ pub(crate) fn select_quantal_eps_pool_action(
     Some(pool[n_pool - 1])
 }
 
-fn paired_crn_diff_std(
+#[derive(Clone, Copy, Debug)]
+struct PairedCrnStats {
+    diff_std: f32,
+    std_a: f32,
+    std_b: f32,
+    n_shared: u32,
+}
+
+fn paired_crn_stats(
     pq_sum: &[f64],
     pq_cnt: &[u32],
     k_particles: usize,
     n_root_edges: usize,
     ei_a: usize,
     ei_b: usize,
-) -> Option<f32> {
+) -> Option<PairedCrnStats> {
     if k_particles == 0 || ei_a >= n_root_edges || ei_b >= n_root_edges || ei_a == ei_b {
         return None;
     }
     let off_a = ei_a * k_particles;
     let off_b = ei_b * k_particles;
     let mut n = 0u32;
-    let mut mean = 0.0f64;
-    let mut m2 = 0.0f64;
+    let mut mean_d = 0.0f64;
+    let mut m2_d = 0.0f64;
+    let mut mean_a = 0.0f64;
+    let mut m2_a = 0.0f64;
+    let mut mean_b = 0.0f64;
+    let mut m2_b = 0.0f64;
     for p in 0..k_particles {
         let ca = pq_cnt[off_a + p];
         let cb = pq_cnt[off_b + p];
         if ca == 0 || cb == 0 {
             continue;
         }
-        let d = pq_sum[off_a + p] / (ca as f64) - pq_sum[off_b + p] / (cb as f64);
+        let qa = pq_sum[off_a + p] / (ca as f64);
+        let qb = pq_sum[off_b + p] / (cb as f64);
+        let d = qa - qb;
         n += 1;
-        let delta = d - mean;
-        mean += delta / (n as f64);
-        m2 += delta * (d - mean);
+        let nf = n as f64;
+        let dd = d - mean_d;
+        mean_d += dd / nf;
+        m2_d += dd * (d - mean_d);
+        let da = qa - mean_a;
+        mean_a += da / nf;
+        m2_a += da * (qa - mean_a);
+        let db = qb - mean_b;
+        mean_b += db / nf;
+        m2_b += db * (qb - mean_b);
     }
-    (n >= 6).then(|| (m2 / (n as f64)).max(0.0).sqrt() as f32)
+    (n >= 6).then(|| {
+        let inv = 1.0 / (n as f64);
+        PairedCrnStats {
+            diff_std: (m2_d * inv).max(0.0).sqrt() as f32,
+            std_a: (m2_a * inv).max(0.0).sqrt() as f32,
+            std_b: (m2_b * inv).max(0.0).sqrt() as f32,
+            n_shared: n,
+        }
+    })
+}
+
+/// Challenger-attributed variance against a high-prior anchor so a high-variance anchor gamble
+/// (e.g. `332044` hand swap) never penalizes a deterministic lower-variance challenger.
+#[inline]
+fn challenger_attributed_std(stats: PairedCrnStats) -> f32 {
+    let va = stats.std_a * stats.std_a;
+    let vb = stats.std_b * stats.std_b;
+    let share = ((2.0 * va) / (va + vb + 1e-6)).clamp(0.0, 1.0);
+    stats.diff_std.min(stats.std_a) * share
 }
 
 /// Decide whether to trigger an early stop during Sequential Halving.
-/// Always suppresses `early_high_conf` when paired-CRN inter-world disagreement is high
-/// (`std > 0.28`), even when `adaptive_budget` is `false`. When `adaptive_budget` is `true`,
-/// additionally allows `early_low_var` under low variance (`std < 0.12`, requiring `>= 128` visits).
+/// Always blocks when the raw-Q leader is `def_penalized`, enforces Paired-CRN 99% LCB bounds on
+/// every branch (including `early_blowout`), and restricts `early_high_conf` to eligible roots.
+#[allow(clippy::too_many_arguments)]
 fn adaptive_early_stop_reason(
     best_v: u32,
     second_v: u32,
     q_gap: f32,
     p_max: f32,
     best_matches_top_prior: bool,
-    cur_paired_q_std: Option<f32>,
+    cur_paired_crn: Option<PairedCrnStats>,
+    best_def_penalized: bool,
+    allows_high_conf: bool,
     adaptive_budget: bool,
 ) -> Option<&'static str> {
-    let high_var = cur_paired_q_std.is_some_and(|s| !s.is_finite() || s > 0.28);
-    let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40;
-    let high_conf = !high_var
+    if best_def_penalized || !q_gap.is_finite() || best_v == 0 || second_v == 0 {
+        return None;
+    }
+    let se_crn = if let Some(st) = cur_paired_crn {
+        if !st.diff_std.is_finite() || st.n_shared < 6 {
+            return None;
+        }
+        st.diff_std / (st.n_shared as f32).sqrt()
+    } else {
+        0.5 / (best_v.min(second_v) as f32).sqrt()
+    };
+    let lcb_gap = q_gap - 2.58 * se_crn;
+    let high_var = cur_paired_crn.is_some_and(|st| !st.diff_std.is_finite() || st.diff_std > 0.28);
+    let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40 && lcb_gap > 0.20;
+    let high_conf = allows_high_conf
+        && !high_var
         && best_v >= 128
         && second_v >= 128
         && q_gap > 0.25
+        && lcb_gap > 0.12
         && p_max > 0.92
         && best_matches_top_prior;
     if !adaptive_budget {
@@ -3750,9 +4074,13 @@ fn adaptive_early_stop_reason(
             None
         };
     }
-    let low_var = cur_paired_q_std.is_some_and(|s| s < 0.12);
-    let early_low_var =
-        low_var && best_v >= 128 && second_v >= 128 && q_gap > 0.22 && best_matches_top_prior;
+    let low_var = cur_paired_crn.is_some_and(|st| st.diff_std.is_finite() && st.diff_std < 0.12);
+    let early_low_var = low_var
+        && best_v >= 128
+        && second_v >= 128
+        && q_gap > 0.22
+        && lcb_gap > 0.14
+        && best_matches_top_prior;
     if high_conf {
         Some("early_high_conf")
     } else if early_low_var {
@@ -6462,10 +6790,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     }
 
     let observer = game.state.current_actor().unwrap_or(0);
+    let root_kind = RootKind::from_waiting(game.state.waiting);
     // 1. Bounded iterative-deepening lethal DFS (`depth 1..=9`, Dynamic POR + CDCL proof-depth TT, max 1024 nodes, hard 10 ms cap)
     //    covering Tune/Switch reachability, DeclareEnd summon kills (when opp declared end), and ∀ ChooseActive.
     let lethal_depth = cfg.max_lethal_depth.min(LETHAL_DFS_MAX_DEPTH);
-    if lethal_depth > 0
+    if root_kind.allows_lethal_dfs()
+        && lethal_depth > 0
         && let Some((lethal_idx, lethal_sub)) = iterative_deepening_lethal_dfs_bounded_sub(
             reg,
             game,
@@ -6510,21 +6840,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         return (decision, exit);
     }
 
-    let is_mulligan = matches!(game.state.waiting, WaitingV2::SwitchHands { .. });
-    let is_reroll = matches!(game.state.waiting, WaitingV2::RerollDice { .. });
-    let is_init_active = matches!(
-        game.state.waiting,
-        WaitingV2::ChooseActive { is_init: true, .. }
-    );
-    let is_stochastic_root = is_mulligan || is_reroll;
+    let is_stochastic_root = root_kind.is_stochastic_root();
     let k_particles = cfg.num_worlds.clamp(1, MAX_PARTICLES);
     let mut rng = MinStdRng::new(seed.max(1));
 
     // Check particle-only carryover BEFORE building `OppLegalCardPool` so hits skip the
     // posterior + MPS forward-backward sweep completely.
     let carry_eligible = cfg.particle_carryover
-        && !is_stochastic_root
-        && !is_init_active
+        && root_kind.allows_particle_carryover()
         && game.state.phase == PhaseKind::Action;
     let carry_fp = carry_eligible.then(|| {
         compute_carryover_fingerprint(
@@ -6553,6 +6876,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             observer,
             evidence,
             cfg.opp_burst_tilt,
+            cfg.opp_tech_floor,
             cfg.weight_opp_templates,
             cfg.mps_prior_weight,
             cfg.mps_prior_path.as_deref(),
@@ -6583,13 +6907,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     }
 
     let raw_budget = (cfg.num_worlds.max(1) * cfg.sims_per_world.max(1)).max(2);
-    let mut total_budget = if is_stochastic_root {
-        raw_budget.min(1024)
-    } else if is_init_active {
-        raw_budget.min(1536)
-    } else {
-        raw_budget
-    };
+    let mut total_budget = root_kind.budget_cap(raw_budget);
     let _search_room_guard = eval.enter_search_scope();
     let probe_voi_rooms = if cfg.probe_voi {
         eval.active_rooms().max(1)
@@ -6892,13 +7210,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         };
         total_budget = scaled.max(floor).min(total_budget);
     }
-    let prior_floor: f32 = if is_stochastic_root {
-        0.022
-    } else if is_init_active {
-        0.010
-    } else {
-        0.006
-    };
+    let prior_floor: f32 = root_kind.prior_floor();
+    let skip_ood_tail = !root_kind.allows_ood_tail();
     if is_stochastic_root {
         let max_lp = candidates
             .iter()
@@ -6910,9 +7223,17 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             .filter(|&&(_, ei)| edge_root_lp[ei].is_finite() && max_lp.is_finite())
             .map(|&(_, ei)| (edge_root_lp[ei] - max_lp).exp())
             .sum();
-        let min_prob = if is_mulligan { 0.02 } else { 0.025 };
-        let max_m =
-            (if is_mulligan { 4usize } else { 6usize }).min(cfg.max_considered_actions.max(2));
+        let min_prob = if root_kind == RootKind::Mulligan {
+            0.01
+        } else {
+            0.025
+        };
+        let max_m = (if root_kind == RootKind::Mulligan {
+            8usize
+        } else {
+            6usize
+        })
+        .min(cfg.max_considered_actions.max(2));
         let mut filtered: Vec<(usize, usize)> = Vec::with_capacity(max_m);
         for (i, &(a, ei)) in candidates.iter().enumerate() {
             if filtered.len() >= max_m {
@@ -6970,7 +7291,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             });
             return (decision, exit);
         }
-    } else if !is_init_active {
+    } else if root_kind.allows_nucleus_pruning() {
         // Action-root nucleus pruning: keep top-k covering 99% cumulative prob or p >= 0.005,
         // clamped to [root_min_keep.max(2), max_considered_actions].
         let all_candidates = if cfg.structural_safety_floor {
@@ -7053,7 +7374,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     // short-circuits to a 0-sim `def_guard_only` return when the sole survivor is a fast action.
     let n_root_edges = tree.edges.len();
     let mut def_penalized_edges: Vec<bool> = vec![false; n_root_edges];
-    if !cfg.disable_def_guard && !is_stochastic_root && !is_init_active && candidates.len() >= 2 {
+    if !cfg.disable_def_guard && root_kind.allows_def_guard() && candidates.len() >= 2 {
         let cand_subs: Vec<u8> = candidates
             .iter()
             .map(|&(_, ei)| tree.edges[ei].sub_target)
@@ -7150,7 +7471,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         } else {
             -4.0
         };
-        if ood_tail_penalty(root_rel, is_stochastic_root, cfg.ood_tail_threshold) < 0.0 {
+        if ood_tail_penalty(root_rel, skip_ood_tail, cfg.ood_tail_threshold) < 0.0 {
             stats.ood_penalized_cnt = stats.ood_penalized_cnt.saturating_add(1);
         }
     }
@@ -7194,7 +7515,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let mut pq_sum2: Vec<f64> = vec![0.0; n_root_edges * k_particles];
     let mut pq_cnt: Vec<u32> = vec![0u32; n_root_edges * k_particles];
 
-    let num_phases = if is_init_active && candidates.len() <= 3 {
+    let num_phases = if root_kind == RootKind::InitActives && candidates.len() <= 3 {
         1
     } else {
         (candidates.len() as f32).log2().ceil().max(1.0) as usize
@@ -7341,7 +7662,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         // UNCONDITIONALLY overwrites `chosen[opp]` on every particle (both seats!) to eliminate
         // Arena Seat-1 hidden-info leaks where Seat 0's real choice already sat in `ContStack`.
         // Evaluates up to 8 representative particles (`k_eval = k_len.min(8)`) to cut AMX overhead 4x.
-        if is_init_active && cfg.init_actives_marginalize && !fresh.is_empty() {
+        if root_kind == RootKind::InitActives && cfg.init_actives_marginalize && !fresh.is_empty() {
             let opp = (observer ^ 1) & 1;
             let k_len = fresh.len();
             let k_eval = k_len.min(8);
@@ -7461,7 +7782,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     };
     let mut intra_pid_seen: HashSet<(u8, u64)> = HashSet::with_capacity(total_budget.min(2048));
     let root_round = game.state.round;
-    let resample_rng_per_wave = is_stochastic_root || is_init_active;
+    let resample_rng_per_wave = root_kind.resamples_rng();
     let mut particle_cursor = 0usize;
     let mut det_scratch: Vec<GameV2> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut last_finalist_pair: Option<(usize, usize)> = None;
@@ -7629,7 +7950,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         let mut local_rng = MinStdRng::new(task_seed);
                         det.state.rng = RngV2::new_exact(local_rng.next_u32().max(1));
                         det.search_round_rng_salt = None;
-                        if is_mulligan {
+                        if root_kind == RootKind::Mulligan {
                             shuffle_own_pile(det, observer, &mut local_rng);
                         }
                     } else {
@@ -8036,8 +8357,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
             // Probe-Then-Commit VOI fast exit + safe intra-phase early stopping.
             let check_voi = cfg.probe_voi
-                && !is_stochastic_root
-                && !is_init_active
+                && root_kind.allows_voi_probe_commit()
                 && m_cur >= 2
                 && cand_done_after >= 32
                 && (cand_done_after / 32) > (prev_cand_done / 32);
@@ -8076,7 +8396,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     }
                 }
                 let q_gap = best_q - second_q;
-                let cur_paired_q_std = paired_crn_diff_std(
+                let cur_paired_crn = paired_crn_stats(
                     &pq_sum,
                     &pq_cnt,
                     k_particles,
@@ -8084,8 +8404,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     best_ei,
                     second_ei,
                 );
-                let best_not_penalized =
-                    best_ei >= def_penalized_edges.len() || !def_penalized_edges[best_ei];
+                let cur_paired_q_std = cur_paired_crn.map(|s| s.diff_std);
+                let best_def_penalized = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
                 if check_voi
                     && best_v >= (k_particles as u32).saturating_mul(2).max(64)
                     && second_v >= (k_particles as u32).max(32)
@@ -8094,12 +8414,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     && p_max >= 0.96
                     && q_gap >= 0.28
                     && cur_paired_q_std.is_some_and(|s| s < 0.12)
-                    && best_not_penalized
+                    && !best_def_penalized
                 {
                     stats.stop_reason = "voi_probe_commit";
                     break 'phase_loop;
                 }
-                if check_std && !is_stochastic_root && !is_init_active {
+                if check_std && root_kind.allows_sibling_tie_stop() {
                     let sib_gk = tree.edges[best_ei].key.run_occ_group_key();
                     let best_non_sib = candidates
                         .iter()
@@ -8111,7 +8431,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         .max_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(ei, _)| ei);
                     let non_sib_std = best_non_sib.map_or(cur_paired_q_std, |ns_ei| {
-                        paired_crn_diff_std(
+                        paired_crn_stats(
                             &pq_sum,
                             &pq_cnt,
                             k_particles,
@@ -8119,6 +8439,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                             best_ei,
                             ns_ei,
                         )
+                        .map(|s| s.diff_std)
                     });
                     if sibling_tie_early_stop(
                         &candidates,
@@ -8145,7 +8466,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         q_gap,
                         p_max,
                         best_a == top_prior_action,
-                        cur_paired_q_std,
+                        cur_paired_crn,
+                        best_def_penalized,
+                        root_kind.allows_high_conf_stop(),
                         cfg.adaptive_budget,
                     )
                 {
@@ -8205,7 +8528,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 q1,
                 e1.visits,
                 max_visits,
-                is_stochastic_root,
+                skip_ood_tail,
                 prior_floor,
                 ood_threshold,
             );
@@ -8215,7 +8538,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 q2,
                 e2.visits,
                 max_visits,
-                is_stochastic_root,
+                skip_ood_tail,
                 prior_floor,
                 ood_threshold,
             );
@@ -8231,29 +8554,63 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         });
         if candidates.len() >= 2 {
             last_finalist_pair = Some((candidates[0].1, candidates[1].1));
-            if cfg.quantal_eps_pool.is_finite() && cfg.quantal_eps_pool > 0.0 {
+            if root_kind.allows_quantal_eps_pool()
+                && cfg.quantal_eps_pool.is_finite()
+                && cfg.quantal_eps_pool > 0.0
+            {
                 final_phase_candidates.clear();
                 final_phase_candidates.extend_from_slice(&candidates);
             }
         }
         // Live-deadline early stopping before truncating survivors (avoids m=2 -> 1 dead code).
+        // Rank by true raw Q across ALL surviving candidates (not penalized `halving_score`).
         if (deadline.is_some() || cfg.adaptive_budget)
             && total_budget >= 512
             && phase + 1 < num_phases
             && candidates.len() >= 2
         {
-            let (a0, ei0) = candidates[0];
-            let (_a1, ei1) = candidates[1];
-            let e0 = &tree.edges[ei0];
-            let e1 = &tree.edges[ei1];
-            if e0.visits > 0 && e1.visits > 0 {
-                let q0 = e0.value_sum / (e0.visits as f32);
-                let q1 = e1.value_sum / (e1.visits as f32);
-                let q_gap = q0 - q1;
-                let cur_paired_q_std =
-                    paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ei1);
-                if !is_stochastic_root && !is_init_active {
-                    let sib_gk = tree.edges[ei0].key.run_occ_group_key();
+            let mut best_a = candidates[0].0;
+            let mut best_ei = candidates[0].1;
+            let mut best_q = f32::NEG_INFINITY;
+            let mut best_v = 0u32;
+            let mut second_ei = candidates[0].1;
+            let mut second_q = f32::NEG_INFINITY;
+            let mut second_v = 0u32;
+            for &(a, ei) in &candidates {
+                let e = &tree.edges[ei];
+                let q = if e.visits > 0 {
+                    e.value_sum / (e.visits as f32)
+                } else {
+                    f32::NEG_INFINITY
+                };
+                if q > best_q {
+                    second_ei = best_ei;
+                    second_q = best_q;
+                    second_v = best_v;
+                    best_ei = ei;
+                    best_q = q;
+                    best_v = e.visits;
+                    best_a = a;
+                } else if q > second_q {
+                    second_ei = ei;
+                    second_q = q;
+                    second_v = e.visits;
+                }
+            }
+            if best_v > 0 && second_v > 0 {
+                let q_gap = best_q - second_q;
+                let cur_paired_crn = paired_crn_stats(
+                    &pq_sum,
+                    &pq_cnt,
+                    k_particles,
+                    n_root_edges,
+                    best_ei,
+                    second_ei,
+                );
+                let cur_paired_q_std = cur_paired_crn.map(|s| s.diff_std);
+                let best_def_penalized = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
+                if root_kind.allows_sibling_tie_stop() {
+                    let sib_gk = tree.edges[best_ei].key.run_occ_group_key();
                     let best_non_sib = candidates
                         .iter()
                         .filter(|&&(_, ei)| tree.edges[ei].key.run_occ_group_key() != sib_gk)
@@ -8264,19 +8621,27 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         .max_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(ei, _)| ei);
                     let non_sib_std = best_non_sib.map_or(cur_paired_q_std, |ns_ei| {
-                        paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei0, ns_ei)
+                        paired_crn_stats(
+                            &pq_sum,
+                            &pq_cnt,
+                            k_particles,
+                            n_root_edges,
+                            best_ei,
+                            ns_ei,
+                        )
+                        .map(|s| s.diff_std)
                     });
                     if sibling_tie_early_stop(
                         &candidates,
                         &tree,
                         &def_penalized_edges,
                         top_prior_action,
-                        ei0,
-                        ei1,
-                        q0,
-                        q1,
-                        e0.visits,
-                        e1.visits,
+                        best_ei,
+                        second_ei,
+                        best_q,
+                        second_q,
+                        best_v,
+                        second_v,
                         non_sib_std,
                         cfg.adaptive_budget,
                     ) {
@@ -8285,12 +8650,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     }
                 }
                 if let Some(reason) = adaptive_early_stop_reason(
-                    e0.visits,
-                    e1.visits,
+                    best_v,
+                    second_v,
                     q_gap,
                     p_max,
-                    a0 == top_prior_action,
-                    cur_paired_q_std,
+                    best_a == top_prior_action,
+                    cur_paired_crn,
+                    best_def_penalized,
+                    root_kind.allows_high_conf_stop(),
                     cfg.adaptive_budget,
                 ) {
                     stats.stop_reason = reason;
@@ -8322,7 +8689,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             };
             let best_def_pen = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
             let high_var_trim = candidates.len() >= 2
-                && paired_crn_diff_std(
+                && paired_crn_stats(
                     &pq_sum,
                     &pq_cnt,
                     k_particles,
@@ -8330,6 +8697,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     candidates[0].1,
                     candidates[1].1,
                 )
+                .map(|s| s.diff_std)
                 .is_some_and(|s| !s.is_finite() || s > 0.20);
             if best_q0 >= 0.90 && !high_var_trim && !best_def_pen {
                 let rem = total_budget.saturating_sub(sims_used);
@@ -8399,17 +8767,18 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 && edge_root_lp[ei].is_finite()
                 && candidates.len() >= 2
             {
-                let pair_std_vs_anchor =
-                    paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei, anchor_ei);
+                let pair_attr_std =
+                    paired_crn_stats(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei, anchor_ei)
+                        .map(challenger_attributed_std);
                 high_var_prior_penalty(
                     edge_root_lp[ei] - anchor_lp,
-                    pair_std_vs_anchor,
-                    is_stochastic_root || is_init_active,
+                    pair_attr_std,
+                    !root_kind.allows_high_var_penalty(),
                 )
             } else {
                 0.0
             };
-            let ood_tail = ood_tail_penalty(root_rel, is_stochastic_root, ood_threshold);
+            let ood_tail = ood_tail_penalty(root_rel, skip_ood_tail, ood_threshold);
             let lcb_tiebreak = if e.visits > 0 {
                 0.06 / (e.visits as f32).sqrt()
             } else {
@@ -8437,7 +8806,10 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             best_finalist
                 .map(|(a, st, q, _)| (a, st, q))
                 .unwrap_or((first_legal, 0, root_v_pub));
-        if cfg.quantal_eps_pool.is_finite() && cfg.quantal_eps_pool > 0.0 {
+        if root_kind.allows_quantal_eps_pool()
+            && cfg.quantal_eps_pool.is_finite()
+            && cfg.quantal_eps_pool > 0.0
+        {
             let pool_src = if candidates.len() >= 2 {
                 &candidates
             } else {
@@ -8553,9 +8925,9 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         };
         if let Some((ei_a, ei_b)) = pair
             && let Some(s) =
-                paired_crn_diff_std(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei_a, ei_b)
+                paired_crn_stats(&pq_sum, &pq_cnt, k_particles, n_root_edges, ei_a, ei_b)
         {
-            stats.world_q_std = s;
+            stats.world_q_std = s.diff_std;
         }
     }
     // Count visits on unseen opponent edges (`prior_count == 0`).
@@ -8624,7 +8996,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             }
             re_i = e.next_edge;
         }
-        if is_stochastic_root || is_init_active || total_visits == 0 {
+        if !root_kind.is_exit_policy_valid_root() || total_visits == 0 {
             return SearchExitTarget {
                 decision,
                 pi_exit: masked_softmax_bits(&raw_root_lp, root_bits),

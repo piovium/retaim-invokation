@@ -1537,6 +1537,7 @@ struct KothConfig {
     ood_tail_threshold: f32,
     root_min_keep: usize,
     opp_burst_tilt: f32,
+    opp_tech_floor: f32,
     adaptive_budget: bool,
     belief_hand_order: bool,
     weight_opp_templates: bool,
@@ -1583,7 +1584,7 @@ Options:
   --streak-blind-threshold <N> Turn rooms blind-box & keep_forfeit at win streak >= N (default: 6; 0 disables)
   --max-blind-box-rooms <N>    Cap simultaneous blind-box rooms (default: 4; 0 unlimited)
   --keep-forfeit               Keep current deck and streak on instant forfeit (default: swap_forfeit)
-  Search flags (KOTH defaults: worlds=32, sims=128, max-actions=16):
+  Search flags (KOTH defaults: worlds=32, sims=128, max-actions=24):
 {}  --names-json <path>          Path to CHS names.json (default: {DEFAULT_CHS_NAMES_REL})
   --share-id-json <path>       Optional path to share_id.json override
   --forge-decks <path.toml>    Optional TOML pool of AI-forged decks substituted on duplicate-trio swaps (reloaded dynamically)
@@ -1620,7 +1621,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         runs_dir: PathBuf::from("runs"),
         search_worlds: 32,
         search_sims: 128,
-        search_max_actions: 16,
+        search_max_actions: 24,
         preset: None,
         precision: None,
         native_metal: false,
@@ -1634,6 +1635,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         ood_tail_threshold: BeliefSearchConfig::default().ood_tail_threshold,
         root_min_keep: BeliefSearchConfig::default().root_min_keep,
         opp_burst_tilt: BeliefSearchConfig::default().opp_burst_tilt,
+        opp_tech_floor: BeliefSearchConfig::default().opp_tech_floor,
         adaptive_budget: BeliefSearchConfig::default().adaptive_budget,
         belief_hand_order: BeliefSearchConfig::default().belief_hand_order,
         weight_opp_templates: BeliefSearchConfig::default().weight_opp_templates,
@@ -1791,6 +1793,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     ood_tail_threshold: cfg.ood_tail_threshold,
                     root_min_keep: cfg.root_min_keep,
                     opp_burst_tilt: cfg.opp_burst_tilt,
+                    opp_tech_floor: cfg.opp_tech_floor,
                     adaptive_budget: cfg.adaptive_budget,
                     belief_hand_order: cfg.belief_hand_order,
                     weight_opp_templates: cfg.weight_opp_templates,
@@ -1822,6 +1825,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     cfg.ood_tail_threshold = tmp_scfg.ood_tail_threshold;
                     cfg.root_min_keep = tmp_scfg.root_min_keep;
                     cfg.opp_burst_tilt = tmp_scfg.opp_burst_tilt;
+                    cfg.opp_tech_floor = tmp_scfg.opp_tech_floor;
                     cfg.adaptive_budget = tmp_scfg.adaptive_budget;
                     cfg.belief_hand_order = tmp_scfg.belief_hand_order;
                     cfg.weight_opp_templates = tmp_scfg.weight_opp_templates;
@@ -2504,6 +2508,7 @@ fn run_slot_loop(
         ood_tail_threshold: cfg.ood_tail_threshold,
         root_min_keep: cfg.root_min_keep,
         opp_burst_tilt: cfg.opp_burst_tilt,
+        opp_tech_floor: cfg.opp_tech_floor,
         adaptive_budget: cfg.adaptive_budget,
         belief_hand_order: cfg.belief_hand_order,
         weight_opp_templates: cfg.weight_opp_templates,

@@ -1096,6 +1096,7 @@ pub struct OppDeckPosterior {
     seen_counts: Vec<(OfficialId, u8)>,
     legend_already_seen: bool,
     burst_tilt: f32,
+    tech_floor: f32,
     n_exact_templates: u16,
     ot_residual_e_eff: f32,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1337,6 +1338,7 @@ impl OppDeckPosterior {
                 seen_counts: merged_seen,
                 legend_already_seen,
                 burst_tilt,
+                tech_floor: 0.0,
                 n_exact_templates,
                 ot_residual_e_eff: total_seen,
                 used_pair_fallback,
@@ -1389,6 +1391,7 @@ impl OppDeckPosterior {
             seen_counts: merged_seen,
             legend_already_seen,
             burst_tilt,
+            tech_floor: 0.0,
             n_exact_templates,
             ot_residual_e_eff,
             used_pair_fallback,
@@ -1400,6 +1403,25 @@ impl OppDeckPosterior {
     #[inline]
     pub fn ot_residual_e_eff(&self) -> f32 {
         self.ot_residual_e_eff
+    }
+
+    /// Enable the archetype-blind Dirichlet tech-swap prior floor on exact-team template draws.
+    /// Values are sanitized and clamped to `[0.0, 0.25]` (`0.0` = bit-identical legacy draws).
+    #[inline]
+    pub fn with_tech_floor(mut self, floor: f32) -> Self {
+        self.tech_floor = if floor.is_finite() {
+            floor.clamp(0.0, 0.25)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Active Dirichlet tech-swap floor in `[0.0, 0.25]`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub fn tech_floor(&self) -> f32 {
+        self.tech_floor
     }
 
     /// Attach a cached `U(1) x Z_2` Full-MPS deck prior with adaptive EB weight anchored at `base_weight`.
@@ -2044,6 +2066,71 @@ impl OppDeckPosterior {
                         }
                     }
                 }
+            } else if chosen_is_exact && remaining_budget >= 4 && self.tech_floor > 0.0 {
+                // Zero-manual-ID archetype-blind Dirichlet-swap floor on exact-team draws:
+                // smoothly ramps from `tech_floor` toward `0.14` with OT residual surprise `e_eff`,
+                // and merges into `pair_injected` BEFORE belief-hand-ordering / shuffle (zero hand-pinning).
+                let e_eff = if self.ot_residual_e_eff.is_finite() {
+                    self.ot_residual_e_eff.max(0.0)
+                } else {
+                    0.0
+                };
+                let eps =
+                    self.tech_floor + (0.14 - self.tech_floor).max(0.0) * (e_eff / (e_eff + 1.5));
+                let mean_s = (remaining_budget as f32) * eps;
+                let u_frac = (rng.next_u32() as f32) / 2_147_483_647.0;
+                let s_target = ((mean_s.floor() as usize) + usize::from(u_frac < mean_s.fract()))
+                    .min(3)
+                    .min(remaining_budget / 4);
+                if s_target > 0 {
+                    let mut tmpl_counts: HashMap<OfficialId, usize> =
+                        HashMap::with_capacity(tmpl_rem.len());
+                    for &(oid, _) in &tmpl_rem {
+                        *tmpl_counts.entry(oid).or_insert(0) += 1;
+                    }
+                    let v_legal = avail
+                        .iter()
+                        .filter(|slot| slot.rem_copies > 0 && !(slot.is_legend && legend_taken))
+                        .count()
+                        .max(1);
+                    let alpha_term = 0.5 / (v_legal as f32);
+                    let mut tech_keyed: Vec<(f32, OfficialId, usize, bool)> = Vec::new();
+                    for (ai, slot) in avail.iter().enumerate() {
+                        if slot.rem_copies == 0 || (slot.is_legend && legend_taken) {
+                            continue;
+                        }
+                        let tmpl_cnt = tmpl_counts.get(&slot.official_id).copied().unwrap_or(0);
+                        if tmpl_cnt >= usize::from(slot.rem_copies) {
+                            continue;
+                        }
+                        let r_live = lib
+                            .live_meta_rates
+                            .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                            .map_or(0.0, |i| lib.live_meta_rates[i].1);
+                        let r_glob = card_raw_global_rate(slot.official_id).max(0.0);
+                        let w = (0.65 * r_live + 0.35 * r_glob + alpha_term).max(1e-6);
+                        let u_k = ((rng.next_u32() as f32) / 2_147_483_647.0).max(1e-7);
+                        tech_keyed.push((-u_k.ln() / w, slot.official_id, ai, slot.is_legend));
+                    }
+                    tech_keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    for (_, oid, ai, is_leg) in tech_keyed {
+                        if pair_injected.len() >= s_target
+                            || pair_injected.len() >= remaining_budget
+                        {
+                            break;
+                        }
+                        if is_leg && legend_taken {
+                            continue;
+                        }
+                        if avail[ai].rem_copies > 0 {
+                            avail[ai].rem_copies -= 1;
+                            if is_leg {
+                                legend_taken = true;
+                            }
+                            pair_injected.push((oid, ai));
+                        }
+                    }
+                }
             }
 
             if !pair_injected.is_empty() {
@@ -2591,6 +2678,7 @@ mod tests {
             seen_counts: Vec::new(),
             legend_already_seen: false,
             burst_tilt: 0.0,
+            tech_floor: 0.0,
             n_exact_templates: 0,
             ot_residual_e_eff: 0.0,
             used_pair_fallback: false,
@@ -3610,6 +3698,174 @@ mod tests {
         assert_eq!(
             got_counts, expected_counts,
             "exact template draw must have 0% pair_injected cards"
+        );
+    }
+
+    #[test]
+    fn opp_tech_floor_zero_is_bit_identical_and_positive_ramps_without_hand_pinning() {
+        let lib = global_library();
+        let mut sorted_teams: Vec<(&[u32; 3], &(u32, u32))> = lib.team_ranges.iter().collect();
+        sorted_teams.sort_unstable_by_key(|&(&tk, _)| tk);
+        let (team_key, exact_ti) = sorted_teams
+            .into_iter()
+            .find_map(|(&tk, &(st, l))| {
+                if l < 1 {
+                    return None;
+                }
+                let ti = lib.team_tmpls[st as usize];
+                let tmpl = &lib.templates[ti as usize];
+                let lp = build_test_legal_pool(tk, &[], false);
+                let mut rem: HashMap<OfficialId, usize> = HashMap::new();
+                for s in &lp {
+                    rem.insert(s.official_id, usize::from(s.rem_copies));
+                }
+                let mut used_leg = false;
+                for &oid in tmpl {
+                    let c = rem.get_mut(&oid)?;
+                    if *c == 0 {
+                        return None;
+                    }
+                    let is_leg = REGISTRY_V2.find_entity(oid).is_some_and(|di| {
+                        (REGISTRY_V2.entities[usize::from(di)].tags & tag_bit::LEGEND) != 0
+                    });
+                    if is_leg {
+                        if used_leg {
+                            return None;
+                        }
+                        used_leg = true;
+                    }
+                    *c -= 1;
+                }
+                Some((tk, ti))
+            })
+            .expect("valid exact team template");
+
+        let exact_tmpl = &lib.templates[exact_ti as usize];
+        let mut tmpl_counts: HashMap<OfficialId, usize> = HashMap::new();
+        for &oid in exact_tmpl {
+            *tmpl_counts.entry(oid).or_insert(0) += 1;
+        }
+        let legal_pool = build_test_legal_pool(team_key, &[], false);
+        let mut avail_idx = HashMap::new();
+        for (i, slot) in legal_pool.iter().enumerate() {
+            avail_idx.entry(slot.official_id).or_insert(i);
+        }
+
+        let p_base = OppDeckPosterior::from_evidence_with_legend(team_key, &[], false);
+        let p_zero = p_base.clone().with_tech_floor(0.0);
+        let p_nan = p_base.clone().with_tech_floor(f32::NAN);
+        assert_eq!(p_zero.tech_floor(), 0.0);
+        assert_eq!(p_nan.tech_floor(), 0.0);
+        for seed in 1..8u32 {
+            let mut ra = MinStdRng::new(seed * 73);
+            let mut rb = MinStdRng::new(seed * 73);
+            assert_eq!(
+                p_base.sample_coherent_deck_with_belief_stratified(
+                    30,
+                    &legal_pool,
+                    &avail_idx,
+                    None,
+                    false,
+                    None,
+                    &mut ra
+                ),
+                p_zero.sample_coherent_deck_with_belief_stratified(
+                    30,
+                    &legal_pool,
+                    &avail_idx,
+                    None,
+                    false,
+                    None,
+                    &mut rb
+                ),
+            );
+        }
+
+        // Exact-team draw with tech_floor=0.04 injects off-template legal cards, enforces copy &
+        // legend caps, and distributes swaps uniformly (no hand-pinning in slots 0..5).
+        let exact_ci = p_base
+            .candidates
+            .iter()
+            .position(|&(ti, _)| ti == exact_ti)
+            .expect("exact template in candidates");
+        let u_lo: f32 = p_base.candidates[..exact_ci].iter().map(|&(_, p)| p).sum();
+        let u_mid = (u_lo + 0.5 * p_base.candidates[exact_ci].1).clamp(0.0, 1.0 - f32::EPSILON);
+
+        let p_floor = p_base.clone().with_tech_floor(0.04);
+        assert!((p_floor.tech_floor() - 0.04).abs() < 1e-6);
+        let mut p_high_e = p_floor.clone();
+        p_high_e.ot_residual_e_eff = 3.0;
+
+        let mut total_swaps_low = 0usize;
+        let mut total_swaps_high = 0usize;
+        let mut front_swaps = 0usize;
+        let mut total_swaps_pos = 0usize;
+        let n_trials = 200u32;
+        for seed in 1..=n_trials {
+            let mut r_lo = MinStdRng::new(seed * 193);
+            let s_lo = p_floor.sample_coherent_deck_with_belief_stratified(
+                30,
+                &legal_pool,
+                &avail_idx,
+                None,
+                false,
+                Some((1.0, u_mid)),
+                &mut r_lo,
+            );
+            assert_eq!(s_lo.len(), 30);
+            let mut seen_c: HashMap<OfficialId, usize> = HashMap::new();
+            let mut legends = 0usize;
+            for (pos, &oid) in s_lo.iter().enumerate() {
+                let di = REGISTRY_V2.find_entity(oid).expect("valid entity");
+                let ed = &REGISTRY_V2.entities[usize::from(di)];
+                if (ed.tags & tag_bit::LEGEND) != 0 {
+                    legends += 1;
+                }
+                let cnt = seen_c.entry(oid).or_insert(0);
+                *cnt += 1;
+                assert!(*cnt <= card_max_copies(ed));
+                if *cnt > tmpl_counts.get(&oid).copied().unwrap_or(0) {
+                    total_swaps_low += 1;
+                    total_swaps_pos += 1;
+                    if pos < 5 {
+                        front_swaps += 1;
+                    }
+                }
+            }
+            assert!(legends <= 1);
+
+            let mut r_hi = MinStdRng::new(seed * 193);
+            let s_hi = p_high_e.sample_coherent_deck_with_belief_stratified(
+                30,
+                &legal_pool,
+                &avail_idx,
+                None,
+                false,
+                Some((1.0, u_mid)),
+                &mut r_hi,
+            );
+            assert_eq!(s_hi.len(), 30);
+            let mut hi_c: HashMap<OfficialId, usize> = HashMap::new();
+            for &oid in &s_hi {
+                let cnt = hi_c.entry(oid).or_insert(0);
+                *cnt += 1;
+                if *cnt > tmpl_counts.get(&oid).copied().unwrap_or(0) {
+                    total_swaps_high += 1;
+                }
+            }
+        }
+        assert!(
+            total_swaps_low > 0,
+            "tech_floor=0.04 must inject off-template swaps"
+        );
+        assert!(
+            total_swaps_high > total_swaps_low,
+            "higher e_eff must ramp tech-swap rate ({total_swaps_high} vs {total_swaps_low})"
+        );
+        let front_frac = (front_swaps as f64) / (total_swaps_pos as f64);
+        assert!(
+            (0.05..=0.35).contains(&front_frac),
+            "expected uniform hand/pile distribution (~0.167 in slots 0..5), got {front_frac:.3} ({front_swaps}/{total_swaps_pos})"
         );
     }
 }

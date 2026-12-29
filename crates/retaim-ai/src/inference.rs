@@ -7,9 +7,9 @@
 // Design notes:
 // - Initializes `Device` and `RetaimNet` strictly *inside* the dedicated worker thread
 //   so backend handles that are `!Send` (e.g. Metal/wgpu) never cross thread boundaries.
-// - Pre-warms `[1, 8, 16, 24, 32, 48, 64]` on startup and after every hot-reload so
+// - Pre-warms `[1, 8, 16, 24, 32, 48, 64, 96, 128]` on startup and after every hot-reload so
 //   CubeCL/GPU kernel compilation never stalls live RPC timers.
-// - Coalesces concurrent `Leaves` requests across rooms up to `MAX_COALESCE_BATCH = 64`
+// - Coalesces concurrent `Leaves` requests across rooms up to `MAX_COALESCE_BATCH = 128`
 //   and pads once to the smallest bucket in `WARMUP_BUCKETS`, returning only each
 //   caller's real unpadded rows.
 // - `reload_checkpoint` is fail-closed: any load/metadata error preserves the live model.
@@ -36,9 +36,9 @@ use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
 use crate::model_v9::RetaimNetV9Config;
 
 /// Pre-warmed batch buckets used for GPU kernel compilation and padded leaf inference.
-pub const WARMUP_BUCKETS: [usize; 7] = [1, 8, 16, 24, 32, 48, 64];
+pub const WARMUP_BUCKETS: [usize; 9] = [1, 8, 16, 24, 32, 48, 64, 96, 128];
 /// Maximum combined batch size for cross-room `Leaves` coalescing.
-pub const MAX_COALESCE_BATCH: usize = 64;
+pub const MAX_COALESCE_BATCH: usize = 128;
 
 use retaim_infer_metal::MetalBatchEvaluator;
 #[cfg(test)]
@@ -244,7 +244,7 @@ pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
         }
     }
     println!(
-        "[RetaimAI] Inference warmup complete (B=1,8,16,24,32,48,64, oracle={warm_oracle}) in {}ms.",
+        "[RetaimAI] Inference warmup complete (B=1,8,16,24,32,48,64,96,128, oracle={warm_oracle}) in {}ms.",
         t0.elapsed().as_millis()
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -2152,9 +2152,10 @@ mod tests {
         assert!(matches!(pending.front(), Some(EvalMsg::Reload { .. })));
 
         // Scenario 2: empty `pending`, `rx` holds [Leaves(30), Reload, Leaves(8)].
-        // `Leaves(40)` stops at `Leaves(30)` (oversized) and must NOT read ahead past it.
+        // `Leaves(MAX_COALESCE_BATCH - 24)` stops at `Leaves(30)` (oversized) and must NOT read ahead past it.
         let (tx2, rx2) = mpsc::channel::<EvalMsg>();
-        let (req40_b, rx40_b) = mk_req(40, 44);
+        let bsz_head = MAX_COALESCE_BATCH - 24;
+        let (req40_b, rx40_b) = mk_req(bsz_head, 44);
         let (req30_b, _rx30_b) = mk_req(30, 55);
         let (req8_b, rx8_b) = mk_req(8, 66);
         let (reload_reply_b, _reload_rx_b) = mpsc::sync_channel(1);
@@ -2181,7 +2182,7 @@ mod tests {
             &mut pending2,
             &mut staging,
         );
-        assert_eq!(rx40_b.recv().unwrap().len(), 40 * LEAVES_STRIDE);
+        assert_eq!(rx40_b.recv().unwrap().len(), bsz_head * LEAVES_STRIDE);
         assert_eq!(pending2.len(), 1);
         assert!(matches!(pending2.front(), Some(EvalMsg::Leaves(_))));
         assert!(
