@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import random
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+
+import torch
 
 TRAIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = TRAIN_ROOT / "scripts"
@@ -201,6 +204,158 @@ class TestForgeV12(unittest.TestCase):
         self.assertAlmostEqual(float(tf_v2[72]), expected_v2_max, places=6)
         self.assertAlmostEqual(float(tf_v3[71]), expected_v3_sum, places=6)
         self.assertAlmostEqual(float(tf_v3[72]), expected_v3_max, places=6)
+
+    def test_python_rust_rmps_v1_and_v3_marginals_parity(self) -> None:
+        trio = (1116, 1214, 1315)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for label, use_v3, chi in (("v1_c8", False, 8), ("v3_c8", True, 8), ("v3_c12", True, 12)):
+                cat = probe_mps_prior.load_catalog(REPO_ROOT, v3_special_energy=use_v3)
+                _, tf_np = probe_mps_prior.team_features_np(cat, trio)
+                torch.manual_seed(20261230 if use_v3 else 20261229)
+                mdl = probe_mps_prior.U1Z2MpsDeckPrior(
+                    num_chars=len(cat.char_ids),
+                    team_feat_dim=int(tf_np.shape[0]),
+                    num_sites=len(cat.site_oids),
+                    n_legend_sites=cat.n_legend_sites,
+                    site_max_copies=cat.site_max_copies,
+                    card_sem_mat=cat.card_sem_mat,
+                    chi=chi,
+                    mode="full",
+                    hidden_dim=16,
+                    dropout=0.0,
+                )
+                mdl.eval()
+                out_path = Path(tmpdir) / f"mps_{label}_parity.bin"
+                probe_mps_prior.export_mps_binary(cat, mdl, out_path)
+                header_ver = int.from_bytes(out_path.read_bytes()[4:8], "little")
+                expected_ver = (
+                    probe_mps_prior.RMPS_VERSION_V3 if use_v3 else probe_mps_prior.RMPS_VERSION
+                )
+                self.assertEqual(header_ver, expected_ver)
+
+                params = mdl.export_numpy_params()
+                vl, u1, u2 = mdl.get_team_params_np(cat, trio)
+                legal = probe_mps_prior.legal_mask_for_team(cat, trio, filter_weapon=True)
+                r0 = probe_mps_prior.r0_precontract_team(
+                    params, vl, u1, u2, legal, cat.n_legend_sites, mdl.mode
+                )
+                kept_cards = [int(cat.site_oids[i]) for i in range(len(cat.site_oids)) if legal[i] and not cat.site_is_legend[i]][:2]
+                seen_sites = {cat.oid_to_site[oid]: 1 for oid in kept_cards}
+                _p_n, exp_rem, _log_z = probe_mps_prior.r0_forward_backward(r0, seen_sites)
+                py_map = {int(cat.site_oids[i]): float(exp_rem[i]) for i in range(len(cat.site_oids)) if legal[i]}
+
+                rust_mps = native.PyMpsPrior.load(str(out_path))
+                rs_pairs = rust_mps.marginals(list(trio), kept_cards)
+                rs_map = {int(oid): float(val) for oid, val in rs_pairs}
+                self.assertEqual(set(py_map.keys()), set(rs_map.keys()), f"legal site mismatch ({label})")
+                max_diff = max(abs(py_map[oid] - rs_map[oid]) for oid in py_map)
+                self.assertLess(max_diff, 1e-5, f"RMPS {label} Python vs Rust parity diff={max_diff:.3e}")
+
+    def test_run_stage1a_v12_discovers_novel_trios_and_keeps_seed(self) -> None:
+        playable_chars, char_elements = forge_v12.build_open_char_pool()
+        seed_trios = forge_v12.parse_seed_trios("1214-1612-1614")
+        seeds = forge_v12.build_v12_seed_population(
+            REPO_ROOT / "decks/meta.toml",
+            REPO_ROOT / "decks/live_meta.toml",
+            seed_trios=seed_trios,
+            num_seeds=10,
+            seed=321,
+        )
+        seed_trio_set = {tuple(sorted(d["chars"])) for d in seeds}
+
+        def fake_eval(code: str, _games: int, _seed: int) -> dict[str, float]:
+            chars_rt, _ = native.decode_share_code_full(code)
+            t = tuple(sorted(chars_rt))
+            # Reward explicit #13 seed and any novel trio discovered via 1-char swap.
+            if t == (1214, 1612, 1614):
+                wr = 0.72
+            elif t not in seed_trio_set:
+                wr = 0.68
+            else:
+                wr = 0.50 + (sum(t) % 13) * 0.005
+            return {"win_rate": wr, "seat_0_wr": wr, "seat_1_wr": wr, "mean_round": 4.2}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = forge_v12.run_stage1a_v12(
+                net=None,
+                ac_net=None,
+                device="cpu",
+                seeds=seeds,
+                opp_toml=Path(tmpdir) / "unused.toml",
+                playable_chars=playable_chars,
+                char_elements=char_elements,
+                generations=2,
+                children_per_gen=12,
+                rungs=(4, 8),
+                holdout_games=8,
+                ac_games=0,
+                top_k_out=12,
+                cluster_cap=2,
+                char_swap_prob=0.50,
+                seed=99,
+                eval_fn=fake_eval,
+            )
+            self.assertEqual(len(res["gen_summary"]), 3)
+            selected = res["selected"]
+            self.assertTrue(selected)
+            sel_trios = [tuple(sorted(r["chars"])) for r in selected]
+            self.assertIn((1214, 1612, 1614), sel_trios)
+            # Enforce cluster_cap=2 on distinct exact trios.
+            by_cluster: dict[tuple[int, int, int], set[tuple[int, int, int]]] = {}
+            for t in sel_trios:
+                by_cluster.setdefault(
+                    forge_v12.trio_archetype_cluster(t, char_elements=char_elements), set()
+                ).add(t)
+            for ckey, trios in by_cluster.items():
+                self.assertLessEqual(len(trios), 2, f"cluster {ckey} exceeded cap=2: {trios}")
+            # Verify char-swap mutations explicitly introduced at least one novel trio.
+            self.assertTrue(
+                any(r.get("origin") == "char_swap" for r in selected),
+                "expected char_swap to introduce novel trios into archive",
+            )
+
+    def test_cli_explicit_missing_mps_prior_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = Path(tmpdir) / "does_not_exist.bin"
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "forge_v12.py",
+                    "--dry-run",
+                    "--mps-prior",
+                    str(missing),
+                    "--out-dir",
+                    tmpdir,
+                ]
+                with self.assertRaises(SystemExit) as ctx:
+                    forge_v12.main()
+                self.assertIn("not found", str(ctx.exception))
+            finally:
+                sys.argv = old_argv
+
+    def test_cli_dry_run_writes_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "dry"
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "forge_v12.py",
+                    "--dry-run",
+                    "--num-seeds",
+                    "8",
+                    "--max-opps",
+                    "4",
+                    "--cluster-cap",
+                    "2",
+                    "--out-dir",
+                    str(out_dir),
+                ]
+                forge_v12.main()
+            finally:
+                sys.argv = old_argv
+            self.assertTrue((out_dir / "seeds_v12.toml").is_file())
+            self.assertTrue((out_dir / "report.json").is_file())
+            self.assertTrue((out_dir / "dossier.md").is_file())
 
 
 if __name__ == "__main__":

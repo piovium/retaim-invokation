@@ -110,6 +110,7 @@ class GameCatalog:
     site_max_copies: np.ndarray  # [L] int64 (1 or 2)
     site_is_legend: np.ndarray  # [L] bool
     v3_special_energy: bool = False
+    custom_static_sem_override: bool = False
 
 
 def load_catalog(
@@ -157,11 +158,16 @@ def load_catalog(
     char_vocab_ids = [int(x) for x in re.findall(r"\d+", m_cv.group(1))]
     ent_vocab_ids = [int(x) for x in re.findall(r"\d+", m_ev.group(1))]
 
-    sem_path = (
-        static_sem_path
-        if static_sem_path is not None
-        else (repo_root / "crates/retaim-core/src/v2/generated/static_sem.bin")
-    )
+    default_sem_name = "static_sem_v10.bin" if v3_special_energy else "static_sem.bin"
+    default_sem_path = (repo_root / "crates/retaim-core/src/v2/generated" / default_sem_name).resolve()
+    sem_path = static_sem_path.resolve() if static_sem_path is not None else default_sem_path
+    if static_sem_path is not None and sem_path != default_sem_path:
+        print(
+            f"[WARN] Custom static_sem path `{sem_path}` differs from Rust default "
+            f"`{default_sem_path}` for v3_special_energy={v3_special_energy}; "
+            "RMPS export will be blocked unless matching default table is used.",
+            flush=True,
+        )
     sem_bin = sem_path.read_bytes()
     rec_bytes = 2 + 64 * 4
     sem_table: dict[int, np.ndarray] = {}
@@ -331,6 +337,7 @@ def load_catalog(
         site_max_copies=site_max_copies,
         site_is_legend=site_is_legend,
         v3_special_energy=bool(v3_special_energy),
+        custom_static_sem_override=bool(static_sem_path is not None and sem_path != default_sem_path),
     )
 
 
@@ -1924,11 +1931,12 @@ def print_table(title: str, results: dict[str, dict], ks: tuple[int, ...]) -> No
 
 RMPS_MAGIC = b"RMPS"
 RMPS_VERSION = 1
+RMPS_VERSION_V3 = 2
 
 
 @torch.no_grad()
 def export_mps_binary(cat: GameCatalog, mdl: U1Z2MpsDeckPrior, out_path: Path) -> int:
-    """Export trained Full-MPS (`mode == 'full'`) model in compact little-endian RMPS v1 format."""
+    """Export trained Full-MPS (`mode == 'full'`) model in compact little-endian RMPS v1/v3 format."""
     if mdl.mode != "full":
         raise ValueError(f"RMPS binary export requires mode='full', got {mdl.mode!r}")
     mdl.eval()
@@ -1970,11 +1978,17 @@ def export_mps_binary(cat: GameCatalog, mdl: U1Z2MpsDeckPrior, out_path: Path) -
     bias1 = mdl.bias1.detach().cpu().numpy().astype("<f4")
     bias2 = mdl.bias2.detach().cpu().numpy().astype("<f4")
 
+    rmps_version = RMPS_VERSION_V3 if cat.v3_special_energy else RMPS_VERSION
+    if getattr(cat, "custom_static_sem_override", False):
+        raise ValueError(
+            "Refusing to export RMPS binary with a non-default --static-sem override: "
+            "Rust RMPS v1/v3 hardcodes static_sem.bin (v1) and static_sem_v10.bin (v3)."
+        )
     buf = bytearray()
     buf += struct.pack(
         "<4sIIIIIIII",
         RMPS_MAGIC,
-        RMPS_VERSION,
+        rmps_version,
         chi,
         n_sites,
         n_legend_sites,

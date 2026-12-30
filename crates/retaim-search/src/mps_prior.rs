@@ -26,13 +26,17 @@ use retaim_core::deck_pool::{
 use retaim_core::rng::MinStdRng;
 use retaim_core::types::OfficialId;
 use retaim_core::v2::generated::registry::REGISTRY_V2;
-use retaim_core::v2::generated::vocab::{CHAR_VOCAB_ID, STATIC_SEM_DIM, build_static_sem_table};
+use retaim_core::v2::generated::vocab::{
+    CHAR_VOCAB_ID, STATIC_SEM_DIM, build_static_sem_table, build_static_sem_v10_table,
+};
 use retaim_core::v2::types::tag_bit;
 
 /// Magic header for compact little-endian RMPS binary checkpoints.
 pub const RMPS_MAGIC: &[u8; 4] = b"RMPS";
-/// Binary format version for RMPS checkpoints.
+/// Binary format version for legacy RMPS v1/v2 checkpoints (`static_sem.bin`, `max_energy`).
 pub const RMPS_VERSION: u32 = 1;
+/// Binary format version for RMPS v3 checkpoints (`static_sem_v10.bin`, `max(max_energy, special_energy_max)`).
+pub const RMPS_VERSION_V3: u32 = 2;
 /// Team feature vector length matching `train/scripts/probe_mps_prior.py::team_features_np`.
 pub const MPS_TEAM_FEAT_DIM: usize = 142;
 /// Default relative path auto-loaded when `mps_prior_weight > 0.0` and `mps_prior_path` is omitted.
@@ -160,11 +164,12 @@ pub struct MpsSiteCore<const CHI: usize = MPS_CHI> {
     pub w2: [[f32; CHI]; CHI],
 }
 
-/// Team-conditioned neural encoder serialized inside RMPS v1 binaries.
+/// Team-conditioned neural encoder serialized inside RMPS v1/v3 binaries.
 /// Maps a 3-character opponent team to `(v_left [MPS_CHI], u1 [L], u2 [L])`, matching
 /// `U1Z2MpsDeckPrior::encode_teams` in `train/scripts/probe_mps_prior.py`.
 #[derive(Clone, Debug)]
 pub struct MpsTeamEncoder {
+    pub rmps_version: u32,
     pub char_ids: Vec<OfficialId>,
     char_id_to_idx: HashMap<OfficialId, usize>,
     pub char_emb_dim: usize,
@@ -265,30 +270,36 @@ fn linear_row_dot(weights: &[f32], row: usize, cols: usize, x: &[f32]) -> f32 {
     sum
 }
 
-fn char_unit_sem_table() -> &'static Vec<[f32; STATIC_SEM_DIM]> {
-    static CHAR_SEM: OnceLock<Vec<[f32; STATIC_SEM_DIM]>> = OnceLock::new();
-    CHAR_SEM.get_or_init(|| {
-        let sem_table = build_static_sem_table();
-        let mut out = vec![[0.0f32; STATIC_SEM_DIM]; REGISTRY_V2.characters.len()];
-        for (ci, dst) in out.iter_mut().enumerate() {
-            if let Some(&vid) = CHAR_VOCAB_ID.get(ci) {
-                let start = usize::from(vid) * STATIC_SEM_DIM;
-                if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
-                    let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
-                    let norm = norm_sq.sqrt();
-                    if norm > 1e-6 {
-                        let inv = norm.recip();
-                        for (d, &v) in dst.iter_mut().zip(src.iter()) {
-                            *d = v * inv;
-                        }
-                    } else {
-                        dst.copy_from_slice(src);
+fn build_char_unit_sem(sem_table: &[f32]) -> Vec<[f32; STATIC_SEM_DIM]> {
+    let mut out = vec![[0.0f32; STATIC_SEM_DIM]; REGISTRY_V2.characters.len()];
+    for (ci, dst) in out.iter_mut().enumerate() {
+        if let Some(&vid) = CHAR_VOCAB_ID.get(ci) {
+            let start = usize::from(vid) * STATIC_SEM_DIM;
+            if let Some(src) = sem_table.get(start..start + STATIC_SEM_DIM) {
+                let norm_sq: f32 = src.iter().map(|&v| v * v).sum();
+                let norm = norm_sq.sqrt();
+                if norm > 1e-6 {
+                    let inv = norm.recip();
+                    for (d, &v) in dst.iter_mut().zip(src.iter()) {
+                        *d = v * inv;
                     }
+                } else {
+                    dst.copy_from_slice(src);
                 }
             }
         }
-        out
-    })
+    }
+    out
+}
+
+fn char_unit_sem_table() -> &'static Vec<[f32; STATIC_SEM_DIM]> {
+    static CHAR_SEM: OnceLock<Vec<[f32; STATIC_SEM_DIM]>> = OnceLock::new();
+    CHAR_SEM.get_or_init(|| build_char_unit_sem(&build_static_sem_table()))
+}
+
+fn char_unit_sem_v10_table() -> &'static Vec<[f32; STATIC_SEM_DIM]> {
+    static CHAR_SEM_V10: OnceLock<Vec<[f32; STATIC_SEM_DIM]>> = OnceLock::new();
+    CHAR_SEM_V10.get_or_init(|| build_char_unit_sem(&build_static_sem_v10_table()))
 }
 
 struct ByteReader<'a> {
@@ -383,7 +394,7 @@ impl<'a> ByteReader<'a> {
 }
 
 impl<const CHI: usize> U1Z2MpsModel<CHI> {
-    /// Load a compact little-endian RMPS v1 binary buffer.
+    /// Load a compact little-endian RMPS v1/v3 binary buffer.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut r = ByteReader::new(bytes);
         let magic = r.read_exact(4)?;
@@ -394,9 +405,9 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
             ));
         }
         let version = r.read_u32()?;
-        if version != RMPS_VERSION {
+        if version != RMPS_VERSION && version != RMPS_VERSION_V3 {
             return Err(format!(
-                "unsupported RMPS version {version} (expected {RMPS_VERSION})"
+                "unsupported RMPS version {version} (expected {RMPS_VERSION} or {RMPS_VERSION_V3})"
             ));
         }
         let chi = r.read_u32()? as usize;
@@ -512,6 +523,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
             sites,
             n_legend_sites,
             team_encoder: Some(MpsTeamEncoder {
+                rmps_version: version,
                 char_ids,
                 char_id_to_idx,
                 char_emb_dim,
@@ -539,12 +551,18 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         Self::from_bytes(&bytes)
     }
 
-    /// Serialize this model into compact little-endian RMPS v1 bytes.
+    /// Serialize this model into compact little-endian RMPS v1/v3 bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let enc = self
             .team_encoder
             .as_ref()
             .ok_or_else(|| "cannot serialize U1Z2MpsModel without team_encoder".to_string())?;
+        if enc.rmps_version != RMPS_VERSION && enc.rmps_version != RMPS_VERSION_V3 {
+            return Err(format!(
+                "unsupported RMPS encoder version {} (expected {RMPS_VERSION} or {RMPS_VERSION_V3})",
+                enc.rmps_version
+            ));
+        }
         let n_sites = self.sites.len();
         let n_chars = enc.char_ids.len();
         let in_dim = 3 * enc.char_emb_dim + enc.n_char_feats;
@@ -579,7 +597,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         let mut buf = Vec::with_capacity(expected_cap);
         buf.extend_from_slice(RMPS_MAGIC);
         for v in [
-            RMPS_VERSION,
+            enc.rmps_version,
             CHI as u32,
             n_sites as u32,
             self.n_legend_sites as u32,
@@ -627,10 +645,31 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
     }
 
     /// Compute the exact 142-dim permutation-invariant team feature vector matching
-    /// `train/scripts/probe_mps_prior.py::team_features_np`.
-    pub fn team_features(mut team_char_ids: [OfficialId; 3]) -> [f32; MPS_TEAM_FEAT_DIM] {
+    /// `train/scripts/probe_mps_prior.py::team_features_np` for legacy RMPS v1/v2.
+    pub fn team_features(team_char_ids: [OfficialId; 3]) -> [f32; MPS_TEAM_FEAT_DIM] {
+        Self::team_features_for_version(team_char_ids, RMPS_VERSION)
+    }
+
+    /// Compute the exact 142-dim permutation-invariant team feature vector for RMPS v3
+    /// (`max(max_energy, special_energy_max)`, `/15.0`, `/7.0`, and `static_sem_v10.bin`).
+    pub fn team_features_v3(team_char_ids: [OfficialId; 3]) -> [f32; MPS_TEAM_FEAT_DIM] {
+        Self::team_features_for_version(team_char_ids, RMPS_VERSION_V3)
+    }
+
+    /// Compute the exact 142-dim permutation-invariant team feature vector matching
+    /// `train/scripts/probe_mps_prior.py::team_features_np` for the given RMPS format version.
+    pub fn team_features_for_version(
+        mut team_char_ids: [OfficialId; 3],
+        rmps_version: u32,
+    ) -> [f32; MPS_TEAM_FEAT_DIM] {
         team_char_ids.sort_unstable();
-        let sem_table = char_unit_sem_table();
+        debug_assert!(matches!(rmps_version, RMPS_VERSION | RMPS_VERSION_V3));
+        let use_v3 = rmps_version == RMPS_VERSION_V3;
+        let sem_table = if use_v3 {
+            char_unit_sem_v10_table()
+        } else {
+            char_unit_sem_table()
+        };
         let mut tags = [0u128; 3];
         let mut hps = [0i32; 3];
         let mut ens = [0i32; 3];
@@ -642,7 +681,11 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
                 let cdef = &REGISTRY_V2.characters[idx];
                 tags[i] = cdef.tags;
                 hps[i] = cdef.max_health;
-                ens[i] = cdef.max_energy;
+                ens[i] = if use_v3 {
+                    cdef.max_energy.max(cdef.special_energy_max)
+                } else {
+                    cdef.max_energy
+                };
                 lunars[i] = cdef.enabled_lunar_mask;
                 c_indices[i] = Some(idx);
             }
@@ -733,9 +776,10 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         off += 1;
         feats[off] = (hp_max as f32) / 15.0;
         off += 1;
-        feats[off] = (en_sum as f32) / 9.0;
+        let (en_sum_denom, en_max_denom) = if use_v3 { (15.0, 7.0) } else { (9.0, 4.0) };
+        feats[off] = (en_sum as f32) / en_sum_denom;
         off += 1;
-        feats[off] = (en_max as f32) / 4.0;
+        feats[off] = (en_max as f32) / en_max_denom;
         off += 1;
         for &bit in &[
             tag_bit::NIGHTSOULS_BLESSING,
@@ -780,7 +824,7 @@ impl<const CHI: usize> U1Z2MpsModel<CHI> {
         team_char_ids.sort_unstable();
         let d = enc.char_emb_dim;
         let in_dim = 3 * d + enc.n_char_feats;
-        let team_feats = Self::team_features(team_char_ids);
+        let team_feats = Self::team_features_for_version(team_char_ids, enc.rmps_version);
 
         let mut e = [vec![0.0f32; d], vec![0.0f32; d], vec![0.0f32; d]];
         for (i, &cid) in team_char_ids.iter().enumerate() {
@@ -1547,7 +1591,7 @@ pub enum LoadedMpsModel {
 }
 
 impl LoadedMpsModel {
-    /// Load an RMPS v1 binary buffer, auto-dispatching `chi = 8` or `chi = 12`.
+    /// Load an RMPS v1/v3 binary buffer, auto-dispatching `chi = 8` or `chi = 12`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 12 {
             return Err("unexpected EOF reading RMPS header".to_string());
@@ -1560,9 +1604,9 @@ impl LoadedMpsModel {
             ));
         }
         let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        if version != RMPS_VERSION {
+        if version != RMPS_VERSION && version != RMPS_VERSION_V3 {
             return Err(format!(
-                "unsupported RMPS version {version} (expected {RMPS_VERSION})"
+                "unsupported RMPS version {version} (expected {RMPS_VERSION} or {RMPS_VERSION_V3})"
             ));
         }
         let chi = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
@@ -2160,6 +2204,7 @@ mod tests {
             char_id_to_idx.insert(cid, i);
         }
         base.team_encoder = Some(MpsTeamEncoder {
+            rmps_version: RMPS_VERSION,
             char_ids,
             char_id_to_idx,
             char_emb_dim,
@@ -2621,5 +2666,94 @@ mod tests {
             "load_cached_mps_prior must load valid file written after earlier failure (no cached None)"
         );
         let _ = std::fs::remove_file(&missing);
+    }
+
+    #[test]
+    fn rmps_v3_special_energy_features_and_roundtrip_parity() {
+        let trio = [1116u32, 1214, 1315]; // Skirk (sp=7), Furina/col (std), Mavuika (sp=3)
+        let e_1214 = REGISTRY_V2
+            .find_char(1214)
+            .map(|ci| REGISTRY_V2.characters[usize::from(ci)].max_energy)
+            .expect("char 1214 must exist");
+        let f_v1 = U1Z2MpsModel::<MPS_CHI>::team_features(trio);
+        let f_v3 = U1Z2MpsModel::<MPS_CHI>::team_features_v3(trio);
+        assert!(
+            (f_v1[71] - (e_1214 as f32) / 9.0).abs() < 1e-6,
+            "v1 en_sum mismatch: {}",
+            f_v1[71]
+        );
+        assert!(
+            (f_v1[72] - (e_1214 as f32) / 4.0).abs() < 1e-6,
+            "v1 en_max mismatch: {}",
+            f_v1[72]
+        );
+        assert!(
+            (f_v3[71] - ((7 + e_1214 + 3) as f32) / 15.0).abs() < 1e-6,
+            "v3 en_sum mismatch: {}",
+            f_v3[71]
+        );
+        assert!(
+            (f_v3[72] - (7.0f32.max(e_1214 as f32).max(3.0)) / 7.0).abs() < 1e-6,
+            "v3 en_max mismatch: {}",
+            f_v3[72]
+        );
+
+        let mut model_v3 = build_synthetic_model_with_encoder();
+        model_v3
+            .team_encoder
+            .as_mut()
+            .expect("encoder")
+            .rmps_version = RMPS_VERSION_V3;
+        let bytes_v3 = model_v3.to_bytes().expect("serialize RMPS v3");
+        assert_eq!(
+            u32::from_le_bytes([bytes_v3[4], bytes_v3[5], bytes_v3[6], bytes_v3[7]]),
+            RMPS_VERSION_V3
+        );
+        let loaded = LoadedMpsModel::from_bytes(&bytes_v3).expect("load RMPS v3");
+        let LoadedMpsModel::Chi8(ref m_loaded) = loaded else {
+            panic!("expected Chi8");
+        };
+        assert_eq!(
+            m_loaded
+                .team_encoder
+                .as_ref()
+                .expect("encoder")
+                .rmps_version,
+            RMPS_VERSION_V3
+        );
+
+        let (vl_orig, u1_orig, u2_orig) = model_v3.encode_team(trio);
+        let (vl_load, u1_load, u2_load) = m_loaded.encode_team(trio);
+        for c in 0..MPS_CHI {
+            assert!((vl_orig[c] - vl_load[c]).abs() < 1e-6);
+        }
+        for k in 0..model_v3.sites.len() {
+            assert!((u1_orig[k] - u1_load[k]).abs() < 1e-6);
+            assert!((u2_orig[k] - u2_load[k]).abs() < 1e-6);
+        }
+
+        // Compare against v1 with identical weights: outputs on [1116, 1214, 1315] must differ.
+        let mut model_v1 = model_v3.clone();
+        model_v1
+            .team_encoder
+            .as_mut()
+            .expect("encoder")
+            .rmps_version = RMPS_VERSION;
+        let (vl_v1, _, _) = model_v1.encode_team(trio);
+        let max_vl_delta = vl_orig
+            .iter()
+            .zip(vl_v1.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_vl_delta > 1e-5,
+            "expected v3 vs v1 team conditioning to differ on [1116, 1214, 1315], delta={max_vl_delta}"
+        );
+
+        // Unsupported version 99 must fail cleanly in both decoders.
+        let mut bad_ver = bytes_v3;
+        bad_ver[4..8].copy_from_slice(&99u32.to_le_bytes());
+        assert!(U1Z2MpsModel::<MPS_CHI>::from_bytes(&bad_ver).is_err());
+        assert!(LoadedMpsModel::from_bytes(&bad_ver).is_err());
     }
 }
