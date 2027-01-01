@@ -1338,6 +1338,30 @@ fn semantic_move_key_for_node_sub(
 }
 
 #[inline]
+const fn stochastic_chance_seed(root_seed: u32, chance_slot: u8) -> u32 {
+    let mut x = root_seed ^ (chance_slot as u32).wrapping_mul(0x9E37_79B1);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    if x == 0 { 1 } else { x }
+}
+
+#[inline]
+fn player_pile_hand_sig(p: &retaim_core::v2::state::PlayerStateV2) -> (usize, Option<u16>, u16) {
+    let mut pile_xor = 0u16;
+    for pc in p.pile.as_slice() {
+        pile_xor ^= pc.uid.0;
+    }
+    (
+        p.pile.len(),
+        p.pile.as_slice().last().map(|c| c.uid.0),
+        pile_xor,
+    )
+}
+
+#[inline]
 const fn child_route_key_stoch(
     outcome_key: u16,
     next_actor: u8,
@@ -1404,6 +1428,8 @@ struct SoNode {
     particle_id: u8, // `SHARED_PARTICLE` for shared observer nodes; `0..K` for partitioned opp subtrees
     expanded: bool,
     in_flight_expand: bool,
+    is_action_prompt: bool,
+    round: u16,
     eval_value: f32,
     first_edge: i32,
     /// Strictly public infoset hash (`0` = unset; populated only when `na_st_mpc_rho > 0.0`).
@@ -1421,6 +1447,8 @@ impl SoNode {
             particle_id,
             expanded: false,
             in_flight_expand: false,
+            is_action_prompt: false,
+            round: 0,
             eval_value: 0.0,
             first_edge: -1,
             pub_infoset_hash: 0,
@@ -1974,6 +2002,8 @@ impl SoTree {
             node.in_flight_expand = false;
             if !was_expanded {
                 node.actor = actor;
+                node.round = state.round;
+                node.is_action_prompt = matches!(state.waiting, WaitingV2::Action { .. });
                 node.eval_value = if eval_value.is_finite() {
                     eval_value.clamp(-1.0, 1.0)
                 } else {
@@ -2047,6 +2077,7 @@ impl SoTree {
         (leaf_node, det_game, actor, term_opt)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn descend_from_root_edge_inner(
         &mut self,
@@ -2054,6 +2085,44 @@ impl SoTree {
         det_game: &mut GameV2,
         root_edge_idx: usize,
         particle_id: u8,
+        c_puct: f32,
+        path: &mut Vec<(usize, usize)>,
+        skip_in_flight_expand: bool,
+        resample_rng_per_wave: bool,
+        rpo_mcts: bool,
+        root_round: u16,
+        mg_round_cutoff: bool,
+        na_st_mpc_rho: f32,
+        public_obs_merge: bool,
+        stats: &mut SearchStats,
+    ) -> Option<(Option<usize>, u8, Option<f32>, u128)> {
+        self.descend_from_root_edge_inner_with_chance_slot(
+            reg,
+            det_game,
+            root_edge_idx,
+            particle_id,
+            None,
+            c_puct,
+            path,
+            skip_in_flight_expand,
+            resample_rng_per_wave,
+            rpo_mcts,
+            root_round,
+            mg_round_cutoff,
+            na_st_mpc_rho,
+            public_obs_merge,
+            stats,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn descend_from_root_edge_inner_with_chance_slot(
+        &mut self,
+        reg: &RegistryV2,
+        det_game: &mut GameV2,
+        root_edge_idx: usize,
+        particle_id: u8,
+        chance_slot: Option<u8>,
         c_puct: f32,
         path: &mut Vec<(usize, usize)>,
         skip_in_flight_expand: bool,
@@ -2073,7 +2142,7 @@ impl SoTree {
         path.push((0, root_edge_idx));
 
         let pre_rng = det_game.state.rng;
-        let pre_pile_len = det_game.state.players[(root_actor & 1) as usize].pile.len();
+        let pre_ph = player_pile_hand_sig(&det_game.state.players[(root_actor & 1) as usize]);
         let was_init_active = matches!(
             det_game.state.waiting,
             WaitingV2::ChooseActive { is_init: true, .. }
@@ -2085,7 +2154,7 @@ impl SoTree {
         }
         let mut cur_bits = advance_interior_forced_and_reroll(reg, det_game);
         let root_step_stoch = det_game.state.rng != pre_rng
-            || det_game.state.players[(root_actor & 1) as usize].pile.len() != pre_pile_len;
+            || player_pile_hand_sig(&det_game.state.players[(root_actor & 1) as usize]) != pre_ph;
 
         if det_game.state.is_terminal() {
             let tv = terminal_val_for(&det_game.state, root_actor);
@@ -2098,8 +2167,32 @@ impl SoTree {
         }
 
         let okey = outcome_bucket_key(&det_game.state);
-        let (mut cur, created) = if public_obs_merge && next_actor == root_actor && !was_init_active
-        {
+        let (mut cur, created) = if let Some(cs) = chance_slot {
+            // Decoupled CRN ring for stochastic roots (Phases 0-2): route BOTH observer and
+            // opponent children by `(okey, pid, chance_slot)` with `child_pid = pid != SHARED_PARTICLE`.
+            let mut rkey = if public_obs_merge && next_actor != root_actor {
+                let priv_h =
+                    opp_private_route_hash(det_game, next_actor, cur_bits, !resample_rng_per_wave);
+                let base_rkey =
+                    u64::from(okey) | (u64::from(particle_id) << 16) | (u64::from(cs) << 32);
+                fnv1a_u64_mix(base_rkey, priv_h) & !(1u64 << 63)
+            } else {
+                u64::from(okey) | (u64::from(particle_id) << 16) | (u64::from(cs) << 32)
+            };
+            if was_init_active {
+                let opp = ((root_actor & 1) ^ 1) as usize;
+                let opp_slot = det_game.state.players[opp]
+                    .active_slot()
+                    .unwrap_or(0)
+                    .min(2) as u64;
+                if public_obs_merge && next_actor != root_actor {
+                    rkey = fnv1a_u64_mix(rkey, (opp_slot + 1) << 24) & !(1u64 << 63);
+                } else {
+                    rkey |= (opp_slot + 1) << 24;
+                }
+            }
+            self.get_or_insert_child(root_edge_idx, rkey, next_actor, particle_id)
+        } else if public_obs_merge && next_actor == root_actor && !was_init_active {
             let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
             let (node_idx, created) = self.get_or_merge_observer_child(
                 root_edge_idx,
@@ -2272,6 +2365,8 @@ impl SoTree {
                     appended = true;
                     if is_opp_node {
                         stats.opp_unseen_appended = stats.opp_unseen_appended.saturating_add(1);
+                    } else {
+                        stats.obs_unseen_appended = stats.obs_unseen_appended.saturating_add(1);
                     }
                 }
             }
@@ -2418,7 +2513,8 @@ impl SoTree {
 
             path.push((cur, chosen_edge));
             let inner_pre_rng = det_game.state.rng;
-            let inner_pre_pile_len = det_game.state.players[(root_actor & 1) as usize].pile.len();
+            let inner_pre_ph =
+                player_pile_hand_sig(&det_game.state.players[(root_actor & 1) as usize]);
             if let Some(act) =
                 Action::from_index(act_idx, det_game.state.waiting.is_choose_active())
             {
@@ -2426,8 +2522,8 @@ impl SoTree {
             }
             cur_bits = advance_interior_forced_and_reroll(reg, det_game);
             let inner_step_stoch = det_game.state.rng != inner_pre_rng
-                || det_game.state.players[(root_actor & 1) as usize].pile.len()
-                    != inner_pre_pile_len;
+                || player_pile_hand_sig(&det_game.state.players[(root_actor & 1) as usize])
+                    != inner_pre_ph;
 
             if det_game.state.is_terminal() {
                 let tv = terminal_val_for(&det_game.state, cur_actor);
@@ -2440,7 +2536,22 @@ impl SoTree {
             }
 
             let okey = outcome_bucket_key(&det_game.state);
-            let (child_idx, created) = if public_obs_merge && next_actor == root_actor {
+            let (child_idx, created) = if let Some(cs) = chance_slot {
+                let rkey = if public_obs_merge && next_actor != root_actor {
+                    let priv_h = opp_private_route_hash(
+                        det_game,
+                        next_actor,
+                        cur_bits,
+                        !resample_rng_per_wave,
+                    );
+                    let base_rkey =
+                        u64::from(okey) | (u64::from(particle_id) << 16) | (u64::from(cs) << 32);
+                    fnv1a_u64_mix(base_rkey, priv_h) & !(1u64 << 63)
+                } else {
+                    u64::from(okey) | (u64::from(particle_id) << 16) | (u64::from(cs) << 32)
+                };
+                self.get_or_insert_child(chosen_edge, rkey, next_actor, particle_id)
+            } else if public_obs_merge && next_actor == root_actor {
                 let mkey = obs_merge_key(reg, det_game, root_actor, cur_bits);
                 let (node_idx, created) = self.get_or_merge_observer_child(
                     chosen_edge,
@@ -2887,6 +2998,16 @@ impl OppLegalCardPool {
             }
             for sp in p_opp.supports.as_slice() {
                 if let Some(ed) = reg.entities.get(usize::from(sp.def_idx))
+                    && is_obtainable_action_card(ed)
+                {
+                    let e = board_counts.entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1);
+                }
+            }
+            for hc in p_opp.hands.as_slice() {
+                if hc.is_revealed
+                    && !hc.not_initial
+                    && let Some(ed) = reg.entities.get(usize::from(hc.def_idx))
                     && is_obtainable_action_card(ed)
                 {
                     let e = board_counts.entry(ed.official_id).or_insert(0);
@@ -3552,11 +3673,22 @@ fn sample_belief_determinization_with_prepped(
             rng.shuffle(&mut sampled[unpinned_hand_slots..]);
         }
 
+        let mut seen_budget_left: Vec<(DefIdx, u8)> = pool.seen_defs.clone();
+        let mut extra_pinned_initial: Vec<DefIdx> = Vec::new();
         let mut k = 0usize;
         for (slot, hc) in p_opp.hands.as_mut_slice().iter_mut().enumerate() {
             let (didx, is_extra, is_rev) = if let Some(pi) = pinned_slot[slot] {
                 let (_, ref cands, is_non_initial, is_revealed_pin) = pool.known_hand_slots[pi];
                 let d = cands[rng.next_bound(cands.len())];
+                if !is_non_initial {
+                    if let Some((_, rem)) = seen_budget_left.iter_mut().find(|(sd, _)| *sd == d)
+                        && *rem > 0
+                    {
+                        *rem -= 1;
+                    } else {
+                        extra_pinned_initial.push(d);
+                    }
+                }
                 (d, is_non_initial, is_revealed_pin)
             } else {
                 let (d, ex) = sampled[k];
@@ -3589,20 +3721,43 @@ fn sample_belief_determinization_with_prepped(
             k += 1;
         }
 
-        // Replace opponent `initial_pile_defs` strictly with seen + sampled initial cards (zero leak!).
+        // Replace opponent `initial_pile_defs` strictly with seen + pinned initial hand + sampled initial cards (zero leak!).
         p_opp.initial_pile_defs.clear();
-        for &(didx, cnt) in &pool.seen_defs {
-            for _ in 0..cnt {
-                if p_opp.initial_pile_defs.len() >= MAX_INITIAL_PILE {
-                    break;
+        let mut init_counts: Vec<(DefIdx, u8)> = Vec::new();
+        let mut init_has_legend = false;
+        let seen_iter = pool
+            .seen_defs
+            .iter()
+            .flat_map(|&(didx, cnt)| std::iter::repeat_n(didx, usize::from(cnt)));
+        let sampled_iter = sampled
+            .iter()
+            .filter_map(|&(didx, is_extra)| (!is_extra).then_some(didx));
+        for didx in seen_iter.chain(extra_pinned_initial).chain(sampled_iter) {
+            if p_opp.initial_pile_defs.len() >= MAX_INITIAL_PILE {
+                break;
+            }
+            let Some(ed) = reg.entities.get(usize::from(didx)) else {
+                continue;
+            };
+            let is_leg = (ed.tags & tag_bit::LEGEND) != 0;
+            if is_leg && init_has_legend {
+                continue;
+            }
+            let max_c = card_max_copies(ed) as u8;
+            if let Some((_, c)) = init_counts.iter_mut().find(|(sd, _)| *sd == didx) {
+                if *c >= max_c {
+                    continue;
                 }
-                p_opp.initial_pile_defs.push(didx);
+                *c = c.saturating_add(1);
+            } else if max_c > 0 {
+                init_counts.push((didx, 1));
+            } else {
+                continue;
             }
-        }
-        for &(didx, is_extra) in &sampled {
-            if !is_extra && p_opp.initial_pile_defs.len() < MAX_INITIAL_PILE {
-                p_opp.initial_pile_defs.push(didx);
+            if is_leg {
+                init_has_legend = true;
             }
+            p_opp.initial_pile_defs.push(didx);
         }
         p_opp.listen_dirty = true;
     } else if hand_len > 0 && pile_len > 0 && total <= MAX_HANDS + MAX_PILE {
@@ -3827,11 +3982,11 @@ fn action_root_nucleus_keep_grouped_edge(
 /// with `>= req_visits` (128 / 0.25 if `top_prior_action` is in group, else 256 / 0.40),
 /// and paired-CRN variance against the best non-sibling is not high (`<= 0.28`).
 #[allow(clippy::too_many_arguments)]
-fn sibling_tie_early_stop(
+fn sibling_tie_early_stop_ei(
     candidates: &[(usize, usize)],
     tree: &SoTree,
     def_penalized_edges: &[bool],
-    top_prior_action: usize,
+    top_prior_ei: Option<usize>,
     best_ei: usize,
     second_ei: usize,
     best_q: f32,
@@ -3856,9 +4011,11 @@ fn sibling_tie_early_stop(
     if non_sib_paired_q_std.is_some_and(|s| !s.is_finite() || s > 0.28) {
         return false;
     }
-    let top_prior_in_group = candidates
-        .iter()
-        .any(|&(a, ei)| a == top_prior_action && tree.edges[ei].key.run_occ_group_key() == gk);
+    let top_prior_in_group = top_prior_ei.is_some_and(|tpi| {
+        candidates
+            .iter()
+            .any(|&(_, ei)| ei == tpi && tree.edges[ei].key.run_occ_group_key() == gk)
+    });
     let (req_visits, req_gap) = if top_prior_in_group {
         (128u32, 0.25f32)
     } else {
@@ -3881,6 +4038,42 @@ fn sibling_tie_early_stop(
         }
     }
     true
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn sibling_tie_early_stop(
+    candidates: &[(usize, usize)],
+    tree: &SoTree,
+    def_penalized_edges: &[bool],
+    top_prior_action: usize,
+    best_ei: usize,
+    second_ei: usize,
+    best_q: f32,
+    second_q: f32,
+    best_v: u32,
+    second_v: u32,
+    non_sib_paired_q_std: Option<f32>,
+    adaptive_budget: bool,
+) -> bool {
+    let top_prior_ei = candidates
+        .iter()
+        .find(|&&(a, _)| a == top_prior_action)
+        .map(|&(_, ei)| ei);
+    sibling_tie_early_stop_ei(
+        candidates,
+        tree,
+        def_penalized_edges,
+        top_prior_ei,
+        best_ei,
+        second_ei,
+        best_q,
+        second_q,
+        best_v,
+        second_v,
+        non_sib_paired_q_std,
+        adaptive_budget,
+    )
 }
 
 /// Compute the paired-CRN standard deviation of `Q(best, k) - Q(second, k)` across particles `k`
@@ -4194,7 +4387,12 @@ fn adaptive_early_stop_reason(
     };
     let lcb_gap = q_gap - 2.58 * se_crn;
     let high_var = cur_paired_crn.is_some_and(|st| !st.diff_std.is_finite() || st.diff_std > 0.28);
-    let blowout = best_v >= 256 && second_v >= 256 && q_gap > 0.40 && lcb_gap > 0.20;
+    let blowout = allows_high_conf
+        && !high_var
+        && best_v >= 256
+        && second_v >= 256
+        && q_gap > 0.40
+        && lcb_gap > 0.20;
     let high_conf = allows_high_conf
         && !high_var
         && best_v >= 128
@@ -6365,16 +6563,20 @@ fn expected_dice_from_belief(
     pool
 }
 
-/// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
-/// runs exact Lethal DFS first (preserving `sub_target`), then `min_known_dice`-only endgame
+/// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`) with optional
+/// public `OppDeckEvidence`: runs exact Lethal DFS first (preserving `sub_target`), then
 /// `def_guard` over the top-4 policy candidates before falling back to raw argmax.
-pub fn choose_raw_tactical_action_with_sub(
+pub fn choose_raw_tactical_action_with_sub_ev(
     reg: &RegistryV2,
     game: &GameV2,
     actor: u8,
     mask_bits: u128,
     log_probs: &[f32],
+    opp_evidence: Option<&OppDeckEvidence>,
 ) -> (usize, u8, bool) {
+    if mask_bits == 0 {
+        return (IDX_DECLARE_END, 0, false);
+    }
     if mask_bits.count_ones() <= 1 && !game.has_multi_rl_target_action(reg, actor) {
         return (mask_bits.trailing_zeros() as usize, 0, false);
     }
@@ -6415,7 +6617,7 @@ pub fn choose_raw_tactical_action_with_sub(
             &zero_belief,
             &top4,
             None,
-            None,
+            opp_evidence,
         );
         if verdicts.first() == Some(&DefGuardVerdict::OppLethal)
             && let Some(safe_pos) = verdicts
@@ -6426,6 +6628,18 @@ pub fn choose_raw_tactical_action_with_sub(
         }
     }
     (top_idx, 0, false)
+}
+
+/// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
+/// delegates to [`choose_raw_tactical_action_with_sub_ev`] with `opp_evidence = None`.
+pub fn choose_raw_tactical_action_with_sub(
+    reg: &RegistryV2,
+    game: &GameV2,
+    actor: u8,
+    mask_bits: u128,
+    log_probs: &[f32],
+) -> (usize, u8, bool) {
+    choose_raw_tactical_action_with_sub_ev(reg, game, actor, mask_bits, log_probs, None)
 }
 
 /// Zero-MCTS tactical wrapper around a raw policy distribution (`log_probs`):
@@ -7053,13 +7267,21 @@ pub struct SearchCandidate {
     pub prior: f32,
     pub pv_actors: [u8; MAX_PV_LEN],
     pub pv_actions: [u8; MAX_PV_LEN],
+    pub pv_is_same_round_action: [bool; MAX_PV_LEN],
     pub pv_len: u8,
 }
 
-fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MAX_PV_LEN], u8) {
+fn extract_pv(
+    tree: &SoTree,
+    root_edge_idx: usize,
+    root_round: u16,
+    root_action_idx: usize,
+) -> ([u8; MAX_PV_LEN], [u8; MAX_PV_LEN], [bool; MAX_PV_LEN], u8) {
     let mut actors = [0u8; MAX_PV_LEN];
     let mut actions = [0u8; MAX_PV_LEN];
+    let mut is_same_round_action = [false; MAX_PV_LEN];
     let mut seen = [0i32; MAX_PV_LEN];
+    let mut same_round_open = root_action_idx != IDX_DECLARE_END;
     let mut len = 0usize;
     let mut node_i = tree.best_child_for_pv(root_edge_idx);
     while len < MAX_PV_LEN && node_i >= 0 {
@@ -7068,7 +7290,7 @@ fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MA
         }
         seen[len] = node_i;
         let node = &tree.nodes[node_i as usize];
-        if !node.expanded {
+        if !node.expanded || node.round != root_round {
             break;
         }
         let mut best_edge: Option<(usize, &SoEdge)> = None;
@@ -7098,10 +7320,16 @@ fn extract_pv(tree: &SoTree, root_edge_idx: usize) -> ([u8; MAX_PV_LEN], [u8; MA
         };
         actors[len] = node.actor;
         actions[len] = be.action_idx;
+        if same_round_open && node.is_action_prompt {
+            is_same_round_action[len] = true;
+        }
+        if be.action_idx as usize == IDX_DECLARE_END {
+            same_round_open = false;
+        }
         len += 1;
         node_i = tree.best_child_for_pv(be_idx);
     }
-    (actors, actions, len as u8)
+    (actors, actions, is_same_round_action, len as u8)
 }
 
 /// Zero-alloc diagnostic telemetry captured per `belief_puct_search_detailed` call.
@@ -7118,6 +7346,7 @@ pub struct SearchStats {
     pub max_depth: u16,
     pub leaf_depth_sum: u32,
     pub opp_unseen_appended: u32,
+    pub obs_unseen_appended: u64,
     pub opp_unseen_visits: u32,
     pub opp_unseen_picks: u32,
     pub root_top1_p: f32,
@@ -7161,6 +7390,7 @@ impl Default for SearchStats {
             max_depth: 0,
             leaf_depth_sum: 0,
             opp_unseen_appended: 0,
+            obs_unseen_appended: 0,
             opp_unseen_visits: 0,
             opp_unseen_picks: 0,
             root_top1_p: 0.0,
@@ -8282,14 +8512,14 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         }
     }
 
-    // Compute root top-1 softmax probability across candidate actions for live early stopping.
-    let (top_prior_action, p_max) = {
+    // Compute root top-1 softmax probability across candidate edges for live early stopping.
+    let (top_prior_ei, p_max) = {
         let mut max_lp = f32::NEG_INFINITY;
-        let mut best_a = candidates.first().map_or(first_legal, |&(a, _)| a);
-        for &(a, ei) in &candidates {
+        let mut best_ei = candidates.first().map_or(0usize, |&(_, ei)| ei);
+        for &(_, ei) in &candidates {
             if edge_root_lp[ei].is_finite() && edge_root_lp[ei] > max_lp {
                 max_lp = edge_root_lp[ei];
-                best_a = a;
+                best_ei = ei;
             }
         }
         let sum_exp: f32 = candidates
@@ -8315,7 +8545,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         }
         stats.root_top1_p = pm;
         stats.root_entropy = r_ent;
-        (best_a, pm)
+        (best_ei, pm)
     };
     let mut pq_sum: Vec<f64> = vec![0.0; n_root_edges * k_particles];
     let mut pq_sum2: Vec<f64> = vec![0.0; n_root_edges * k_particles];
@@ -8372,7 +8602,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         hash: u64,
     }
 
-    let mut tasks: Vec<(usize, u8, u32)> = Vec::with_capacity(MAX_WAVE_LEAVES);
+    let mut tasks: Vec<(usize, u8, u8, u32)> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut to_encode: Vec<ToEncode> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut pending: Vec<PendingLeaf> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut batch_hashes: Vec<u64> = Vec::with_capacity(MAX_WAVE_LEAVES);
@@ -8591,12 +8821,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
     let mut intra_pid_seen: HashSet<(u8, u64)> = HashSet::with_capacity(total_budget.min(2048));
     let root_round = game.state.round;
     let resample_rng_per_wave = root_kind.resamples_rng();
+    let m_init = candidates.len().max(1);
+    let chance_ring_len = (total_budget / (2 * m_init)).clamp(k_particles, 64);
     let mut particle_cursor = 0usize;
+    let mut wave_slot_cursor = 0usize;
     let mut det_scratch: Vec<GameV2> = Vec::with_capacity(MAX_WAVE_LEAVES);
     let mut last_finalist_pair: Option<(usize, usize)> = None;
     let mut final_phase_candidates: Vec<(usize, usize)> = Vec::new();
 
     let mut wave_pids = [0u8; 32];
+    let mut wave_chance_slots = [0u8; 32];
     let mut wave_seeds = [0u32; 32];
     // 4. Parallel-prepared waves across Sequential Halving phases with inner-wave deadline checks
     'phase_loop: for phase in 0..num_phases {
@@ -8721,15 +8955,29 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 let mut filled = 0usize;
                 let mut probes = 0usize;
                 let want = cur_reps.min(k_particles.saturating_sub(wave_pids_dispatched));
-                while filled < want && probes < k_particles {
-                    let pid = (particle_cursor % k_particles) as u8;
-                    particle_cursor = particle_cursor.wrapping_add(1);
+                let max_probes = if resample_rng_per_wave {
+                    chance_ring_len.max(k_particles)
+                } else {
+                    k_particles
+                };
+                while filled < want && probes < max_probes {
+                    let (chance_slot, pid, wseed) = if resample_rng_per_wave {
+                        let cs = (wave_slot_cursor % chance_ring_len) as u8;
+                        wave_slot_cursor = wave_slot_cursor.wrapping_add(1);
+                        let p = (usize::from(cs) % k_particles) as u8;
+                        (cs, p, stochastic_chance_seed(seed, cs))
+                    } else {
+                        let p = (particle_cursor % k_particles) as u8;
+                        particle_cursor = particle_cursor.wrapping_add(1);
+                        (0u8, p, rng.next_u32().max(1))
+                    };
                     probes += 1;
                     let pbit = 1u64 << (pid as usize);
                     if (wave_pid_used & pbit) == 0 {
                         wave_pid_used |= pbit;
                         wave_pids[filled] = pid;
-                        wave_seeds[filled] = rng.next_u32().max(1);
+                        wave_chance_slots[filled] = chance_slot;
+                        wave_seeds[filled] = wseed;
                         filled += 1;
                     }
                 }
@@ -8741,7 +8989,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 tasks.clear();
                 for &(_act_idx, root_ei) in &candidates {
                     for r in 0..cur_reps {
-                        tasks.push((root_ei, wave_pids[r], wave_seeds[r]));
+                        tasks.push((root_ei, wave_pids[r], wave_chance_slots[r], wave_seeds[r]));
                     }
                 }
                 let det_base = det_used;
@@ -8751,7 +8999,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     det_scratch.resize(det_end, seed_game);
                 }
                 det_used = det_end;
-                for (ti, &(_, pid, task_seed)) in tasks.iter().enumerate() {
+                for (ti, &(_, pid, _cs, task_seed)) in tasks.iter().enumerate() {
                     let det = &mut det_scratch[det_base + ti];
                     particles[pid as usize].clone_into(det);
                     if resample_rng_per_wave {
@@ -8777,7 +9025,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
 
                 // Stage 2: sequential tree descent with inner-wave deadline check
                 to_encode.clear();
-                for (ti, &(root_ei, pid, _)) in tasks.iter().enumerate() {
+                for (ti, &(root_ei, pid, cs, _)) in tasks.iter().enumerate() {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
                         stats.stop_reason = "deadline";
                         break;
@@ -8789,11 +9037,12 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         cfg.na_st_mpc_rho
                     };
                     let Some((leaf_node, leaf_actor, term_opt, leaf_bits)) = tree
-                        .descend_from_root_edge_inner(
+                        .descend_from_root_edge_inner_with_chance_slot(
                             reg,
                             det,
                             root_ei,
                             pid,
+                            resample_rng_per_wave.then_some(cs),
                             cfg.c_puct,
                             &mut path_scratch,
                             true,
@@ -9187,15 +9436,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 && cand_done_after >= 128
                 && (cand_done_after / 128) > (prev_cand_done / 128);
             if check_voi || check_std {
-                let mut best_a = candidates[0].0;
                 let mut best_ei = candidates[0].1;
                 let mut best_q = f32::NEG_INFINITY;
                 let mut best_v = 0u32;
                 let mut second_ei = candidates[0].1;
                 let mut second_q = f32::NEG_INFINITY;
                 let mut second_v = 0u32;
-                for &(a, ei) in &candidates {
+                let mut min_cand_v = u32::MAX;
+                for &(_, ei) in &candidates {
                     let e = &tree.edges[ei];
+                    min_cand_v = min_cand_v.min(e.visits);
                     let q = if e.visits > 0 {
                         e.value_sum / (e.visits as f32)
                     } else {
@@ -9208,7 +9458,6 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         best_ei = ei;
                         best_q = q;
                         best_v = e.visits;
-                        best_a = a;
                     } else if q > second_q {
                         second_ei = ei;
                         second_q = q;
@@ -9226,14 +9475,26 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 );
                 let cur_paired_q_std = cur_paired_crn.map(|s| s.diff_std);
                 let best_def_penalized = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
+                let req_second_v = (k_particles as u32).max(32);
+                let voi_crn_ok = if k_particles >= 6 {
+                    cur_paired_crn.is_some_and(|s| {
+                        let se = s.diff_std / (s.n_shared as f32).sqrt();
+                        s.n_shared >= 6
+                            && s.diff_std.is_finite()
+                            && s.diff_std < 0.12
+                            && (q_gap - 2.58 * se) > 0.0
+                    })
+                } else {
+                    cur_paired_q_std.is_some_and(|s| s < 0.12)
+                };
                 if check_voi
                     && best_v >= (k_particles as u32).saturating_mul(2).max(64)
-                    && second_v >= (k_particles as u32).max(32)
-                    && stats.max_depth >= 2
-                    && best_a == top_prior_action
+                    && min_cand_v >= req_second_v
+                    && stats.max_depth >= 3
+                    && best_ei == top_prior_ei
                     && p_max >= 0.96
                     && q_gap >= 0.28
-                    && cur_paired_q_std.is_some_and(|s| s < 0.12)
+                    && voi_crn_ok
                     && !best_def_penalized
                 {
                     stats.stop_reason = "voi_probe_commit";
@@ -9261,11 +9522,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         )
                         .map(|s| s.diff_std)
                     });
-                    if sibling_tie_early_stop(
+                    if sibling_tie_early_stop_ei(
                         &candidates,
                         &tree,
                         &def_penalized_edges,
-                        top_prior_action,
+                        Some(top_prior_ei),
                         best_ei,
                         second_ei,
                         best_q,
@@ -9280,12 +9541,13 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     }
                 }
                 if check_std
+                    && stats.max_depth >= 3
                     && let Some(reason) = adaptive_early_stop_reason(
                         best_v,
-                        second_v,
+                        second_v.min(min_cand_v),
                         q_gap,
                         p_max,
-                        best_a == top_prior_action,
+                        best_ei == top_prior_ei,
                         cur_paired_crn,
                         best_def_penalized,
                         root_kind.allows_high_conf_stop(),
@@ -9389,15 +9651,16 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             && phase + 1 < num_phases
             && candidates.len() >= 2
         {
-            let mut best_a = candidates[0].0;
             let mut best_ei = candidates[0].1;
             let mut best_q = f32::NEG_INFINITY;
             let mut best_v = 0u32;
             let mut second_ei = candidates[0].1;
             let mut second_q = f32::NEG_INFINITY;
             let mut second_v = 0u32;
-            for &(a, ei) in &candidates {
+            let mut min_cand_v = u32::MAX;
+            for &(_, ei) in &candidates {
                 let e = &tree.edges[ei];
+                min_cand_v = min_cand_v.min(e.visits);
                 let q = if e.visits > 0 {
                     e.value_sum / (e.visits as f32)
                 } else {
@@ -9410,7 +9673,6 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                     best_ei = ei;
                     best_q = q;
                     best_v = e.visits;
-                    best_a = a;
                 } else if q > second_q {
                     second_ei = ei;
                     second_q = q;
@@ -9451,11 +9713,11 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         )
                         .map(|s| s.diff_std)
                     });
-                    if sibling_tie_early_stop(
+                    if sibling_tie_early_stop_ei(
                         &candidates,
                         &tree,
                         &def_penalized_edges,
-                        top_prior_action,
+                        Some(top_prior_ei),
                         best_ei,
                         second_ei,
                         best_q,
@@ -9469,17 +9731,19 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                         break;
                     }
                 }
-                if let Some(reason) = adaptive_early_stop_reason(
-                    best_v,
-                    second_v,
-                    q_gap,
-                    p_max,
-                    best_a == top_prior_action,
-                    cur_paired_crn,
-                    best_def_penalized,
-                    root_kind.allows_high_conf_stop(),
-                    cfg.adaptive_budget,
-                ) {
+                if stats.max_depth >= 3
+                    && let Some(reason) = adaptive_early_stop_reason(
+                        best_v,
+                        second_v.min(min_cand_v),
+                        q_gap,
+                        p_max,
+                        best_ei == top_prior_ei,
+                        cur_paired_crn,
+                        best_def_penalized,
+                        root_kind.allows_high_conf_stop(),
+                        cfg.adaptive_budget,
+                    )
+                {
                     stats.stop_reason = reason;
                     break;
                 }
@@ -9497,6 +9761,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         if phase == 0
             && phase + 1 < num_phases
             && total_budget >= 32
+            && root_kind.allows_high_conf_stop()
+            && stats.max_depth >= 2
             && root_v_pub >= 0.95
             && !candidates.is_empty()
         {
@@ -9508,18 +9774,36 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
                 root_v_pub
             };
             let best_def_pen = def_penalized_edges.get(best_ei).copied().unwrap_or(false);
-            let high_var_trim = candidates.len() >= 2
-                && paired_crn_stats(
-                    &pq_sum,
-                    &pq_cnt,
-                    k_particles,
-                    n_root_edges,
-                    candidates[0].1,
-                    candidates[1].1,
-                )
-                .map(|s| s.diff_std)
-                .is_some_and(|s| !s.is_finite() || s > 0.20);
-            if best_q0 >= 0.90 && !high_var_trim && !best_def_pen {
+            let q_gap_ok = if candidates.len() >= 2 {
+                let max_other_q0 = candidates[1..]
+                    .iter()
+                    .filter_map(|&(_, ei)| {
+                        let e = &tree.edges[ei];
+                        (e.visits > 0).then_some(e.value_sum / (e.visits as f32))
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+                max_other_q0.is_finite() && (best_q0 - max_other_q0) >= 0.15
+            } else {
+                true
+            };
+            let paired = (candidates.len() >= 2)
+                .then(|| {
+                    paired_crn_stats(
+                        &pq_sum,
+                        &pq_cnt,
+                        k_particles,
+                        n_root_edges,
+                        candidates[0].1,
+                        candidates[1].1,
+                    )
+                })
+                .flatten();
+            let mut high_var_trim =
+                paired.is_some_and(|s| !s.diff_std.is_finite() || s.diff_std > 0.20);
+            if k_particles >= 6 && candidates.len() >= 2 && paired.is_none() {
+                high_var_trim = true;
+            }
+            if best_q0 >= 0.90 && q_gap_ok && !high_var_trim && !best_def_pen {
                 let rem = total_budget.saturating_sub(sims_used);
                 let rem_phases = num_phases - 1 - phase;
                 let trimmed_rem = (rem / 3).max(candidates.len().saturating_mul(rem_phases));
@@ -9674,7 +9958,8 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
         } else {
             root_v_pub
         };
-        let (pv_actors, pv_actions, pv_len) = extract_pv(&tree, ei as usize);
+        let (pv_actors, pv_actions, pv_is_same_round_action, pv_len) =
+            extract_pv(&tree, ei as usize, root_round, e.action_idx as usize);
         all_root.push(SearchCandidate {
             action_idx: e.action_idx as usize,
             sub_target: e.sub_target,
@@ -9683,6 +9968,7 @@ fn belief_puct_search_core<E: SearchEvaluator + ?Sized>(
             prior: e.prior,
             pv_actors,
             pv_actions,
+            pv_is_same_round_action,
             pv_len,
         });
         ei = e.next_edge;

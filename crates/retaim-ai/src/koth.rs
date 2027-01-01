@@ -15,7 +15,7 @@
 // - `<runs-dir>/blind_box_seats.{lock,json}` (cross-process global blind-box cap with 30s handover)
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -829,6 +829,7 @@ struct ForgeDeckEntry {
     name: String,
     share_code: String,
     chars: [u32; 3],
+    cards: [u32; 30],
     trio: [u32; 3],
 }
 
@@ -909,6 +910,7 @@ fn load_forge_deck_entries(path: &Path) -> Result<Vec<ForgeDeckEntry>, String> {
                         name: deck_name,
                         share_code: trimmed.to_string(),
                         chars,
+                        cards,
                         trio: canonical_trio(&chars),
                     });
                 }
@@ -963,6 +965,88 @@ struct ForgeSubOutcome {
     pool_warning: Option<String>,
 }
 
+/// Enumerate `candidate_slots` unioned with all `slot<N>.lock` files in `runs_dir` so disjoint
+/// fleets observe each other's active trios and share codes under `forge_dedup.lock`.
+fn collect_active_counts_for_dedup(
+    runs_dir: &Path,
+    candidate_slots: &[usize],
+    self_slot: usize,
+    only_live_slots: bool,
+) -> (HashMap<[u32; 3], usize>, HashMap<String, usize>) {
+    let mut all_slots: BTreeSet<usize> = candidate_slots
+        .iter()
+        .copied()
+        .filter(|&s| s != self_slot)
+        .collect();
+    if let Ok(entries) = fs::read_dir(runs_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(name) = fname.to_str() else {
+                continue;
+            };
+            if let Some(num_str) = name
+                .strip_prefix("slot")
+                .and_then(|s| s.strip_suffix(".lock"))
+                && let Ok(other) = num_str.parse::<usize>()
+                && other > 0
+                && other != self_slot
+            {
+                all_slots.insert(other);
+            }
+        }
+    }
+    let mut active_trios: HashMap<[u32; 3], usize> = HashMap::new();
+    let mut active_codes: HashMap<String, usize> = HashMap::new();
+    for other in all_slots {
+        if only_live_slots && !is_slot_lock_held(runs_dir, other) {
+            continue;
+        }
+        let other_path = runs_dir.join(format!("slot{other}_deck.json"));
+        if let Ok(other_cfg) = read_slot_deck(&other_path)
+            && let Ok((other_chars, _)) = decode_share_code(&REGISTRY_V2, &other_cfg.share_code)
+        {
+            *active_trios
+                .entry(canonical_trio(&other_chars))
+                .or_insert(0) += 1;
+            *active_codes.entry(other_cfg.share_code).or_insert(0) += 1;
+        }
+    }
+    (active_trios, active_codes)
+}
+
+fn pick_forge_entry<'a>(
+    entries: &'a [ForgeDeckEntry],
+    active_trios: &HashMap<[u32; 3], usize>,
+    active_codes: &HashMap<String, usize>,
+    prev_trio: Option<[u32; 3]>,
+    rotation_seed: usize,
+    max_allowed_dup: Option<usize>,
+) -> Option<&'a ForgeDeckEntry> {
+    let n = entries.len();
+    if n == 0 {
+        return None;
+    }
+    let start = rotation_seed % n;
+    let ordered = || (0..n).map(|offset| &entries[(start + offset) % n]);
+    ordered()
+        .find(|e| !active_trios.contains_key(&e.trio) && Some(e.trio) != prev_trio)
+        .or_else(|| ordered().find(|e| !active_trios.contains_key(&e.trio)))
+        .or_else(|| {
+            ordered()
+                .filter(|e| {
+                    let active = active_trios.get(&e.trio).copied().unwrap_or(0);
+                    max_allowed_dup.is_none_or(|cap| active < cap)
+                })
+                .min_by_key(|e| {
+                    (
+                        active_trios.get(&e.trio).copied().unwrap_or(0),
+                        active_codes.get(&e.share_code).copied().unwrap_or(0),
+                        usize::from(Some(e.trio) == prev_trio),
+                    )
+                })
+        })
+}
+
 /// Atomically check cross-slot trio duplicates (filtering strictly to live flock-held slots when
 /// `only_live_slots` is true) and persist `next_cfg`, substituting an unused AI-forged deck when
 /// `dup_count >= max_dup_trios`.
@@ -1005,23 +1089,8 @@ fn persist_swap_with_forge_dedup(
         .lock()
         .map_err(|e| format!("failed to lock {}: {e}", lock_path.display()))?;
 
-    let mut active_trios: HashMap<[u32; 3], usize> = HashMap::new();
-    for &other in candidate_slots {
-        if other == slot {
-            continue;
-        }
-        if only_live_slots && !is_slot_lock_held(runs_dir, other) {
-            continue;
-        }
-        let other_path = runs_dir.join(format!("slot{other}_deck.json"));
-        if let Ok(other_cfg) = read_slot_deck(&other_path)
-            && let Ok((other_chars, _)) = decode_share_code(&REGISTRY_V2, &other_cfg.share_code)
-        {
-            *active_trios
-                .entry(canonical_trio(&other_chars))
-                .or_insert(0) += 1;
-        }
-    }
+    let (active_trios, active_codes) =
+        collect_active_counts_for_dedup(runs_dir, candidate_slots, slot, only_live_slots);
 
     let cand_trio = decode_share_code(&REGISTRY_V2, &next_cfg.share_code)
         .ok()
@@ -1037,28 +1106,21 @@ fn persist_swap_with_forge_dedup(
     if dup_count >= max_dup_trios {
         match load_forge_deck_entries(pool_path) {
             Ok(entries) if !entries.is_empty() => {
-                let n = entries.len();
-                let start = ((room_id.unsigned_abs() as usize).wrapping_add(slot)) % n;
-                let ordered = || (0..n).map(|offset| &entries[(start + offset) % n]);
-
-                let chosen = ordered()
-                    .find(|e| !active_trios.contains_key(&e.trio) && Some(e.trio) != prev_trio)
-                    .or_else(|| ordered().find(|e| !active_trios.contains_key(&e.trio)))
-                    .or_else(|| {
-                        ordered()
-                            .min_by_key(|e| {
-                                (
-                                    active_trios.get(&e.trio).copied().unwrap_or(0),
-                                    usize::from(Some(e.trio) == prev_trio),
-                                )
-                            })
-                            .filter(|e| active_trios.get(&e.trio).copied().unwrap_or(0) < dup_count)
-                    });
+                let cap = max_dup_trios.min(dup_count);
+                let chosen = pick_forge_entry(
+                    &entries,
+                    &active_trios,
+                    &active_codes,
+                    prev_trio,
+                    (room_id.unsigned_abs() as usize).wrapping_add(slot),
+                    Some(cap),
+                );
 
                 if let Some(pick) = chosen {
                     next_cfg.share_code = pick.share_code.clone();
                     next_cfg.label = Some(format_trio_label(&pick.chars, &pick.name, names_map));
                     next_cfg.deck_source = "forge".to_string();
+                    next_cfg.source_opp = Some(pick.name.clone());
                     substituted = true;
                     picked_name = Some(pick.name.clone());
                 }
@@ -1556,6 +1618,7 @@ struct KothConfig {
     share_id_json: Option<PathBuf>,
     forge_decks: Option<PathBuf>,
     max_dup_trios: usize,
+    refresh_stale_forge: bool,
 }
 
 fn print_usage() {
@@ -1592,6 +1655,7 @@ Options:
   --share-id-json <path>       Optional path to share_id.json override
   --forge-decks <path.toml>    Optional TOML pool of AI-forged decks substituted on duplicate-trio swaps (reloaded dynamically)
   --max-dup-trios <N>          Max other slots allowed to hold the same trio before substituting a forge deck (default: 1; 0 disables)
+  --refresh-stale-forge        Allow auto-refreshing stale forge decks even when win_streak > 0 (default: win_streak == 0 only)
   -h, --help                   Show this help message and exit",
         retaim_search::generated_cli::SEARCH_USAGE_LINES
     );
@@ -1657,6 +1721,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
         share_id_json: None,
         forge_decks: None,
         max_dup_trios: 1,
+        refresh_stale_forge: false,
     };
 
     let mut i = 0usize;
@@ -1790,6 +1855,7 @@ fn parse_koth_args(args: &[String]) -> Result<Option<KothConfig>, String> {
                     .parse()
                     .map_err(|_| format!("invalid --max-dup-trios: `{raw}`"))?;
             }
+            "--refresh-stale-forge" => cfg.refresh_stale_forge = true,
             other => {
                 let mut tmp_scfg = BeliefSearchConfig {
                     num_worlds: cfg.search_worlds,
@@ -2137,7 +2203,10 @@ fn claim_or_release_blind_box_with_pid(
     };
     let mut slots = load_blind_seats(runs_dir);
     prune_blind_seats(&mut slots, runs_dir, now_ms);
-    let is_blind = if global_hide || explicit_hide_slot {
+    if global_hide {
+        return (true, slots.len());
+    }
+    let is_blind = if explicit_hide_slot {
         slots.insert(
             slot,
             BlindSeatEntry {
@@ -2147,11 +2216,15 @@ fn claim_or_release_blind_box_with_pid(
         );
         true
     } else if !qualifies_streak {
-        if slots.get(&slot).is_some_and(|e| e.pid == my_pid) {
+        if slots
+            .get(&slot)
+            .is_some_and(|e| e.pid == my_pid || e.handover_until_ms.is_some())
+        {
             slots.remove(&slot);
         }
         false
-    } else if slots.contains_key(&slot)
+    } else if (slots.contains_key(&slot)
+        && (max_blind_box_rooms == 0 || slots.len() <= max_blind_box_rooms))
         || max_blind_box_rooms == 0
         || slots.len() < max_blind_box_rooms
     {
@@ -2164,6 +2237,12 @@ fn claim_or_release_blind_box_with_pid(
         );
         true
     } else {
+        if slots
+            .get(&slot)
+            .is_some_and(|e| e.pid == my_pid || e.handover_until_ms.is_some())
+        {
+            slots.remove(&slot);
+        }
         false
     };
     save_blind_seats(runs_dir, &slots);
@@ -2176,9 +2255,12 @@ fn release_blind_box_with_pid(
     my_pid: u32,
     now_ms: u64,
     global_hide: bool,
-    explicit_hide_slot: bool,
+    _explicit_hide_slot: bool,
     preserve_for_handover: bool,
 ) {
+    if global_hide {
+        return;
+    }
     let _guard = match open_and_lock_blind_store(runs_dir) {
         Ok(g) => g,
         Err(e) => {
@@ -2192,19 +2274,7 @@ fn release_blind_box_with_pid(
     if slots.get(&slot).is_some_and(|e| e.pid != my_pid) {
         return;
     }
-    if global_hide || explicit_hide_slot {
-        if preserve_for_handover {
-            slots.insert(
-                slot,
-                BlindSeatEntry {
-                    pid: my_pid,
-                    handover_until_ms: Some(now_ms.saturating_add(BLIND_BOX_HANDOVER_TTL_MS)),
-                },
-            );
-        } else if slots.get(&slot).is_some_and(|e| e.pid == my_pid) {
-            slots.remove(&slot);
-        }
-    } else if preserve_for_handover {
+    if preserve_for_handover {
         if let Some(entry) = slots.get_mut(&slot)
             && entry.pid == my_pid
         {
@@ -2476,8 +2546,10 @@ fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Res
             slot_deck_path.display()
         ));
     };
-    decode_share_code(&REGISTRY_V2, code)
+    let (chars, cards) = decode_share_code(&REGISTRY_V2, code)
         .map_err(|e| format!("invalid seed --deck-code `{code}` for slot {slot}: {e}"))?;
+    verify_deck_parts(&REGISTRY_V2, &chars, &cards)
+        .map_err(|e| format!("illegal seed --deck-code `{code}` for slot {slot}: {e}"))?;
     let seed = SlotDeckConfig {
         share_code: code.clone(),
         label: Some(
@@ -2494,6 +2566,182 @@ fn ensure_seed_deck(cfg: &KothConfig, slot: usize, slot_deck_path: &Path) -> Res
         updated_at: Some(iso_timestamp_now()),
     };
     write_slot_deck_atomic(slot_deck_path, &seed)
+}
+
+/// Validate a loaded slot deck with `verify_deck_parts`, repairing invalid decks fail-safe from
+/// `--forge-decks` or the fallback seed `--deck-code`, and optionally refreshing stale
+/// `deck_source == "forge"` entries (under `forge_dedup.lock`) only when `win_streak == 0` or
+/// `refresh_stale_forge` is explicitly opted in.
+#[allow(clippy::too_many_arguments)]
+fn maybe_refresh_or_repair_slot_deck(
+    runs_dir: &Path,
+    candidate_slots: &[usize],
+    slot: usize,
+    slot_deck_path: &Path,
+    deck_cfg: SlotDeckConfig,
+    forge_decks_path: Option<&Path>,
+    seed_deck_code: Option<&str>,
+    seed_deck_label: Option<&str>,
+    refresh_stale_forge: bool,
+    names_map: &HashMap<String, String>,
+    forge_lock: &Mutex<()>,
+) -> Result<(SlotDeckConfig, [u32; 3], [u32; 30], Option<String>), String> {
+    type RefreshedForgeDeck = (SlotDeckConfig, [u32; 3], [u32; 30], String);
+    let pick_and_persist_forge = |pool_path: &Path,
+                                  prev_trio: Option<[u32; 3]>,
+                                  reason: &str|
+     -> Result<Option<RefreshedForgeDeck>, String> {
+        let _in_proc = forge_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let lock_path = runs_dir.join("forge_dedup.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("failed to open {}: {e}", lock_path.display()))?;
+        lock_file
+            .lock()
+            .map_err(|e| format!("failed to lock {}: {e}", lock_path.display()))?;
+        let entries = load_forge_deck_entries(pool_path)?;
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let (active_trios, active_codes) =
+            collect_active_counts_for_dedup(runs_dir, candidate_slots, slot, true);
+        let Some(pick) = pick_forge_entry(
+            &entries,
+            &active_trios,
+            &active_codes,
+            prev_trio,
+            slot,
+            None,
+        ) else {
+            return Ok(None);
+        };
+        let next_cfg = SlotDeckConfig {
+            share_code: pick.share_code.clone(),
+            label: Some(format_trio_label(&pick.chars, &pick.name, names_map)),
+            win_streak: 0,
+            deck_source: "forge".to_string(),
+            deck_age_matches: 0,
+            parent_room_id: None,
+            source_room: None,
+            source_opp: Some(pick.name.clone()),
+            updated_at: Some(iso_timestamp_now()),
+        };
+        write_slot_deck_atomic(slot_deck_path, &next_cfg)?;
+        let msg = format!(
+            "{reason} -> replaced with active forge deck {} ({})",
+            pick.name, pick.share_code
+        );
+        Ok(Some((next_cfg, pick.chars, pick.cards, msg)))
+    };
+
+    let decoded = decode_share_code(&REGISTRY_V2, &deck_cfg.share_code).and_then(|(ch, ca)| {
+        verify_deck_parts(&REGISTRY_V2, &ch, &ca).map_err(|e| format!("{e}"))?;
+        Ok((ch, ca))
+    });
+
+    match decoded {
+        Ok((chars, cards)) => {
+            let should_check_stale = deck_cfg.deck_source == "forge"
+                && (deck_cfg.win_streak == 0 || refresh_stale_forge);
+            if should_check_stale && let Some(pool_path) = forge_decks_path {
+                match load_forge_deck_entries(pool_path) {
+                    Ok(entries) if !entries.is_empty() => {
+                        let in_pool = entries.iter().any(|e| e.share_code == deck_cfg.share_code);
+                        if !in_pool {
+                            let reason = format!(
+                                "Stale forge deck `{}` (streak={}) not in {}",
+                                deck_cfg.share_code,
+                                deck_cfg.win_streak,
+                                pool_path.display()
+                            );
+                            match pick_and_persist_forge(
+                                pool_path,
+                                Some(canonical_trio(&chars)),
+                                &reason,
+                            ) {
+                                Ok(Some((next_cfg, nc, nca, msg))) => {
+                                    return Ok((next_cfg, nc, nca, Some(msg)));
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    return Ok((
+                                        deck_cfg,
+                                        chars,
+                                        cards,
+                                        Some(format!("Stale forge refresh warning: {e}")),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        return Ok((
+                            deck_cfg,
+                            chars,
+                            cards,
+                            Some(format!(
+                                "Stale forge check warning: {} has 0 valid decks",
+                                pool_path.display()
+                            )),
+                        ));
+                    }
+                    Err(e) => {
+                        return Ok((
+                            deck_cfg,
+                            chars,
+                            cards,
+                            Some(format!("Stale forge check warning: {e}")),
+                        ));
+                    }
+                }
+            }
+            Ok((deck_cfg, chars, cards, None))
+        }
+        Err(invalid_err) => {
+            if let Some(pool_path) = forge_decks_path
+                && let Ok(Some((next_cfg, nc, nca, msg))) = pick_and_persist_forge(
+                    pool_path,
+                    None,
+                    &format!(
+                        "Invalid slot{slot} deck `{}` ({invalid_err})",
+                        deck_cfg.share_code
+                    ),
+                )
+            {
+                return Ok((next_cfg, nc, nca, Some(msg)));
+            }
+            if let Some(seed_code) = seed_deck_code
+                && let Ok((sc, sca)) = decode_share_code(&REGISTRY_V2, seed_code)
+                && verify_deck_parts(&REGISTRY_V2, &sc, &sca).is_ok()
+            {
+                let next_cfg = SlotDeckConfig {
+                    share_code: seed_code.to_string(),
+                    label: Some(seed_deck_label.unwrap_or("种子卡组").to_string()),
+                    win_streak: 0,
+                    deck_source: "seed".to_string(),
+                    deck_age_matches: 0,
+                    parent_room_id: None,
+                    source_room: None,
+                    source_opp: None,
+                    updated_at: Some(iso_timestamp_now()),
+                };
+                write_slot_deck_atomic(slot_deck_path, &next_cfg)?;
+                let msg = format!(
+                    "Invalid slot{slot} deck `{}` ({invalid_err}) -> replaced with fallback seed deck ({seed_code})",
+                    deck_cfg.share_code
+                );
+                return Ok((next_cfg, sc, sca, Some(msg)));
+            }
+            Err(format!(
+                "Invalid share_code `{}` in slot{slot}_deck.json ({invalid_err}) and no valid forge/seed replacement available",
+                deck_cfg.share_code
+            ))
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2576,19 +2824,31 @@ fn run_slot_loop(
                 continue;
             }
         };
-        let (chars, cards) = match decode_share_code(&REGISTRY_V2, &deck_cfg.share_code) {
-            Ok(pair) => pair,
+        let (deck_cfg, chars, cards, deck_note) = match maybe_refresh_or_repair_slot_deck(
+            &cfg.runs_dir,
+            &cfg.slots,
+            slot,
+            &slot_deck_path,
+            deck_cfg,
+            cfg.forge_decks.as_deref(),
+            cfg.deck_code.as_deref(),
+            cfg.deck_label.as_deref(),
+            cfg.refresh_stale_forge,
+            names_map,
+            &shared.forge_lock,
+        ) {
+            Ok(res) => res,
             Err(e) => {
-                logger.log(&format!(
-                    "Invalid share_code `{}` in slot{slot}_deck.json: {e}; retrying in 15s...",
-                    deck_cfg.share_code
-                ));
+                logger.log(&format!("{e}; retrying in 15s..."));
                 if !shared.sleep_slot_interruptible(slot_stop, Duration::from_secs(15)) {
                     break;
                 }
                 continue;
             }
         };
+        if let Some(msg) = deck_note {
+            logger.log(&msg);
+        }
         let deck_payload = DeckPayload {
             characters: chars.to_vec(),
             cards: cards.to_vec(),
@@ -2646,6 +2906,8 @@ fn run_slot_loop(
             checkpoint: Some(&model.ckpt_path),
             checkpoint_arch: Some(&model.arch),
             checkpoint_update: model.upd_num,
+            deck_source: Some(deck_cfg.deck_source.as_str()),
+            tag: Some(model.tag.as_str()),
             is_private: false,
             log_dir: Some(&matches_dir),
             match_no,
@@ -3082,8 +3344,13 @@ pub fn run_koth_server(args: &[String]) {
             std::process::exit(1);
         }
     };
-    if let Some(ref p) = cfg.mps_prior_path
-        && let Err(e) = retaim_search::mps_prior::validate_mps_prior_path(p)
+    if let Some(ref p) = cfg.mps_prior_path {
+        if let Err(e) = retaim_search::mps_prior::validate_mps_prior_path(p) {
+            eprintln!("[RetaimAI koth] {e}");
+            std::process::exit(1);
+        }
+    } else if cfg.mps_prior_weight > 0.0
+        && let Err(e) = retaim_search::mps_prior::validate_default_mps_prior()
     {
         eprintln!("[RetaimAI koth] {e}");
         std::process::exit(1);
@@ -3184,7 +3451,7 @@ pub fn run_koth_server(args: &[String]) {
         match InferenceServer::spawn_native_metal_with_fast_leaf(
             init_ckpt,
             cfg.fast_leaf_ckpt.clone(),
-            cfg.opp_oracle_leaf,
+            cfg.opp_oracle_leaf || cfg.use_sym_oracle_leaf,
             Some(on_fatal),
         ) {
             Ok(pair) => pair,
@@ -3196,7 +3463,7 @@ pub fn run_koth_server(args: &[String]) {
     } else {
         let init_fast_leaf = cfg.fast_leaf_ckpt.clone();
         match InferenceServer::spawn_with_init_fast_leaf(
-            cfg.opp_oracle_leaf,
+            cfg.opp_oracle_leaf || cfg.use_sym_oracle_leaf,
             Some(on_fatal),
             move || {
                 let device = init_optimal_device();
@@ -4909,6 +5176,358 @@ mod tests {
         .expect("config");
         assert_eq!(parsed.forge_decks, Some(forge_path));
         assert_eq!(parsed.max_dup_trios, 2);
+        assert!(!parsed.refresh_stale_forge);
+
+        let parsed_refresh = parse_koth_args(&["--refresh-stale-forge".to_string()])
+            .expect("parse refresh flag")
+            .expect("config");
+        assert!(parsed_refresh.refresh_stale_forge);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blind_box_stale_handover_lowered_cap_and_global_hide_isolation() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_blind_box_quota_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let make_live = |pid: u32| {
+            let p = dir.join(format!("koth_pid_{pid}.lock"));
+            let f = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(p)
+                .unwrap();
+            f.lock().unwrap();
+            f
+        };
+        let pid_a = 910_001;
+        let pid_b = 910_002;
+        let lock_a = make_live(pid_a);
+        let lock_b = make_live(pid_b);
+        let t0 = 2_000_000u64;
+
+        // global_hide must NOT insert into blind_box_seats.json on claim or release.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 1, pid_a, t0, true, false, false, 4),
+            (true, 0)
+        );
+        release_blind_box_with_pid(&dir, 1, pid_a, t0 + 100, true, false, true);
+        assert!(load_blind_seats(&dir).is_empty());
+
+        // Never-opened explicit_hide_slot release must NOT insert a handover tombstone.
+        release_blind_box_with_pid(&dir, 2, pid_a, t0 + 200, false, true, true);
+        assert!(load_blind_seats(&dir).is_empty());
+
+        // Active explicit_hide_slot still writes a handover tombstone on voluntary release.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_a, t0 + 300, false, true, false, 4),
+            (true, 1)
+        );
+        release_blind_box_with_pid(&dir, 2, pid_a, t0 + 400, false, true, true);
+        assert!(
+            load_blind_seats(&dir)
+                .get(&2)
+                .is_some_and(|e| e.handover_until_ms.is_some())
+        );
+
+        // Another PID with !qualifies_streak cleans up a stale handover tombstone on slot 2.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_b, t0 + 500, false, false, false, 4),
+            (false, 0)
+        );
+        assert!(!load_blind_seats(&dir).contains_key(&2));
+
+        // Lowered cap (3 -> 2): excess slot drops cleanly on renewal while remaining 2 keep seats.
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 1, pid_a, t0 + 600, false, false, true, 3),
+            (true, 1)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_a, t0 + 600, false, false, true, 3),
+            (true, 2)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 3, pid_b, t0 + 600, false, false, true, 3),
+            (true, 3)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 1, pid_a, t0 + 700, false, false, true, 2),
+            (false, 2)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 2, pid_a, t0 + 700, false, false, true, 2),
+            (true, 2)
+        );
+        assert_eq!(
+            claim_or_release_blind_box_with_pid(&dir, 3, pid_b, t0 + 700, false, false, true, 2),
+            (true, 2)
+        );
+
+        drop(lock_a);
+        drop(lock_b);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_swap_respects_max_dup_trios_code_tiebreak_source_opp_and_disjoint_fleet() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_forge_dedup_ext_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        let code_of = |i: usize| {
+            let d = &pool.decks[i];
+            encode_share_code(&d.characters, &d.cards).expect("encode meta deck")
+        };
+        let c0 = code_of(0);
+        let c2 = code_of(2);
+        // Same trio as deck[2] with a distinct valid 30-card list.
+        let mut alt_cards = pool.decks[2].cards;
+        let mut alt_code = None;
+        for j in 0..pool.decks.len() {
+            if j == 2 {
+                continue;
+            }
+            for &cand_card in &pool.decks[j].cards {
+                if alt_cards.iter().filter(|&&c| c == cand_card).count() == 0 {
+                    alt_cards[0] = cand_card;
+                    if verify_deck_parts(&REGISTRY_V2, &pool.decks[2].characters, &alt_cards)
+                        .is_ok()
+                        && let Ok(sc) = encode_share_code(&pool.decks[2].characters, &alt_cards)
+                        && sc != c2
+                    {
+                        alt_code = Some(sc);
+                        break;
+                    }
+                    alt_cards[0] = pool.decks[2].cards[0];
+                }
+            }
+            if alt_code.is_some() {
+                break;
+            }
+        }
+        let c2_alt = alt_code.expect("construct alternate valid share code for same trio");
+
+        let forge_path = dir.join("forge_pool.toml");
+        fs::write(
+            &forge_path,
+            format!(
+                "[[deck]]\nname = \"Forge-C2\"\nshare_code = \"{c2}\"\n\n[[deck]]\nname = \"Forge-C2-Alt\"\nshare_code = \"{c2_alt}\"\n"
+            ),
+        )
+        .unwrap();
+
+        let mk_cfg = |code: &str, src: &str, opp: &str| SlotDeckConfig {
+            share_code: code.to_string(),
+            label: Some("lbl".to_string()),
+            win_streak: 0,
+            deck_source: src.to_string(),
+            deck_age_matches: 0,
+            parent_room_id: None,
+            source_room: Some(50),
+            source_opp: Some(opp.to_string()),
+            updated_at: Some("2026-12-27T00:00:00Z".to_string()),
+        };
+        let names_map = HashMap::new();
+        let lock = Mutex::new(());
+        let slot1_path = dir.join("slot1_deck.json");
+
+        // Live slots 2 & 3 hold c0 (dup_count=2); disjoint slot 9 (not in candidate_slots!) holds c2.
+        let _l2 = try_acquire_slot_lock(&dir, 2).unwrap().unwrap();
+        let _l3 = try_acquire_slot_lock(&dir, 3).unwrap().unwrap();
+        let _l9 = try_acquire_slot_lock(&dir, 9).unwrap().unwrap();
+        write_slot_deck_atomic(&dir.join("slot2_deck.json"), &mk_cfg(&c0, "opponent", "a"))
+            .unwrap();
+        write_slot_deck_atomic(&dir.join("slot3_deck.json"), &mk_cfg(&c0, "opponent", "b"))
+            .unwrap();
+        write_slot_deck_atomic(&dir.join("slot9_deck.json"), &mk_cfg(&c2, "forge", "f9")).unwrap();
+
+        // max_dup_trios=2: both forge entries have trio_count=1 < 2, so substitution fires and
+        // share-code tie-break MUST pick Forge-C2-Alt (code_count=0 over Forge-C2's code_count=1)
+        // AND clear challenger source_opp to picked name.
+        let out_tiebreak = persist_swap_with_forge_dedup(
+            &dir,
+            &[1, 2, 3],
+            1,
+            &slot1_path,
+            None,
+            mk_cfg(&c0, "opponent", "challenger_xyz"),
+            10,
+            Some(&forge_path),
+            2,
+            true,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert!(out_tiebreak.substituted);
+        assert_eq!(out_tiebreak.persisted.share_code, c2_alt);
+        assert_eq!(
+            out_tiebreak.persisted.source_opp.as_deref(),
+            Some("Forge-C2-Alt")
+        );
+
+        // max_dup_trios=1: every forge entry already has trio_count=1 >= max_dup_trios(1),
+        // so 3rd fallback MUST NOT bypass max_dup_trios (even when dup_count=2 > 1).
+        let out_capped = persist_swap_with_forge_dedup(
+            &dir,
+            &[1, 2, 3],
+            1,
+            &slot1_path,
+            None,
+            mk_cfg(&c0, "opponent", "challenger_cap"),
+            11,
+            Some(&forge_path),
+            1,
+            true,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert!(!out_capped.substituted);
+        assert_eq!(out_capped.persisted.share_code, c0);
+        assert_eq!(
+            out_capped.persisted.source_opp.as_deref(),
+            Some("challenger_cap")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_forge_refresh_respects_win_streak_and_repairs_invalid_deck() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_stale_forge_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        let c0 = encode_share_code(&pool.decks[0].characters, &pool.decks[0].cards).unwrap();
+        let c1 = encode_share_code(&pool.decks[1].characters, &pool.decks[1].cards).unwrap();
+        let forge_path = dir.join("forge_pool.toml");
+        fs::write(
+            &forge_path,
+            format!("[[deck]]\nname = \"Active-Forge\"\nshare_code = \"{c1}\"\n"),
+        )
+        .unwrap();
+        let names_map = HashMap::new();
+        let lock = Mutex::new(());
+        let slot1_path = dir.join("slot1_deck.json");
+
+        let stale_boss = SlotDeckConfig {
+            share_code: c0.clone(),
+            label: Some("old".to_string()),
+            win_streak: 4,
+            deck_source: "forge".to_string(),
+            deck_age_matches: 4,
+            parent_room_id: None,
+            source_room: None,
+            source_opp: Some("Old-Forge".to_string()),
+            updated_at: None,
+        };
+        // win_streak > 0 without flag MUST preserve stale boss deck.
+        let (kept, _, _, note) = maybe_refresh_or_repair_slot_deck(
+            &dir,
+            &[1],
+            1,
+            &slot1_path,
+            stale_boss.clone(),
+            Some(&forge_path),
+            Some(&c0),
+            None,
+            false,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(kept.share_code, c0);
+        assert_eq!(kept.win_streak, 4);
+        assert!(note.is_none());
+
+        // win_streak == 0 refreshes automatically.
+        let mut stale_zero = stale_boss.clone();
+        stale_zero.win_streak = 0;
+        let (refreshed, _, _, note0) = maybe_refresh_or_repair_slot_deck(
+            &dir,
+            &[1],
+            1,
+            &slot1_path,
+            stale_zero,
+            Some(&forge_path),
+            Some(&c0),
+            None,
+            false,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(refreshed.share_code, c1);
+        assert_eq!(refreshed.source_opp.as_deref(), Some("Active-Forge"));
+        assert!(note0.is_some());
+
+        // win_streak > 0 WITH --refresh-stale-forge refreshes explicitly.
+        let (forced, _, _, note_f) = maybe_refresh_or_repair_slot_deck(
+            &dir,
+            &[1],
+            1,
+            &slot1_path,
+            stale_boss,
+            Some(&forge_path),
+            Some(&c0),
+            None,
+            true,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(forced.share_code, c1);
+        assert!(note_f.is_some());
+
+        // Invalid share code is repaired fail-safe from active forge pool.
+        let bad = SlotDeckConfig {
+            share_code: "INVALID_CODE".to_string(),
+            label: None,
+            win_streak: 2,
+            deck_source: "stolen".to_string(),
+            deck_age_matches: 2,
+            parent_room_id: None,
+            source_room: None,
+            source_opp: Some("bad".to_string()),
+            updated_at: None,
+        };
+        let (repaired, _, _, note_r) = maybe_refresh_or_repair_slot_deck(
+            &dir,
+            &[1],
+            1,
+            &slot1_path,
+            bad,
+            Some(&forge_path),
+            Some(&c0),
+            None,
+            false,
+            &names_map,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(repaired.share_code, c1);
+        assert_eq!(repaired.win_streak, 0);
+        assert_eq!(repaired.deck_source, "forge");
+        assert!(note_r.is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

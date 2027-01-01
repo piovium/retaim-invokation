@@ -458,6 +458,8 @@ fn descend_lazily_appends_unseen_edges_instead_of_aborting_depth1() {
         particle_id: child_pid,
         expanded: true,
         in_flight_expand: false,
+        is_action_prompt: false,
+        round: 0,
         eval_value: 0.0,
         first_edge: existing_ei,
         pub_infoset_hash: 0,
@@ -469,6 +471,8 @@ fn descend_lazily_appends_unseen_edges_instead_of_aborting_depth1() {
         next_child: tree.edges[root_ei].first_child,
     });
     tree.edges[root_ei].first_child = ci;
+    let first_edge = existing_ei;
+    assert!(first_edge >= 0);
 
     let mut path = Vec::new();
     let (expand_target, _det, _leaf_actor, _term) =
@@ -1378,6 +1382,8 @@ fn opp_node_unseen_prior_clamps_to_band_and_prevents_world1_suppression() {
         particle_id: child_pid,
         expanded: true,
         in_flight_expand: false,
+        is_action_prompt: false,
+        round: 0,
         eval_value: 0.0,
         first_edge: existing_ei,
         pub_infoset_hash: 0,
@@ -1389,6 +1395,8 @@ fn opp_node_unseen_prior_clamps_to_band_and_prevents_world1_suppression() {
         next_child: tree.edges[root_ei].first_child,
     });
     tree.edges[root_ei].first_child = ci;
+    let first_edge = existing_ei;
+    assert!(first_edge >= 0);
 
     let mut path = Vec::new();
     let _ = tree.descend_from_root_edge_with_particle(reg, game, root_ei, 0, 1.5, &mut path);
@@ -2383,7 +2391,22 @@ fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
         ),
         None
     );
-    // Clean blowout (diff_std=0.30, n=16 -> LCB = 0.45 - 2.58*0.30/4 = 0.2565 > 0.20) passes.
+    // Clean blowout (diff_std=0.25 <= 0.28, n=16 -> LCB = 0.45 - 2.58*0.25/4 = 0.28875 > 0.20) passes.
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.25, 16)),
+            false,
+            true,
+            false
+        ),
+        Some("early_blowout")
+    );
+    // High-variance blowout (diff_std=0.30 > 0.28) blocked.
     assert_eq!(
         adaptive_early_stop_reason(
             256,
@@ -2396,7 +2419,7 @@ fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
             true,
             false
         ),
-        Some("early_blowout")
+        None
     );
     // Noisy blowout (diff_std=0.70, n=16 -> LCB = 0.45 - 2.58*0.70/4 = -0.0015 <= 0.20) blocked.
     assert_eq!(
@@ -2468,6 +2491,20 @@ fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
             Some(mk(0.30, 16)),
             false,
             false,
+            true
+        ),
+        None
+    );
+    assert_eq!(
+        adaptive_early_stop_reason(
+            256,
+            256,
+            0.45,
+            0.30,
+            false,
+            Some(mk(0.20, 16)),
+            false,
+            true,
             true
         ),
         Some("early_blowout")
@@ -2567,7 +2604,7 @@ fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
         None
     );
 
-    // Clean blowout overrides moderate-high inter-world variance (0.35 @ K=32 -> LCB = 0.29 > 0.20).
+    // High-variance blowout (diff_std=0.35 > 0.28) is now blocked by !high_var guard.
     assert_eq!(
         adaptive_early_stop_reason(
             256,
@@ -2580,7 +2617,7 @@ fn adaptive_early_stop_reason_respects_mode_variance_and_blowout() {
             true,
             true
         ),
-        Some("early_blowout")
+        None
     );
     // Non-finite diff_std fails closed.
     assert_eq!(
@@ -3165,6 +3202,8 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
 
     struct ConstSeatEval {
         root_v: f32,
+        alt_v: f32,
+        split_margin: bool,
         root_char_toks: [i32; 3],
     }
     impl SearchEvaluator for ConstSeatEval {
@@ -3189,7 +3228,7 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
 
         fn eval_leaves(
             &self,
-            _obs: &[f32],
+            obs: &[f32],
             tok: &[i32],
             _eq: &[i32],
             mask: &[f32],
@@ -3208,11 +3247,25 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
                 }
                 let base = b * NUM_ENTITY_TOKENS + MY_CHARS_TOK_START;
                 let is_root_seat = tok[base..base + 3] == self.root_char_toks;
-                row[ACTION_SPACE_SIZE] = if is_root_seat {
-                    self.root_v
+                let v = if self.split_margin {
+                    let root_tok_start = if is_root_seat {
+                        MY_CHARS_TOK_START
+                    } else {
+                        retaim_core::encoder::OPP_CHARS_TOK_START
+                    };
+                    let act_idx = b * retaim_core::encoder::ACTOR_OBS_DIM
+                        + retaim_core::encoder::GLOBAL_FEAT_DIM
+                        + (root_tok_start + 1) * retaim_core::encoder::TOKEN_FEAT_DIM
+                        + 3;
+                    if obs[act_idx] > 0.5 {
+                        self.root_v
+                    } else {
+                        self.alt_v
+                    }
                 } else {
-                    -self.root_v
+                    self.root_v
                 };
+                row[ACTION_SPACE_SIZE] = if is_root_seat { v } else { -v };
             }
             out
         }
@@ -3305,6 +3358,8 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
         &game,
         &ConstSeatEval {
             root_v: 0.98,
+            alt_v: 0.70,
+            split_margin: true,
             root_char_toks,
         },
         cfg.clone(),
@@ -3318,6 +3373,8 @@ fn deadband_trim_fires_only_when_winning_not_losing() {
         &game,
         &ConstSeatEval {
             root_v: -0.98,
+            alt_v: -0.98,
+            split_margin: false,
             root_char_toks,
         },
         cfg,
@@ -4388,6 +4445,8 @@ fn na_st_mpc_progressive_hedging_gates_and_pulls_toward_consensus() {
             particle_id: pid as u8,
             expanded: true,
             in_flight_expand: false,
+            is_action_prompt: false,
+            round: 0,
             eval_value: 0.0,
             first_edge: e1,
             pub_infoset_hash: 0,
@@ -9685,5 +9744,552 @@ fn lethal_dfs_hash_tracks_special_energy_and_supports_non_action_roots() {
     assert!(
         so_line.is_some(),
         "find_forced_lethal_line must solve SelectOption root when pending_request is present"
+    );
+}
+
+#[test]
+fn issue28_extract_pv_same_round_action_flags() {
+    let mut tree = SoTree::new(0, 8);
+    // Root edge 0 (action=3, non-DeclareEnd) -> n1 (r1 Action a=4) -> n2 (r1 ChooseActive a=0)
+    // -> n3 (r1 Action a=DeclareEnd) -> n4 (r1 Action a=5)
+    let make_edge = |tree: &mut SoTree, act: u8| -> usize {
+        let ei = tree.edges.len();
+        tree.edges.push(SoEdge {
+            key: SemanticMoveKey(u64::from(act) + 1),
+            action_idx: act,
+            sub_target: 0,
+            prior: 0.5,
+            prior_count: 1,
+            visits: 10,
+            in_flight: 0,
+            avail_count: 10,
+            value_sum: 5.0,
+            first_child: -1,
+            next_edge: -1,
+        });
+        ei
+    };
+    let link = |tree: &mut SoTree, edge_i: usize, node_i: usize| {
+        let ci = tree.children.len() as i32;
+        tree.children.push(SoChild {
+            route_key: node_i as u64,
+            node_idx: node_i as i32,
+            next_child: -1,
+        });
+        tree.edges[edge_i].first_child = ci;
+    };
+    let add_node =
+        |tree: &mut SoTree, actor: u8, round: u16, is_action: bool, fe: usize| -> usize {
+            let ni = tree.nodes.len();
+            tree.nodes.push(SoNode {
+                actor,
+                particle_id: 0,
+                expanded: true,
+                in_flight_expand: false,
+                is_action_prompt: is_action,
+                round,
+                eval_value: 0.0,
+                first_edge: fe as i32,
+                pub_infoset_hash: 0,
+            });
+            ni
+        };
+
+    let re0 = make_edge(&mut tree, 3);
+    let e1 = make_edge(&mut tree, 4);
+    let e2 = make_edge(&mut tree, 0);
+    let e3 = make_edge(&mut tree, IDX_DECLARE_END as u8);
+    let e4 = make_edge(&mut tree, 5);
+    let n1 = add_node(&mut tree, 1, 1, true, e1);
+    let n2 = add_node(&mut tree, 0, 1, false, e2);
+    let n3 = add_node(&mut tree, 1, 1, true, e3);
+    let n4 = add_node(&mut tree, 0, 1, true, e4);
+    link(&mut tree, re0, n1);
+    link(&mut tree, e1, n2);
+    link(&mut tree, e2, n3);
+    link(&mut tree, e3, n4);
+
+    let (acts, actions, flags, len) = extract_pv(&tree, re0, 1, 3);
+    assert_eq!(len, 4);
+    assert_eq!(&acts[..4], &[1, 0, 1, 0]);
+    assert_eq!(&actions[..4], &[4, 0, IDX_DECLARE_END as u8, 5]);
+    assert_eq!(flags, [true, false, true, false, false]);
+
+    // Root action == DeclareEnd stops same_round_action from step 0.
+    let (_acts_de, _actions_de, flags_de, len_de) = extract_pv(&tree, re0, 1, IDX_DECLARE_END);
+    assert_eq!(len_de, 4);
+    assert_eq!(flags_de, [false; MAX_PV_LEN]);
+
+    // Round advance stops PV walk cleanly at round boundary.
+    let re1 = make_edge(&mut tree, 3);
+    let r_e1 = make_edge(&mut tree, 4);
+    let r_e2 = make_edge(&mut tree, 5);
+    let rn1 = add_node(&mut tree, 1, 1, true, r_e1);
+    let rn2 = add_node(&mut tree, 0, 2, true, r_e2);
+    link(&mut tree, re1, rn1);
+    link(&mut tree, r_e1, rn2);
+    let (_, r_actions, r_flags, r_len) = extract_pv(&tree, re1, 1, 3);
+    assert_eq!(r_len, 1);
+    assert_eq!(r_actions[0], 4);
+    assert_eq!(r_flags, [true, false, false, false, false]);
+}
+
+#[test]
+fn issue28_stochastic_chance_slot_ring_zero_unseen_and_deterministic() {
+    struct FlatEval;
+    impl SearchEvaluator for FlatEval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            for i in 0..ACTION_SPACE_SIZE {
+                out[i] = if mask[i] > 0.5 {
+                    -1.0
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                let row_mask = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if row_mask[i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_vec: &[f32],
+            _mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_toml_str(
+        reg,
+        "meta",
+        retaim_core::deck_pool::EMBEDDED_META_TOML,
+    )
+    .expect("meta pool");
+    let opp_deck = pool
+        .decks
+        .iter()
+        .find(|d| d.characters != pool.decks[0].characters)
+        .expect("distinct opp deck");
+    let g_mulligan = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        opp_deck.characters,
+        &opp_deck.cards,
+        GameConfigV2::default(),
+        42,
+    )
+    .expect("valid mulligan game");
+    let mut g_init = g_mulligan;
+    g_init.state.waiting = WaitingV2::ChooseActive {
+        who: 0,
+        is_init: true,
+    };
+    g_init.stack.clear();
+    let _ = g_init
+        .stack
+        .push_frame(retaim_core::v2::events::ContFrame::InitActives {
+            chosen: [255, 255],
+            next_who: 0,
+        });
+    let mut g_reroll = g_mulligan;
+    g_reroll.state.phase = PhaseKind::Roll;
+    g_reroll.state.players[0].dice = DicePoolV2::EMPTY;
+    g_reroll.state.players[0].dice.add(DiceKind::Pyro, 4);
+    g_reroll.state.players[0].dice.add(DiceKind::Hydro, 4);
+    g_reroll.state.waiting = WaitingV2::RerollDice {
+        who: 0,
+        remaining: 1,
+    };
+    g_reroll.stack.clear();
+
+    for (label, game) in [
+        ("mulligan", &g_mulligan),
+        ("init_actives", &g_init),
+        ("reroll", &g_reroll),
+    ] {
+        for k_worlds in [8usize, 32usize] {
+            for pub_merge in [false, true] {
+                let cfg = BeliefSearchConfig {
+                    num_worlds: k_worlds,
+                    sims_per_world: 4,
+                    max_considered_actions: 4,
+                    public_obs_merge: pub_merge,
+                    ..BeliefSearchConfig::default()
+                };
+                let d1 = belief_puct_search_blind_detailed_with_eval(
+                    reg,
+                    game,
+                    &FlatEval,
+                    cfg.clone(),
+                    2027,
+                    None,
+                    None,
+                    None,
+                );
+                let d2 = belief_puct_search_blind_detailed_with_eval(
+                    reg, game, &FlatEval, cfg, 2027, None, None, None,
+                );
+                assert_eq!(
+                    d1.stats.opp_unseen_appended, 0,
+                    "{label} k={k_worlds} merge={pub_merge}: opp_unseen_appended != 0"
+                );
+                assert_eq!(
+                    d1.stats.obs_unseen_appended, 0,
+                    "{label} k={k_worlds} merge={pub_merge}: obs_unseen_appended != 0"
+                );
+                assert_eq!(
+                    d1.action_idx, d2.action_idx,
+                    "{label} must be deterministic"
+                );
+                assert_eq!(
+                    d1.sims_used, d2.sims_used,
+                    "{label} sims must be deterministic"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn issue28_revealed_initial_opp_hand_respects_caps_and_initial_pile_defs() {
+    use retaim_core::v2::types::EntryStatusKind;
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_toml_str(
+        reg,
+        "meta",
+        retaim_core::deck_pool::EMBEDDED_META_TOML,
+    )
+    .expect("meta pool");
+    let opp_deck = pool
+        .decks
+        .iter()
+        .find(|d| d.characters != pool.decks[0].characters)
+        .expect("distinct opp deck");
+    let mut game = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        opp_deck.characters,
+        &opp_deck.cards,
+        GameConfigV2::default(),
+        42,
+    )
+    .expect("valid game");
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+    game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+
+    let leg_def = reg
+        .entities
+        .iter()
+        .position(|ed| {
+            retaim_core::deck_pool::is_obtainable_action_card(ed)
+                && (ed.tags & tag_bit::LEGEND) != 0
+        })
+        .expect("obtainable legend") as DefIdx;
+    let std_def = reg.find_entity(332004).expect("332004");
+    game.state.players[1].hands.clear();
+    game.state.players[1].hands.push(CardInst {
+        uid: Uid(901),
+        def_idx: leg_def,
+        entry_status: EntryStatusKind::Settled,
+        not_initial: false,
+        is_revealed: true,
+        uninit_vars: false,
+        vars: [0; 4],
+    });
+    game.state.players[1].hands.push(CardInst {
+        uid: Uid(902),
+        def_idx: std_def,
+        entry_status: EntryStatusKind::Settled,
+        not_initial: false,
+        is_revealed: true,
+        uninit_vars: false,
+        vars: [0; 4],
+    });
+    game.state.players[1].hands.push(CardInst {
+        uid: Uid(903),
+        def_idx: std_def,
+        entry_status: EntryStatusKind::Settled,
+        not_initial: false,
+        is_revealed: false,
+        uninit_vars: false,
+        vars: [0; 4],
+    });
+
+    let leg_pool = OppLegalCardPool::build(reg, &game, 0, None, 0.0);
+    assert!(
+        leg_pool.legend_already_seen,
+        "revealed initial legend in opp hand must mark legend_already_seen"
+    );
+    assert!(
+        leg_pool
+            .seen_defs
+            .iter()
+            .any(|&(d, c)| d == leg_def && c == 1)
+    );
+    assert!(
+        leg_pool
+            .seen_defs
+            .iter()
+            .any(|&(d, c)| d == std_def && c == 1)
+    );
+    assert!(
+        leg_pool.candidates.iter().all(|c| !c.is_legend),
+        "no unpinned legend candidates may remain after revealed initial legend"
+    );
+
+    let zero_bel = [0.0f32; PRIVILEGED_DIM];
+    for s in 1..=32u32 {
+        let mut rng = MinStdRng::new(s);
+        let det = sample_belief_determinization_with_prepped(
+            reg,
+            &game,
+            0,
+            &zero_bel,
+            Some(&leg_pool),
+            None,
+            true,
+            None,
+            &mut rng,
+        );
+        let init = det.state.players[1].initial_pile_defs.as_slice();
+        assert_eq!(init.iter().filter(|&&d| d == leg_def).count(), 1);
+        let mut counts = std::collections::HashMap::<DefIdx, usize>::new();
+        let mut leg_cnt = 0usize;
+        for &d in init {
+            *counts.entry(d).or_insert(0) += 1;
+            let ed = &reg.entities[usize::from(d)];
+            assert!(
+                counts[&d] <= retaim_core::deck_pool::card_max_copies(ed),
+                "initial_pile_defs violated max_copies for def {d}"
+            );
+            if (ed.tags & tag_bit::LEGEND) != 0 {
+                leg_cnt += 1;
+            }
+        }
+        assert!(leg_cnt <= 1, "initial_pile_defs violated Z_2 legend cap");
+    }
+
+    // Evidence path: pinned initial hand card missing from `seen_initial_counts` must still
+    // appear in `initial_pile_defs` without violating caps.
+    let mut ev = OppDeckEvidence::default();
+    ev.known_hand_slots.push((
+        0,
+        vec![reg.entities[usize::from(leg_def)].official_id],
+        false,
+    ));
+    let ev_pool = OppLegalCardPool::build(reg, &game, 0, Some(&ev), 0.0);
+    let mut rng = MinStdRng::new(99);
+    let det_ev = sample_belief_determinization_with_prepped(
+        reg,
+        &game,
+        0,
+        &zero_bel,
+        Some(&ev_pool),
+        None,
+        true,
+        None,
+        &mut rng,
+    );
+    let ev_init = det_ev.state.players[1].initial_pile_defs.as_slice();
+    assert_eq!(ev_init.iter().filter(|&&d| d == leg_def).count(), 1);
+}
+
+#[test]
+fn issue28_deadband_trim_fails_closed_for_k_ge_6_without_crn() {
+    use retaim_core::encoder::{MY_CHARS_TOK_START, NUM_ENTITY_TOKENS};
+    struct GapEval {
+        root_v: f32,
+        root_char_toks: [i32; 3],
+    }
+    impl SearchEvaluator for GapEval {
+        fn eval_root_with_belief(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            let mut seen_first = false;
+            for i in 0..ACTION_SPACE_SIZE {
+                out[i] = if mask[i] > 0.5 {
+                    if !seen_first {
+                        seen_first = true;
+                        0.0
+                    } else {
+                        -0.2
+                    }
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            out[ACTION_SPACE_SIZE] = self.root_v;
+            out
+        }
+        fn eval_leaves(
+            &self,
+            _obs: &[f32],
+            tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            for b in 0..bsz {
+                let row = &mut out[b * LEAVES_STRIDE..(b + 1) * LEAVES_STRIDE];
+                let row_mask = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                for i in 0..ACTION_SPACE_SIZE {
+                    row[i] = if row_mask[i] > 0.5 {
+                        -1.0
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                let base = b * NUM_ENTITY_TOKENS + MY_CHARS_TOK_START;
+                let is_root_seat = tok[base..base + 3] == self.root_char_toks;
+                row[ACTION_SPACE_SIZE] = if is_root_seat {
+                    self.root_v
+                } else {
+                    -self.root_v
+                };
+            }
+            out
+        }
+        fn eval_leaves_with_oracle(
+            &self,
+            _obs: &[f32],
+            _tok: &[i32],
+            _eq: &[i32],
+            _priv_vec: &[f32],
+            _mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE]
+        }
+    }
+
+    let reg = &REGISTRY_V2;
+    let pool = retaim_core::deck_pool::DeckPool::from_toml_str(
+        reg,
+        "meta",
+        retaim_core::deck_pool::EMBEDDED_META_TOML,
+    )
+    .expect("meta");
+    let opp_deck = pool
+        .decks
+        .iter()
+        .find(|d| d.characters != pool.decks[0].characters)
+        .expect("distinct opp deck");
+    let mut game = GameV2::new_game(
+        reg,
+        pool.decks[0].characters,
+        &pool.decks[0].cards,
+        opp_deck.characters,
+        &opp_deck.cards,
+        GameConfigV2::default(),
+        42,
+    )
+    .expect("valid game");
+    game.state.phase = PhaseKind::Action;
+    game.state.waiting = WaitingV2::Action { who: 0 };
+    game.state.players[0].active_char_uid = game.state.players[0].characters[0].uid;
+    game.state.players[1].active_char_uid = game.state.players[1].characters[0].uid;
+    game.state.players[0].hands.clear();
+    game.state.players[0].dice = DicePoolV2::EMPTY;
+    game.state.players[0].dice.add(DiceKind::OmniOrAligned, 6);
+    let mut obs0 = [0.0f32; retaim_core::encoder::ACTOR_OBS_DIM];
+    let mut tok0 = [0i32; NUM_ENTITY_TOKENS];
+    let mut eq0 = [0i32; retaim_core::encoder::CHAR_EQUIP_SLOTS];
+    retaim_core::encoder::encode_actor_features(
+        reg,
+        &game.state,
+        &[],
+        0,
+        &mut obs0,
+        &mut tok0,
+        &mut eq0,
+    );
+    let root_char_toks: [i32; 3] = tok0[MY_CHARS_TOK_START..MY_CHARS_TOK_START + 3]
+        .try_into()
+        .unwrap();
+    // Phase 0 gets 18 sims across 4 candidates (~4 visits each -> n_shared < 6 -> paired == None).
+    let cfg = BeliefSearchConfig {
+        num_worlds: 6,
+        sims_per_world: 6,
+        max_considered_actions: 4,
+        ..BeliefSearchConfig::default()
+    };
+    let dec = belief_puct_search_blind_detailed_with_eval(
+        reg,
+        &game,
+        &GapEval {
+            root_v: 0.98,
+            root_char_toks,
+        },
+        cfg,
+        11,
+        None,
+        None,
+        None,
+    );
+    assert_ne!(
+        dec.stats.stop_reason, "deadband_trim",
+        "deadband_trim must fail closed when k_particles >= 6 and paired_crn_stats is None"
+    );
+}
+
+#[test]
+fn issue28_choose_raw_tactical_action_with_sub_ev_handles_zero_mask() {
+    let reg = &REGISTRY_V2;
+    let cards = [332004u32; 30];
+    let game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &cards,
+        [1401, 1501, 1601],
+        &cards,
+        GameConfigV2::default(),
+        1,
+    )
+    .expect("valid game");
+    assert_eq!(
+        choose_raw_tactical_action_with_sub_ev(reg, &game, 0, 0, &[], None),
+        (IDX_DECLARE_END, 0, false)
     );
 }

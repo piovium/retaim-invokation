@@ -853,6 +853,8 @@ impl MatchThoughtLogger {
         checkpoint: Option<&str>,
         checkpoint_arch_override: Option<&str>,
         checkpoint_update_override: Option<u64>,
+        deck_source: Option<&str>,
+        tag: Option<&str>,
     ) {
         if self.started || self.log_dir.is_none() {
             return;
@@ -896,7 +898,7 @@ impl MatchThoughtLogger {
             .unwrap_or_else(|| retaim_env::ARCH_NAME.to_string());
         let checkpoint_update = checkpoint_update_override
             .or_else(|| parse_checkpoint_update(checkpoint).map(u64::from));
-        let rec = json!({
+        let mut rec = json!({
             "type": "match_start",
             "room_id": room_id,
             "timestamp": utc_timestamp_compact(),
@@ -913,6 +915,12 @@ impl MatchThoughtLogger {
             "deck": deck,
             "search": search_json,
         });
+        if let Some(ds) = deck_source {
+            rec["deck_source"] = json!(ds);
+        }
+        if let Some(t) = tag {
+            rec["tag"] = json!(t);
+        }
         self.write_json(&rec);
     }
 
@@ -933,7 +941,6 @@ impl MatchThoughtLogger {
             ("WIN", _, Some(0)) | ("LOSS", Some(0), _) => "normal",
             ("WIN", _, Some(_)) | ("LOSS", Some(_), _) => "concede",
             ("DRAW", _, _) => "normal",
-            ("DRAW/UNKNOWN", Some(0), _) | ("DRAW/UNKNOWN", _, Some(0)) => "normal",
             _ => "unknown",
         };
         let mean_leaf_depth = (self.total_sims > 0)
@@ -1031,6 +1038,8 @@ pub(crate) struct LiveRoomConfig<'a> {
     pub checkpoint: Option<&'a str>,
     pub checkpoint_arch: Option<&'a str>,
     pub checkpoint_update: Option<u64>,
+    pub deck_source: Option<&'a str>,
+    pub tag: Option<&'a str>,
     pub is_private: bool,
     pub log_dir: Option<&'a Path>,
     pub match_no: usize,
@@ -1093,6 +1102,104 @@ fn is_conflict_409_error(msg: &str) -> bool {
         || lower.contains("status: 409")
         || lower.contains("status=409")
         || lower.contains("status 409")
+}
+
+/// Select the first own same-round `Action` entry along the winning candidate's PV for `dice_opt`.
+pub(crate) fn extract_same_round_pv_followup(
+    search_dec: Option<&retaim_search::search_nn::SearchDecision>,
+    chosen_idx: usize,
+    my_who: usize,
+) -> Option<usize> {
+    let dec = search_dec?;
+    if dec.top_len == 0 || dec.top_candidates[0].action_idx != chosen_idx {
+        return None;
+    }
+    let c = &dec.top_candidates[0];
+    let n = (c.pv_len as usize).min(c.pv_actions.len());
+    for k in 0..n {
+        if c.pv_actors[k] == my_who as u8 && c.pv_is_same_round_action[k] {
+            return Some(c.pv_actions[k] as usize);
+        }
+    }
+    None
+}
+
+/// Build the live protobuf response, bypassing `dice_opt` when a proven forced lethal line is
+/// active so `auto_selected_dice` matches the verified lethal payment verbatim.
+pub(crate) fn build_live_pb_response_with_pv_sub_and_lethal(
+    state: &pb::State,
+    my_who: usize,
+    req: &pb::Request,
+    chosen_idx: usize,
+    chosen_sub_target: u8,
+    pv_followup: Option<usize>,
+    used_lethal: bool,
+) -> pb::Response {
+    if used_lethal
+        && let Some(pb::request::Request::Action(act_req)) = req.request.as_ref()
+        && let (Some(pm), Some(po)) = (
+            state.player.get(my_who & 1),
+            state.player.get((my_who & 1) ^ 1),
+        )
+    {
+        if chosen_sub_target != 0 {
+            for (i, a) in act_req.action.iter().enumerate() {
+                if a.validity == pb::ActionValidity::Valid as i32
+                    && retaim_proto::action_map::pb_action_to_rl_index(pm, po, a)
+                        == Some(chosen_idx)
+                    && retaim_proto::action_map::pb_action_sub_target(pm, po, a)
+                        == chosen_sub_target
+                {
+                    return pb::Response {
+                        response: Some(pb::response::Response::Action(pb::ActionResponse {
+                            chosen_action_index: i as i32,
+                            used_dice: a.auto_selected_dice.clone(),
+                        })),
+                    };
+                }
+            }
+        }
+        let mut first_match: Option<(usize, &pb::Action)> = None;
+        for (i, a) in act_req.action.iter().enumerate() {
+            if a.validity == pb::ActionValidity::Valid as i32
+                && retaim_proto::action_map::pb_action_to_rl_index(pm, po, a) == Some(chosen_idx)
+            {
+                let is_self_skill = matches!(
+                    a.action.as_ref(),
+                    Some(pb::action::Action::UseSkill(sk))
+                        if !sk.target_ids.is_empty()
+                            && sk.target_ids.first().copied() == pm.active_character_id
+                );
+                if !is_self_skill {
+                    return pb::Response {
+                        response: Some(pb::response::Response::Action(pb::ActionResponse {
+                            chosen_action_index: i as i32,
+                            used_dice: a.auto_selected_dice.clone(),
+                        })),
+                    };
+                }
+                if first_match.is_none() {
+                    first_match = Some((i, a));
+                }
+            }
+        }
+        if let Some((i, a)) = first_match {
+            return pb::Response {
+                response: Some(pb::response::Response::Action(pb::ActionResponse {
+                    chosen_action_index: i as i32,
+                    used_dice: a.auto_selected_dice.clone(),
+                })),
+            };
+        }
+    }
+    rl_index_to_pb_response_with_pv_and_sub(
+        state,
+        my_who,
+        req,
+        chosen_idx,
+        chosen_sub_target,
+        pv_followup,
+    )
 }
 
 /// Shared single-match live room execution used by both `retaim-ai bot` and `retaim-ai koth`.
@@ -1188,7 +1295,7 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                         };
                     }
                     let vis = if cfg.is_private {
-                        "private+watchable"
+                        "private, not watchable"
                     } else {
                         "public+watchable"
                     };
@@ -1250,6 +1357,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 cfg.checkpoint,
                 cfg.checkpoint_arch,
                 cfg.checkpoint_update,
+                cfg.deck_source,
+                cfg.tag,
             );
             let t0 = Instant::now();
             rpc_count += 1;
@@ -1675,24 +1784,19 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                 .as_ref()
                 .filter(|dec| dec.action_idx == chosen_idx)
                 .map_or(0, |dec| dec.sub_target);
-            let pv_followup = search_dec.as_ref().and_then(|dec| {
-                if dec.top_len > 0
-                    && dec.top_candidates[0].action_idx == chosen_idx
-                    && dec.top_candidates[0].pv_len > 0
-                    && dec.top_candidates[0].pv_actors[0] == my_who as u8
-                {
-                    Some(dec.top_candidates[0].pv_actions[0] as usize)
-                } else {
-                    None
-                }
-            });
-            let resp = rl_index_to_pb_response_with_pv_and_sub(
+            let used_lethal = search_dec
+                .as_ref()
+                .is_some_and(|dec| dec.action_idx == chosen_idx && dec.used_lethal);
+            let pv_followup =
+                extract_same_round_pv_followup(search_dec.as_ref(), chosen_idx, my_who);
+            let resp = build_live_pb_response_with_pv_sub_and_lethal(
                 state,
                 my_who,
                 req,
                 chosen_idx,
                 chosen_sub_target,
                 pv_followup,
+                used_lethal,
             );
             let used_dice = retaim_proto::session::pb_response_used_dice(&resp);
             session
@@ -1725,6 +1829,8 @@ pub(crate) fn run_live_room_once<E: SearchEvaluator + ?Sized>(
                     cfg.checkpoint,
                     cfg.checkpoint_arch,
                     cfg.checkpoint_update,
+                    cfg.deck_source,
+                    cfg.tag,
                 );
                 lg.observe_notification_state(state, my_who);
             }
@@ -1839,7 +1945,9 @@ fn run_neural_server_bot<M: BurnSearchModel>(
     inference::warmup_net_opts(
         net,
         device,
-        search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
+        search_cfg
+            .as_ref()
+            .is_some_and(|c| c.use_opp_oracle_leaf || c.use_sym_oracle_leaf),
     );
     let eval = DirectEvaluator(net, device);
     run_neural_server_bot_with_eval(
@@ -1933,6 +2041,8 @@ fn run_neural_server_bot_with_eval<E: SearchEvaluator>(
             checkpoint,
             checkpoint_arch: None,
             checkpoint_update: None,
+            deck_source: None,
+            tag: None,
             is_private,
             log_dir,
             match_no,
@@ -2980,6 +3090,11 @@ fn main() {
                     eprintln!("[RetaimAI eval] {e}");
                     std::process::exit(1);
                 });
+            } else if search_cfg_eval.mps_prior_weight > 0.0 {
+                retaim_search::mps_prior::validate_default_mps_prior().unwrap_or_else(|e| {
+                    eprintln!("[RetaimAI eval] {e}");
+                    std::process::exit(1);
+                });
             }
             let search_sims = search_cfg_eval.sims_per_world;
             let search_worlds = search_cfg_eval.num_worlds;
@@ -3011,7 +3126,10 @@ fn main() {
                         panic!("failed to load native Metal fast-leaf checkpoint {fl}: {e}")
                     });
                 }
-                warmup_native_metal(&eval, search_cfg_eval.use_opp_oracle_leaf);
+                warmup_native_metal(
+                    &eval,
+                    search_cfg_eval.use_opp_oracle_leaf || search_cfg_eval.use_sym_oracle_leaf,
+                );
                 let gen_rep =
                     evaluate_generalization_suite_eval(&eval, &deck_pool, games, false, 0);
                 let wr_d2 = evaluate_net_with_pool_eval(&eval, true, games.min(24), 2, &deck_pool);
@@ -3271,6 +3389,11 @@ fn main() {
                         eprintln!("[RetaimAI bot] {e}");
                         std::process::exit(1);
                     });
+                } else if parsed_bot_search.mps_prior_weight > 0.0 {
+                    retaim_search::mps_prior::validate_default_mps_prior().unwrap_or_else(|e| {
+                        eprintln!("[RetaimAI bot] {e}");
+                        std::process::exit(1);
+                    });
                 }
                 let search_cfg =
                     (parsed_bot_search.sims_per_world > 0).then_some(parsed_bot_search);
@@ -3300,7 +3423,9 @@ fn main() {
                     }
                     warmup_native_metal(
                         &eval,
-                        search_cfg.as_ref().is_some_and(|c| c.use_opp_oracle_leaf),
+                        search_cfg
+                            .as_ref()
+                            .is_some_and(|c| c.use_opp_oracle_leaf || c.use_sym_oracle_leaf),
                     );
                     run_neural_server_bot_with_eval(
                         &eval,
@@ -3455,12 +3580,14 @@ fn main() {
                 parse_arg::<u64>(&args, "--deadline-ms").filter(|&ms| ms > 0);
             let side_a = parse_arena_side_cfg(&args, "-a", c_puct, deadline_ms, "--raw-tactical-a");
             let side_b = parse_arena_side_cfg(&args, "-b", c_puct, deadline_ms, "--raw-tactical-b");
-            for (side, path) in [
-                ("a", side_a.mps_prior_path.as_deref()),
-                ("b", side_b.mps_prior_path.as_deref()),
-            ] {
-                if let Some(p) = path {
+            for (side, scfg) in [("a", &side_a), ("b", &side_b)] {
+                if let Some(ref p) = scfg.mps_prior_path {
                     retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+                        eprintln!("[RetaimAI arena side-{side}] {e}");
+                        std::process::exit(1);
+                    });
+                } else if scfg.mps_prior_weight > 0.0 {
+                    retaim_search::mps_prior::validate_default_mps_prior().unwrap_or_else(|e| {
                         eprintln!("[RetaimAI arena side-{side}] {e}");
                         std::process::exit(1);
                     });
@@ -3521,11 +3648,21 @@ fn main() {
                     &preset_cfg,
                 );
                 let share_sides = ckpt_a == ckpt_b && fast_leaf_a == fast_leaf_b;
+                let warm_a = if share_sides {
+                    arena_cfg.side_a.use_opp_oracle_leaf
+                        || arena_cfg.side_a.use_sym_oracle_leaf
+                        || arena_cfg.side_b.use_opp_oracle_leaf
+                        || arena_cfg.side_b.use_sym_oracle_leaf
+                } else {
+                    arena_cfg.side_a.use_opp_oracle_leaf || arena_cfg.side_a.use_sym_oracle_leaf
+                };
+                let warm_b =
+                    arena_cfg.side_b.use_opp_oracle_leaf || arena_cfg.side_b.use_sym_oracle_leaf;
                 if workers > 1 {
                     let (srv_a, cli_a) = InferenceServer::spawn_native_metal_with_fast_leaf(
                         ckpt_a.clone(),
                         fast_leaf_a.clone(),
-                        arena_cfg.side_a.use_opp_oracle_leaf,
+                        warm_a,
                         None,
                     )
                     .unwrap_or_else(|e| {
@@ -3546,7 +3683,7 @@ fn main() {
                         let (srv_b, cli_b) = InferenceServer::spawn_native_metal_with_fast_leaf(
                             ckpt_b.clone(),
                             fast_leaf_b.clone(),
-                            arena_cfg.side_b.use_opp_oracle_leaf,
+                            warm_b,
                             None,
                         )
                         .unwrap_or_else(|e| {
@@ -3573,7 +3710,7 @@ fn main() {
                             panic!("failed to load native Metal --fast-leaf-ckpt-a {fl}: {e}")
                         });
                     }
-                    warmup_native_metal(&eval_a, arena_cfg.side_a.use_opp_oracle_leaf);
+                    warmup_native_metal(&eval_a, warm_a);
                     if share_sides {
                         run_arena_with_eval(
                             &arena_cfg,
@@ -3593,7 +3730,7 @@ fn main() {
                                 panic!("failed to load native Metal --fast-leaf-ckpt-b {fl}: {e}")
                             });
                         }
-                        warmup_native_metal(&eval_b, arena_cfg.side_b.use_opp_oracle_leaf);
+                        warmup_native_metal(&eval_b, warm_b);
                         run_arena_with_eval(
                             &arena_cfg,
                             &eval_a,
@@ -4214,6 +4351,8 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
+                None,
             );
             lg.record_rpc_stats(
                 1,
@@ -4301,8 +4440,8 @@ mod tests {
         assert_eq!(end_concede["opp_alive_chars"], 3);
         assert!(end_concede["r1_first_end_who"].is_null());
 
-        // Case 3: DRAW/UNKNOWN stays "unknown" when both alive, "normal" when a side hit 0 alive.
-        let end_unk = run_case("draw_unk_alive", "DRAW/UNKNOWN", &rpc_r1, &[], 0);
+        // Case 3: UNKNOWN stays "unknown" even if a side hit 0 alive; DRAW is "normal".
+        let end_unk = run_case("unk_alive", "UNKNOWN", &rpc_r1, &[], 0);
         assert_eq!(end_unk["end_reason"], "unknown");
         let notif_r2_opp_dead = pb::State {
             round_number: 2,
@@ -4312,15 +4451,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let end_unk_ko = run_case(
-            "draw_unk_ko",
-            "DRAW/UNKNOWN",
-            &rpc_r1,
-            &[notif_r2_opp_dead],
-            0,
-        );
-        assert_eq!(end_unk_ko["end_reason"], "normal");
+        let end_unk_ko = run_case("unk_ko", "UNKNOWN", &rpc_r1, &[notif_r2_opp_dead], 0);
+        assert_eq!(end_unk_ko["end_reason"], "unknown");
         assert_eq!(end_unk_ko["opp_alive_chars"], 0);
+        let end_draw = run_case("draw", "DRAW", &rpc_r1, &[], 0);
+        assert_eq!(end_draw["end_reason"], "normal");
     }
 
     #[cfg(target_os = "macos")]
@@ -4584,13 +4719,212 @@ mod tests {
             Some("/nonexistent/deleted_checkpoint.safetensors"),
             Some("v7.0-sheaf-evoformer-hypernet-adt"),
             Some(4500),
+            Some("forge"),
+            Some("v11-u5000"),
         );
         let log_path = dir.join(format!("{}.think.jsonl", lg.stem));
         let line = std::fs::read_to_string(&log_path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
         assert_eq!(parsed["arch"], "v7.0-sheaf-evoformer-hypernet-adt");
         assert_eq!(parsed["checkpoint_update"], 4500);
+        assert_eq!(parsed["deck_source"], "forge");
+        assert_eq!(parsed["tag"], "v11-u5000");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn match_start_omits_absent_deck_source_and_tag() {
+        let dir = std::env::temp_dir().join(format!(
+            "retaim_logger_no_ds_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lg = crate::MatchThoughtLogger::new(Some(&dir), 12346);
+        let deck = retaim_proto::client::DeckPayload {
+            characters: vec![1101, 1201, 1301],
+            cards: vec![],
+        };
+        lg.ensure_started(
+            12346,
+            0,
+            "#1test",
+            "https://example.invalid",
+            &deck,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let log_path = dir.join(format!("{}.think.jsonl", lg.stem));
+        let line = std::fs::read_to_string(&log_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert!(parsed.get("deck_source").is_none());
+        assert!(parsed.get("tag").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lethal_response_bypasses_dice_opt_and_preserves_auto_selected_dice() {
+        use retaim_proto::pb;
+
+        let pyro = pb::DiceType::Pyro as i32;
+        let cryo = pb::DiceType::Cryo as i32;
+        let geo = pb::DiceType::Geo as i32;
+        // Active Pyro char has a 1-Void action whose server `auto_selected_dice` burns Pyro,
+        // while a second valid 1-Pyro action exists so `dice_opt` strongly prefers burning Geo.
+        let pm = pb::PlayerState {
+            active_character_id: Some(10),
+            character: vec![pb::CharacterState {
+                id: 10,
+                definition_id: 1301,
+                health: 10,
+                max_health: 10,
+                defeated: false,
+                ..Default::default()
+            }],
+            dice: vec![pyro, geo, cryo],
+            hand_card: vec![
+                pb::EntityState {
+                    id: 100,
+                    definition_id: 332001,
+                    ..Default::default()
+                },
+                pb::EntityState {
+                    id: 101,
+                    definition_id: 332002,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let po = pb::PlayerState {
+            active_character_id: Some(20),
+            character: vec![pb::CharacterState {
+                id: 20,
+                definition_id: 1101,
+                health: 1,
+                max_health: 10,
+                defeated: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let state = pb::State {
+            player: vec![pm.clone(), po.clone()],
+            ..Default::default()
+        };
+        let chosen_action = pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 100,
+                card_definition_id: 332001,
+                target_ids: vec![],
+                will_be_effectless: false,
+            })),
+            required_cost: vec![pb::DiceRequirement {
+                r#type: pb::DiceRequirementType::Void as i32,
+                count: 1,
+            }],
+            auto_selected_dice: vec![pyro],
+            ..Default::default()
+        };
+        let other_action = pb::Action {
+            validity: pb::ActionValidity::Valid as i32,
+            action: Some(pb::action::Action::PlayCard(pb::PlayCardAction {
+                card_id: 101,
+                card_definition_id: 332001,
+                target_ids: vec![],
+                will_be_effectless: false,
+            })),
+            required_cost: vec![pb::DiceRequirement {
+                r#type: pb::DiceRequirementType::Pyro as i32,
+                count: 1,
+            }],
+            auto_selected_dice: vec![pyro],
+            ..Default::default()
+        };
+        let act_req = pb::ActionRequest {
+            action: vec![chosen_action.clone(), other_action],
+        };
+        let req = pb::Request {
+            request: Some(pb::request::Request::Action(act_req.clone())),
+        };
+        let chosen_idx =
+            retaim_proto::action_map::pb_action_to_rl_index(&pm, &po, &chosen_action).unwrap();
+        let opt_dice = retaim_proto::dice_opt::choose_optimal_used_dice_with_pv(
+            &pm,
+            &po,
+            &act_req,
+            &chosen_action,
+            None,
+        );
+        assert_ne!(
+            opt_dice,
+            vec![pyro],
+            "test precondition: dice_opt must differ from auto_selected_dice (got {opt_dice:?})"
+        );
+
+        let resp_lethal = crate::build_live_pb_response_with_pv_sub_and_lethal(
+            &state, 0, &req, chosen_idx, 0, None, true,
+        );
+        match resp_lethal.response.unwrap() {
+            pb::response::Response::Action(ar) => {
+                assert_eq!(ar.chosen_action_index, 0);
+                assert_eq!(ar.used_dice, vec![pyro]);
+            }
+            other => panic!("expected Action response, got {other:?}"),
+        }
+
+        let resp_normal = crate::build_live_pb_response_with_pv_sub_and_lethal(
+            &state, 0, &req, chosen_idx, 0, None, false,
+        );
+        match resp_normal.response.unwrap() {
+            pb::response::Response::Action(ar) => {
+                assert_eq!(ar.chosen_action_index, 0);
+                assert_eq!(ar.used_dice, opt_dice);
+            }
+            other => panic!("expected Action response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extract_same_round_pv_followup_filters_round_and_actor() {
+        let mut dec = retaim_search::search_nn::SearchDecision {
+            action_idx: 12,
+            sub_target: 0,
+            root_v_pub: 0.5,
+            best_q: 0.5,
+            sims_used: 1,
+            unique_evals: 1,
+            used_lethal: false,
+            top_candidates: [retaim_search::search_nn::SearchCandidate::default();
+                retaim_search::search_nn::MAX_REPORTED_CANDIDATES],
+            top_len: 1,
+            stats: retaim_search::search_nn::SearchStats::default(),
+        };
+        {
+            let c = &mut dec.top_candidates[0];
+            c.action_idx = 12;
+            c.pv_len = 4;
+            c.pv_actors[..4].copy_from_slice(&[0, 1, 0, 0]);
+            c.pv_actions[..4].copy_from_slice(&[1, 3, 17, 22]);
+            c.pv_is_same_round_action[..4].copy_from_slice(&[false, true, true, true]);
+        }
+        assert_eq!(
+            crate::extract_same_round_pv_followup(Some(&dec), 12, 0),
+            Some(17)
+        );
+        dec.top_candidates[0].pv_is_same_round_action[..4]
+            .copy_from_slice(&[false, true, false, false]);
+        assert_eq!(
+            crate::extract_same_round_pv_followup(Some(&dec), 12, 0),
+            None
+        );
     }
 
     #[test]

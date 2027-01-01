@@ -23,17 +23,27 @@ readonly ENV_FILE="$REPO_ROOT/runs/koth.${COLOR}.env"
 readonly STARTS_FILE="$REPO_ROOT/runs/koth_${COLOR}.starts"
 
 # 1. Pre-Metal fail-closed cap==0 guard (zero external deps; /usr/bin only).
-if [[ ! -f "$CAPS_FILE" ]]; then
+# Valid CAP == 0 exits silently (zero launchd spam); missing/malformed caps log [CONFIG ERROR].
+log_caps_err() {
+  mkdir -p "$REPO_ROOT/runs"
+  print -- "[$(/bin/date -u +"%Y-%m-%dT%H:%M:%SZ")] [koth_launch:${COLOR}] [CONFIG ERROR] $*" >> "$LOG_FILE"
   exit 0
+}
+
+if [[ ! -f "$CAPS_FILE" ]]; then
+  log_caps_err "missing caps file: $CAPS_FILE"
 fi
 
 CAP_TYPE="$(/usr/bin/plutil -type "$COLOR" "$CAPS_FILE" 2>/dev/null || true)"
 if [[ "$CAP_TYPE" != "integer" ]]; then
-  exit 0
+  log_caps_err "caps key '$COLOR' missing or not an integer in $CAPS_FILE (type=${CAP_TYPE:-parse-error})"
 fi
 
 CAP="$(/usr/bin/plutil -extract "$COLOR" raw -o - "$CAPS_FILE" 2>/dev/null || true)"
-if [[ ! "$CAP" =~ ^[0-9]+$ ]] || (( CAP <= 0 )); then
+if [[ ! "$CAP" =~ ^[0-9]+$ ]]; then
+  log_caps_err "invalid non-negative integer cap '$CAP' for '$COLOR' in $CAPS_FILE"
+fi
+if (( CAP == 0 )); then
   exit 0
 fi
 
@@ -96,6 +106,15 @@ done
 
 if [[ -n "${RETAIM_LIVE_META_OVERLAY:-}" ]]; then
   [[ -f "$RETAIM_LIVE_META_OVERLAY" ]] || config_err "RETAIM_LIVE_META_OVERLAY not found: $RETAIM_LIVE_META_OVERLAY"
+  OVERLAY_SIZE="$(/usr/bin/stat -f %z "$RETAIM_LIVE_META_OVERLAY" 2>/dev/null || print -- 0)"
+  OVERLAY_MTIME="$(/usr/bin/stat -f %m "$RETAIM_LIVE_META_OVERLAY" 2>/dev/null || print -- 0)"
+  OVERLAY_NOW="$(/bin/date +%s)"
+  if [[ "$OVERLAY_SIZE" =~ ^[0-9]+$ ]] && (( OVERLAY_SIZE == 0 )); then
+    print -- "[$(ts)] [koth_launch:${COLOR}] [WARN] RETAIM_LIVE_META_OVERLAY is empty: $RETAIM_LIVE_META_OVERLAY"
+  elif [[ "$OVERLAY_MTIME" =~ ^[0-9]+$ ]] && (( OVERLAY_NOW - OVERLAY_MTIME > 172800 )); then
+    OVERLAY_AGE_H=$(( (OVERLAY_NOW - OVERLAY_MTIME) / 3600 ))
+    print -- "[$(ts)] [koth_launch:${COLOR}] [WARN] RETAIM_LIVE_META_OVERLAY is stale (${OVERLAY_AGE_H}h > 48h): $RETAIM_LIVE_META_OVERLAY"
+  fi
   export RETAIM_LIVE_META_OVERLAY
 else
   unset RETAIM_LIVE_META_OVERLAY || true

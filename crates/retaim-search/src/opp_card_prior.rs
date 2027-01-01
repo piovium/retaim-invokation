@@ -592,7 +592,10 @@ struct UniversalDeckLibrary {
     templates: Vec<[OfficialId; 30]>,
     template_weights: Vec<f32>,
     template_bucket_counts: Vec<[u8; 32]>,
-    card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])>,
+    /// Source tier per template (`0 = Universal`, `1 = LiveMeta`, `2 = Overlay`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    template_source: Vec<u8>,
+    card_sem: Arc<HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])>>,
     median_weight: f32,
     team_tmpls: Vec<u32>,
     team_ranges: HashMap<[u32; 3], (u32, u32)>,
@@ -604,6 +607,19 @@ struct UniversalDeckLibrary {
     live_meta_rates: Vec<(OfficialId, f32)>,
 }
 
+struct BaseDeckLibrary {
+    templates: Vec<[OfficialId; 30]>,
+    template_weights: Vec<f32>,
+    template_bucket_counts: Vec<[u8; 32]>,
+    template_source: Vec<u8>,
+    deck_teams: Vec<[u32; 3]>,
+    canon_to_idx: HashMap<([u32; 3], [OfficialId; 30]), usize>,
+    live_counts: HashMap<OfficialId, u32>,
+    seen_live_canon: std::collections::HashSet<([u32; 3], [OfficialId; 30])>,
+    live_decks: u32,
+    card_sem: Arc<HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])>>,
+}
+
 struct CachedUniversalLibrary {
     overlay_path: Option<PathBuf>,
     overlay_mtime_ns: u64,
@@ -611,6 +627,50 @@ struct CachedUniversalLibrary {
 }
 
 const OVERLAY_CHECK_INTERVAL_SECS: u64 = 60;
+const OVERLAY_STALE_WARN_SECS: u64 = 24 * 3600;
+const OVERLAY_WARN_THROTTLE_SECS: u64 = 3600;
+
+fn warn_overlay_throttled(last_warn: &AtomicU64, msg: &str) {
+    let now = current_unix_secs();
+    let prev = last_warn.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) >= OVERLAY_WARN_THROTTLE_SECS
+        && last_warn
+            .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        eprintln!("{msg}");
+    }
+}
+
+fn check_overlay_age_and_warn(path: &Path, mtime_ns: u64) {
+    static LAST_STALE_WARN_SECS: AtomicU64 = AtomicU64::new(0);
+    if mtime_ns == 0 {
+        return;
+    }
+    let mtime_secs = mtime_ns / 1_000_000_000;
+    let age_secs = current_unix_secs().saturating_sub(mtime_secs);
+    if age_secs > OVERLAY_STALE_WARN_SECS {
+        warn_overlay_throttled(
+            &LAST_STALE_WARN_SECS,
+            &format!(
+                "[retaim-search] WARN: RETAIM_LIVE_META_OVERLAY {} is stale ({:.1}h old > 24h)",
+                path.display(),
+                (age_secs as f64) / 3600.0
+            ),
+        );
+    }
+}
+
+fn warn_overlay_missing(path: &Path) {
+    static LAST_MISSING_WARN_SECS: AtomicU64 = AtomicU64::new(0);
+    warn_overlay_throttled(
+        &LAST_MISSING_WARN_SECS,
+        &format!(
+            "[retaim-search] WARN: RETAIM_LIVE_META_OVERLAY {} is missing or unreadable (mtime=0)",
+            path.display()
+        ),
+    );
+}
 
 fn current_unix_secs() -> u64 {
     SystemTime::now()
@@ -758,8 +818,9 @@ fn flatten_index<K: Eq + std::hash::Hash>(
     (flat, ranges)
 }
 
-fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLibrary>, u64, bool) {
+fn build_base_library() -> BaseDeckLibrary {
     let mut pool = load_universal_pool();
+    let mut template_source: Vec<u8> = vec![0u8; pool.decks.len()];
     let mut canon_to_idx: HashMap<([u32; 3], [OfficialId; 30]), usize> = pool
         .decks
         .iter()
@@ -790,68 +851,14 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
                     pool.decks[existing_idx].weight =
                         pool.decks[existing_idx].weight.max(deck.weight);
                 }
+                template_source[existing_idx] = template_source[existing_idx].max(1);
             } else {
                 canon_to_idx.insert(canon, pool.decks.len());
                 pool.decks.push(deck);
+                template_source.push(1);
             }
         }
     }
-    let mut overlay_mtime_ns = 0u64;
-    let mut overlay_ok = true;
-    if let Some(path) = overlay_path {
-        overlay_mtime_ns = file_mtime_ns(path);
-        if path.exists() {
-            match DeckPool::from_file(&REGISTRY_V2, path) {
-                Ok(overlay_pool) => {
-                    let mut added = 0usize;
-                    let mut updated = 0usize;
-                    for deck in overlay_pool.decks {
-                        let mut cards = deck.cards;
-                        cards.sort_unstable();
-                        let canon = (canonical_team_key(deck.characters), cards);
-                        if seen_live_canon.insert(canon) {
-                            live_decks = live_decks.saturating_add(1);
-                            for &cid in &deck.cards {
-                                *live_counts.entry(cid).or_insert(0) += 1;
-                            }
-                        }
-                        if let Some(&existing_idx) = canon_to_idx.get(&canon) {
-                            if deck.weight > 0.0 {
-                                pool.decks[existing_idx].weight = deck.weight;
-                                updated += 1;
-                            }
-                        } else {
-                            canon_to_idx.insert(canon, pool.decks.len());
-                            pool.decks.push(deck);
-                            added += 1;
-                        }
-                    }
-                    if added > 0 || updated > 0 {
-                        eprintln!(
-                            "[retaim-search] loaded {added} unique overlay decks ({updated} weights updated) from RETAIM_LIVE_META_OVERLAY"
-                        );
-                    }
-                }
-                Err(e) => {
-                    overlay_ok = false;
-                    eprintln!(
-                        "[retaim-search] failed to load RETAIM_LIVE_META_OVERLAY {}: {e}",
-                        path.display()
-                    );
-                }
-            }
-        }
-    }
-    let mut live_meta_rates: Vec<(OfficialId, f32)> = if live_decks > 0 {
-        let denom = live_decks as f32;
-        live_counts
-            .into_iter()
-            .map(|(oid, c)| (oid, (c as f32) / denom))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    live_meta_rates.sort_unstable_by_key(|&(oid, _)| oid);
 
     let sem_table = build_static_sem_table();
     let mut card_sem: HashMap<OfficialId, (Option<u8>, [f32; STATIC_SEM_DIM])> =
@@ -880,13 +887,8 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
     let mut templates: Vec<[OfficialId; 30]> = Vec::with_capacity(pool.decks.len());
     let mut template_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
     let mut template_bucket_counts: Vec<[u8; 32]> = Vec::with_capacity(pool.decks.len());
-    let mut pos_weights: Vec<f32> = Vec::with_capacity(pool.decks.len());
-    let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
-    let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
-    let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
-
+    let mut deck_teams: Vec<[u32; 3]> = Vec::with_capacity(pool.decks.len());
     for deck in &pool.decks {
-        let ti = templates.len() as u32;
         let mut sorted_cards = deck.cards;
         sorted_cards.sort_unstable();
         let mut bcnt = [0u8; 32];
@@ -899,15 +901,160 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
         }
         templates.push(sorted_cards);
         template_bucket_counts.push(bcnt);
+        deck_teams.push(canonical_team_key(deck.characters));
         let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
             deck.weight
         } else {
             1.0
         };
         template_weights.push(dw);
-        pos_weights.push(dw);
+    }
 
-        let key = canonical_team_key(deck.characters);
+    BaseDeckLibrary {
+        templates,
+        template_weights,
+        template_bucket_counts,
+        template_source,
+        deck_teams,
+        canon_to_idx,
+        live_counts,
+        seen_live_canon,
+        live_decks,
+        card_sem: Arc::new(card_sem),
+    }
+}
+
+fn base_library() -> &'static BaseDeckLibrary {
+    static BASE: OnceLock<BaseDeckLibrary> = OnceLock::new();
+    BASE.get_or_init(build_base_library)
+}
+
+fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLibrary>, u64, bool) {
+    let base = base_library();
+    let mut templates = base.templates.clone();
+    let mut template_weights = base.template_weights.clone();
+    let mut template_bucket_counts = base.template_bucket_counts.clone();
+    let mut template_source = base.template_source.clone();
+    let mut deck_teams = base.deck_teams.clone();
+
+    let mut overlay_canon_to_idx: HashMap<([u32; 3], [OfficialId; 30]), usize> = HashMap::new();
+    let mut overlay_seen_live: std::collections::HashSet<([u32; 3], [OfficialId; 30])> =
+        std::collections::HashSet::new();
+    let mut overlay_live_deltas: HashMap<OfficialId, u32> = HashMap::new();
+    let mut overlay_live_decks = 0u32;
+    let mut overlay_mtime_ns = 0u64;
+    let mut overlay_ok = true;
+    if let Some(path) = overlay_path {
+        overlay_mtime_ns = file_mtime_ns(path);
+        if overlay_mtime_ns == 0 {
+            warn_overlay_missing(path);
+        } else {
+            check_overlay_age_and_warn(path, overlay_mtime_ns);
+        }
+        if path.exists() {
+            match DeckPool::from_file_skip_invalid(&REGISTRY_V2, path) {
+                Ok((overlay_pool, skipped)) => {
+                    if skipped > 0 {
+                        eprintln!(
+                            "[retaim-search] WARN: skipped {skipped} invalid deck(s) from RETAIM_LIVE_META_OVERLAY {}",
+                            path.display()
+                        );
+                    }
+                    let mut added = 0usize;
+                    let mut updated = 0usize;
+                    for deck in overlay_pool.decks {
+                        let mut cards = deck.cards;
+                        cards.sort_unstable();
+                        let team_key = canonical_team_key(deck.characters);
+                        let canon = (team_key, cards);
+                        if !base.seen_live_canon.contains(&canon) && overlay_seen_live.insert(canon)
+                        {
+                            overlay_live_decks = overlay_live_decks.saturating_add(1);
+                            for &cid in &deck.cards {
+                                *overlay_live_deltas.entry(cid).or_insert(0) += 1;
+                            }
+                        }
+                        if let Some(&existing_idx) = base
+                            .canon_to_idx
+                            .get(&canon)
+                            .or_else(|| overlay_canon_to_idx.get(&canon))
+                        {
+                            if deck.weight > 0.0 && deck.weight.is_finite() {
+                                template_weights[existing_idx] = deck.weight;
+                                updated += 1;
+                            }
+                            template_source[existing_idx] = template_source[existing_idx].max(2);
+                        } else {
+                            let new_idx = templates.len();
+                            overlay_canon_to_idx.insert(canon, new_idx);
+                            let mut bcnt = [0u8; 32];
+                            for &cid in &cards {
+                                if let Some(&(Some(b), _)) = base.card_sem.get(&cid)
+                                    && usize::from(b) < 32
+                                {
+                                    bcnt[usize::from(b)] = bcnt[usize::from(b)].saturating_add(1);
+                                }
+                            }
+                            let dw = if deck.weight.is_finite() && deck.weight > 0.0 {
+                                deck.weight
+                            } else {
+                                1.0
+                            };
+                            templates.push(cards);
+                            template_weights.push(dw);
+                            template_bucket_counts.push(bcnt);
+                            template_source.push(2);
+                            deck_teams.push(team_key);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 || updated > 0 {
+                        eprintln!(
+                            "[retaim-search] loaded {added} unique overlay decks ({updated} weights updated) from RETAIM_LIVE_META_OVERLAY"
+                        );
+                    }
+                }
+                Err(e) => {
+                    overlay_ok = false;
+                    eprintln!(
+                        "[retaim-search] failed to load RETAIM_LIVE_META_OVERLAY {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    let total_live_decks = base.live_decks.saturating_add(overlay_live_decks);
+    let mut live_meta_rates: Vec<(OfficialId, f32)> = if total_live_decks > 0 {
+        let denom = total_live_decks as f32;
+        if overlay_live_deltas.is_empty() {
+            base.live_counts
+                .iter()
+                .map(|(&oid, &c)| (oid, (c as f32) / denom))
+                .collect()
+        } else {
+            let mut merged = base.live_counts.clone();
+            for (oid, c) in overlay_live_deltas {
+                *merged.entry(oid).or_insert(0) += c;
+            }
+            merged
+                .into_iter()
+                .map(|(oid, c)| (oid, (c as f32) / denom))
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+    live_meta_rates.sort_unstable_by_key(|&(oid, _)| oid);
+
+    let mut pos_weights: Vec<f32> = template_weights.clone();
+    let mut raw_team_idx: HashMap<[u32; 3], Vec<u32>> = HashMap::new();
+    let mut raw_pair_idx: HashMap<[u32; 2], Vec<u32>> = HashMap::new();
+    let mut raw_marginals: HashMap<[u32; 3], (u32, HashMap<u32, u32>)> = HashMap::new();
+
+    for (i, (sorted_cards, &key)) in templates.iter().zip(deck_teams.iter()).enumerate() {
+        let ti = i as u32;
         raw_team_idx.entry(key).or_default().push(ti);
 
         let pairs = canonical_pair_keys(key);
@@ -922,7 +1069,7 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
             .entry(key)
             .or_insert_with(|| (0, HashMap::new()));
         slot.0 = slot.0.saturating_add(1);
-        for &cid in &deck.cards {
+        for &cid in sorted_cards {
             let e = slot.1.entry(cid).or_insert(0);
             *e = e.saturating_add(1);
         }
@@ -960,7 +1107,8 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
             templates,
             template_weights,
             template_bucket_counts,
-            card_sem,
+            template_source,
+            card_sem: Arc::clone(&base.card_sem),
             median_weight,
             team_tmpls,
             team_ranges,
@@ -969,7 +1117,7 @@ fn build_universal_library(overlay_path: Option<&Path>) -> (Arc<UniversalDeckLib
             team_marginals,
             live_meta_rates,
         }),
-        overlay_mtime_ns,
+        if overlay_ok { overlay_mtime_ns } else { 0 },
         overlay_ok,
     )
 }
@@ -996,7 +1144,12 @@ fn maybe_reload_library_from_cache(
     };
     let path = path_opt?;
     let cur_mtime = file_mtime_ns(&path);
-    if cur_mtime == 0 || cur_mtime == known_mtime {
+    if cur_mtime == 0 {
+        warn_overlay_missing(&path);
+        return None;
+    }
+    check_overlay_age_and_warn(&path, cur_mtime);
+    if cur_mtime == known_mtime {
         return None;
     }
     // Rebuild completely outside the write lock to avoid blocking live search threads.
@@ -1033,7 +1186,9 @@ fn load_live_meta_overlay_pool() -> Option<DeckPool> {
     if !path.exists() {
         return None;
     }
-    DeckPool::from_file(&REGISTRY_V2, &path).ok()
+    DeckPool::from_file_skip_invalid(&REGISTRY_V2, &path)
+        .ok()
+        .map(|(pool, _)| pool)
 }
 
 /// Entry describing remaining legal copies of one obtainable action card for coherent sampling.
@@ -1349,7 +1504,13 @@ impl OppDeckPosterior {
             };
         }
 
-        scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.sort_unstable_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| {
+                    lib.template_source[b.1 as usize].cmp(&lib.template_source[a.1 as usize])
+                })
+                .then_with(|| a.1.cmp(&b.1))
+        });
         scored.truncate(POSTERIOR_TOP_K);
 
         let max_ll = scored
@@ -1604,7 +1765,7 @@ impl OppDeckPosterior {
             return;
         }
         let blended = self.blended_remaining_probs(slots, legend_used);
-        let scale = slots.len().max(1) as f32;
+        let scale = 30.0f32;
         for (slot, &(_, p)) in slots.iter_mut().zip(blended.iter()) {
             if slot.rem_copies == 0 {
                 continue;
@@ -3348,6 +3509,425 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_overlay_loo_nll() {
+        #[derive(Clone, Copy)]
+        struct EvalCfg {
+            name: &'static str,
+            src_prio_tiebreak: bool,
+            unclamped_bonus: bool,
+            pair_thresh: usize,
+            mps_mode: u8, // 0=off, 1=adaptive_baseline, 2=taper_k4, 3=taper_k8
+        }
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let live_path = repo_root.join("decks/live_meta.toml");
+        let overlay_path = std::env::var_os("RETAIM_LIVE_META_OVERLAY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root.join("runs/live_meta_overlay.toml"));
+        let overlay_opt = overlay_path.exists().then_some(overlay_path.as_path());
+        let (lib, _, ok) = build_universal_library(overlay_opt);
+        assert!(ok, "overlay load failed in bench_overlay_loo_nll");
+        let mps_opt = crate::mps_prior::load_cached_mps_prior(None);
+        println!(
+            "[bench_overlay_loo_nll] lib_templates={} live_meta_rates={} mps_loaded={}",
+            lib.templates.len(),
+            lib.live_meta_rates.len(),
+            mps_opt.is_some()
+        );
+
+        let score_loo = |team_key: [u32; 3],
+                         merged_seen: &[(OfficialId, u8)],
+                         self_cards: &[OfficialId; 30],
+                         cfg: EvalCfg|
+         -> (Vec<(u32, f32)>, u16, f32, bool) {
+            let exact_slice: &[u32] = lib.team_ranges.get(&team_key).map_or(&[], |&(s, len)| {
+                let start = s as usize;
+                &lib.team_tmpls[start..start + len as usize]
+            });
+            let mut exact_excl = 0usize;
+            for &ti in exact_slice {
+                if &lib.templates[ti as usize] != self_cards {
+                    exact_excl += 1;
+                }
+            }
+            let n_exact = exact_excl.min(u16::MAX as usize) as u16;
+            let used_pair_fallback = exact_excl < cfg.pair_thresh;
+            let n_exact_f = exact_excl as f32;
+            let raw_scale = n_exact_f / (n_exact_f + EB_EXACT_BONUS_KAPPA);
+            let bonus_scale = if cfg.unclamped_bonus {
+                raw_scale
+            } else {
+                raw_scale.clamp(0.70, 1.0)
+            };
+            let exact_team_bonus = EXACT_TEAM_LOG_BONUS * bonus_scale;
+
+            let mut scored: Vec<(f32, u8, u32, f32)> = Vec::new();
+            let eval_tmpl = |ti: u32, is_exact: bool| -> (f32, f32) {
+                let tmpl = &lib.templates[ti as usize];
+                let mut ll = if is_exact { exact_team_bonus } else { 0.0 };
+                let mut tmpl_e_eff = 0.0f32;
+                let mut excess_cards = [0u32; 30];
+                let mut n_excess = 0usize;
+                for &(oid, s) in merged_seen {
+                    let c = count_in_template(tmpl, oid);
+                    if s <= c {
+                        if s == 1 && c >= 2 {
+                            ll += std::f32::consts::LN_2;
+                        }
+                    } else {
+                        for _ in 0..(s - c) {
+                            if n_excess < excess_cards.len() {
+                                excess_cards[n_excess] = oid;
+                                n_excess += 1;
+                            } else {
+                                ll += TECH_SWAP_LOG_PENALTY;
+                                tmpl_e_eff += 1.0;
+                            }
+                        }
+                    }
+                }
+                if n_excess > 0 {
+                    let mut unused: [(OfficialId, u8); 30] = [(0, 0); 30];
+                    let mut n_unused = 0usize;
+                    let mut idx = 0usize;
+                    while idx < 30 {
+                        let oid = tmpl[idx];
+                        let mut cnt = 1u8;
+                        idx += 1;
+                        while idx < 30 && tmpl[idx] == oid {
+                            cnt = cnt.saturating_add(1);
+                            idx += 1;
+                        }
+                        let seen_c = merged_seen
+                            .binary_search_by_key(&oid, |&(id, _)| id)
+                            .map_or(0, |i| merged_seen[i].1);
+                        let rem = cnt.saturating_sub(seen_c);
+                        if rem > 0 {
+                            unused[n_unused] = (oid, rem);
+                            n_unused += 1;
+                        }
+                    }
+                    for &exc_oid in &excess_cards[..n_excess] {
+                        let mut best_idx: Option<usize> = None;
+                        let mut best_sim = 0.0f32;
+                        for (ui, &(cand_oid, rem)) in unused[..n_unused].iter().enumerate() {
+                            if rem == 0 {
+                                continue;
+                            }
+                            let sim = card_functional_sim(&lib, exc_oid, cand_oid);
+                            if sim > best_sim {
+                                best_sim = sim;
+                                best_idx = Some(ui);
+                            }
+                        }
+                        if let Some(ui) = best_idx {
+                            unused[ui].1 = unused[ui].1.saturating_sub(1);
+                            let res = 1.0 - OT_SIM_MAX_DISCOUNT * best_sim;
+                            ll += TECH_SWAP_LOG_PENALTY * res;
+                            tmpl_e_eff += res;
+                        } else {
+                            ll += TECH_SWAP_LOG_PENALTY;
+                            tmpl_e_eff += 1.0;
+                        }
+                        let q = card_raw_global_rate(exc_oid).max(0.005);
+                        ll += (0.25 * (q / 0.25).ln()).clamp(-1.0, 0.5);
+                    }
+                }
+                (ll, tmpl_e_eff)
+            };
+
+            for &ti in exact_slice {
+                if &lib.templates[ti as usize] == self_cards {
+                    continue;
+                }
+                let (ll, e_eff) = eval_tmpl(ti, true);
+                scored.push((ll, lib.template_source[ti as usize], ti, e_eff));
+            }
+            if used_pair_fallback {
+                let pairs = canonical_pair_keys(team_key);
+                for (pi, &pair) in pairs.iter().enumerate() {
+                    if pairs[..pi].contains(&pair) {
+                        continue;
+                    }
+                    let Some(&(s, len)) = lib.pair_ranges.get(&pair) else {
+                        continue;
+                    };
+                    let start = s as usize;
+                    for &ti in &lib.pair_tmpls[start..start + len as usize] {
+                        if exact_slice.contains(&ti) || &lib.templates[ti as usize] == self_cards {
+                            continue;
+                        }
+                        let (ll, e_eff) = eval_tmpl(ti, false);
+                        scored.push((ll, lib.template_source[ti as usize], ti, e_eff));
+                    }
+                }
+            }
+            if scored.is_empty() {
+                let total_seen: f32 = merged_seen.iter().map(|&(_, c)| f32::from(c)).sum();
+                return (Vec::new(), n_exact, total_seen, used_pair_fallback);
+            }
+            scored.sort_unstable_by(|a, b| {
+                let ord = b.0.total_cmp(&a.0);
+                if cfg.src_prio_tiebreak {
+                    ord.then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2))
+                } else {
+                    ord.then_with(|| a.2.cmp(&b.2))
+                }
+            });
+            scored.truncate(POSTERIOR_TOP_K);
+            let max_ll = scored
+                .iter()
+                .map(|&(ll, _, _, _)| ll)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut weights = Vec::with_capacity(scored.len());
+            let mut sum_w = 0.0f32;
+            for &(ll, _, ti, _) in &scored {
+                let w = (ll - max_ll).exp();
+                weights.push((ti, w));
+                sum_w += w;
+            }
+            let inv = if sum_w > 0.0 { 1.0 / sum_w } else { 0.0 };
+            for e in &mut weights {
+                e.1 *= inv;
+            }
+            let e_eff: f32 = weights
+                .iter()
+                .zip(scored.iter())
+                .map(|(&(_, w), &(_, _, _, ef))| w * ef)
+                .sum();
+            (weights, n_exact, e_eff, used_pair_fallback)
+        };
+
+        let cfgs = [
+            EvalCfg {
+                name: "baseline",
+                src_prio_tiebreak: false,
+                unclamped_bonus: false,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 0,
+            },
+            EvalCfg {
+                name: "a_src_prio_tiebreak",
+                src_prio_tiebreak: true,
+                unclamped_bonus: false,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 0,
+            },
+            EvalCfg {
+                name: "b1_unclamped_bonus",
+                src_prio_tiebreak: false,
+                unclamped_bonus: true,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 0,
+            },
+            EvalCfg {
+                name: "b2_unclamped_pt4",
+                src_prio_tiebreak: false,
+                unclamped_bonus: true,
+                pair_thresh: 4,
+                mps_mode: 0,
+            },
+            EvalCfg {
+                name: "b3_unclamped_pt16",
+                src_prio_tiebreak: false,
+                unclamped_bonus: true,
+                pair_thresh: 16,
+                mps_mode: 0,
+            },
+            EvalCfg {
+                name: "c0_mps_adapt_base",
+                src_prio_tiebreak: false,
+                unclamped_bonus: false,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 1,
+            },
+            EvalCfg {
+                name: "c1_mps_taper_k4",
+                src_prio_tiebreak: false,
+                unclamped_bonus: false,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 2,
+            },
+            EvalCfg {
+                name: "c2_mps_taper_k8",
+                src_prio_tiebreak: false,
+                unclamped_bonus: false,
+                pair_thresh: EB_PAIR_FALLBACK_THRESHOLD,
+                mps_mode: 3,
+            },
+        ];
+
+        let mut corpora: Vec<(&str, DeckPool)> = Vec::new();
+        if let Ok(p) = DeckPool::from_file(&REGISTRY_V2, &live_path) {
+            corpora.push(("live_meta.toml", p));
+        }
+        if overlay_path.exists()
+            && let Ok((p, skipped)) = DeckPool::from_file_skip_invalid(&REGISTRY_V2, &overlay_path)
+        {
+            println!(
+                "[bench_overlay_loo_nll] overlay_decks={} skipped={skipped}",
+                p.decks.len()
+            );
+            corpora.push(("live_meta_overlay.toml", p));
+        }
+
+        let obs_ks = [0usize, 2, 4, 8];
+        for (cname, corpus) in &corpora {
+            let max_eval = 150usize;
+            let stride = (corpus.decks.len() / max_eval).max(1);
+            let sample_decks: Vec<_> = corpus.decks.iter().step_by(stride).take(max_eval).collect();
+            println!(
+                "\n=== Corpus: {cname} (total={} sampled={}) ===",
+                corpus.decks.len(),
+                sample_decks.len()
+            );
+            let t0 = std::time::Instant::now();
+            for cfg in cfgs {
+                if cfg.mps_mode > 0 && mps_opt.is_none() {
+                    continue;
+                }
+                let mut tot_nll = 0.0f64;
+                let mut tot_cards = 0u64;
+                let mut exact0_nll = 0.0f64;
+                let mut exact0_cards = 0u64;
+                let mut exact_hi_nll = 0.0f64;
+                let mut exact_hi_cards = 0u64;
+                let mut rng = MinStdRng::new(20270101);
+                for deck in &sample_decks {
+                    let team_key = canonical_team_key(deck.characters);
+                    let mut self_cards = deck.cards;
+                    self_cards.sort_unstable();
+                    for &k in &obs_ks {
+                        let mut perm = deck.cards;
+                        rng.shuffle(&mut perm);
+                        let mut seen_map: HashMap<OfficialId, u8> = HashMap::new();
+                        let mut legend_seen = false;
+                        for &cid in &perm[..k] {
+                            *seen_map.entry(cid).or_insert(0) += 1;
+                            if let Some(di) = REGISTRY_V2.find_entity(cid)
+                                && (REGISTRY_V2.entities[usize::from(di)].tags & tag_bit::LEGEND)
+                                    != 0
+                            {
+                                legend_seen = true;
+                            }
+                        }
+                        let mut merged_seen: Vec<(OfficialId, u8)> = seen_map.into_iter().collect();
+                        merged_seen.sort_unstable_by_key(|&(id, _)| id);
+                        let (cands, n_exact, e_eff, used_pf) =
+                            score_loo(team_key, &merged_seen, &self_cards, cfg);
+                        let legal_pool = build_test_legal_pool(team_key, &merged_seen, legend_seen);
+                        let mut emp = vec![0.0f32; legal_pool.len()];
+                        let mut emp_sum = 0.0f32;
+                        for (i, slot) in legal_pool.iter().enumerate() {
+                            if slot.rem_copies == 0 || (slot.is_legend && legend_seen) {
+                                continue;
+                            }
+                            let raw = if !cands.is_empty() {
+                                let mut exp_tot = 0.0f32;
+                                for &(ti, w) in &cands {
+                                    exp_tot += w * f32::from(count_in_template(
+                                        &lib.templates[ti as usize],
+                                        slot.official_id,
+                                    ));
+                                }
+                                let sc = merged_seen
+                                    .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                                    .map_or(0, |idx| merged_seen[idx].1);
+                                (exp_tot - f32::from(sc)).clamp(0.0, f32::from(slot.rem_copies))
+                            } else {
+                                f32::from(slot.rem_copies) * slot.weight.max(1e-4)
+                            };
+                            emp[i] = raw;
+                            emp_sum += raw;
+                        }
+                        let mut probs = vec![0.0f32; legal_pool.len()];
+                        if emp_sum > 0.0 {
+                            let inv = 1.0 / emp_sum;
+                            for i in 0..legal_pool.len() {
+                                probs[i] = emp[i] * inv;
+                            }
+                        }
+                        if cfg.mps_mode > 0
+                            && let Some(ref mps) = mps_opt
+                        {
+                            let base_w = 0.50f32;
+                            let w_mps = match cfg.mps_mode {
+                                1 => adaptive_mps_weight(base_w, n_exact, e_eff),
+                                2 if n_exact > 0 && e_eff <= 0.0 => {
+                                    base_w * (4.0 / (4.0 + f32::from(n_exact)))
+                                }
+                                3 if n_exact > 0 && e_eff <= 0.0 => {
+                                    base_w * (8.0 / (8.0 + f32::from(n_exact)))
+                                }
+                                _ => adaptive_mps_weight(base_w, n_exact, e_eff),
+                            };
+                            let chain = mps.get_or_precontract(team_key);
+                            let (exp_rem, _) = forward_backward_exp_remaining_cached(
+                                &chain,
+                                &merged_seen,
+                                legend_seen,
+                            );
+                            let mut mp = vec![0.0f32; legal_pool.len()];
+                            let mut msum = 0.0f32;
+                            for (i, slot) in legal_pool.iter().enumerate() {
+                                if slot.rem_copies == 0 || (slot.is_legend && legend_seen) {
+                                    continue;
+                                }
+                                let r = exp_rem
+                                    .binary_search_by_key(&slot.official_id, |&(id, _)| id)
+                                    .map_or(0.0, |idx| exp_rem[idx].1)
+                                    .clamp(0.0, f32::from(slot.rem_copies));
+                                mp[i] = r;
+                                msum += r;
+                            }
+                            if msum > 0.0 {
+                                let inv = 1.0 / msum;
+                                let mut tot = 0.0f32;
+                                for i in 0..legal_pool.len() {
+                                    probs[i] = (1.0 - w_mps) * probs[i] + w_mps * (mp[i] * inv);
+                                    tot += probs[i];
+                                }
+                                if tot > 0.0 {
+                                    for p in &mut probs {
+                                        *p /= tot;
+                                    }
+                                }
+                            }
+                        }
+                        let idx_by_oid: HashMap<OfficialId, usize> = legal_pool
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| (s.official_id, i))
+                            .collect();
+                        for &cid in &perm[k..] {
+                            let p = idx_by_oid.get(&cid).map_or(0.0, |&i| probs[i]).max(1e-6);
+                            let nll = -(p as f64).ln();
+                            tot_nll += nll;
+                            tot_cards += 1;
+                            if used_pf {
+                                exact0_nll += nll;
+                                exact0_cards += 1;
+                            } else {
+                                exact_hi_nll += nll;
+                                exact_hi_cards += 1;
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "  {:22} mean_nll={:.4} (cards={tot_cards}) | pf_nll={:.4} (n={exact0_cards}) | exact_nll={:.4} (n={exact_hi_cards})",
+                    cfg.name,
+                    tot_nll / (tot_cards.max(1) as f64),
+                    exact0_nll / (exact0_cards.max(1) as f64),
+                    exact_hi_nll / (exact_hi_cards.max(1) as f64),
+                );
+            }
+            println!("  elapsed={:.2}s", t0.elapsed().as_secs_f64());
+        }
     }
 
     #[test]

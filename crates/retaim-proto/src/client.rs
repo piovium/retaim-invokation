@@ -496,6 +496,7 @@ impl ServerBotClient {
         let mut my_who = 0usize;
         let mut latest_state = pb::State::default();
         let mut last_notif_b64: Option<String> = None;
+        let mut dedup_once_after_reconnect = false;
         let mut last_answered_rpc_id: i64 = -1;
         let mut last_err = "SSE stream closed before GameEnd".to_string();
         let mut consecutive_failures = 0usize;
@@ -540,6 +541,9 @@ impl ServerBotClient {
             };
 
             let stream_opened = Instant::now();
+            if consecutive_failures > 0 {
+                dedup_once_after_reconnect = true;
+            }
             let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(64);
             let reader_handle = std::thread::spawn(move || {
                 let reader = BufReader::new(response);
@@ -608,8 +612,11 @@ impl ServerBotClient {
                         my_who = who;
                     }
                     SseEvent::Notification { data } => {
-                        if last_notif_b64.as_deref() == Some(data.as_str()) {
-                            continue;
+                        if dedup_once_after_reconnect {
+                            dedup_once_after_reconnect = false;
+                            if last_notif_b64.as_deref() == Some(data.as_str()) {
+                                continue;
+                            }
                         }
                         consecutive_failures = 0;
                         last_notif_b64 = Some(data.clone());

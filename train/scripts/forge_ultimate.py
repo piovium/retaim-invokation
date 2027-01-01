@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import subprocess
 import sys
@@ -50,11 +51,63 @@ from deck_forge import (
 from forge_v9 import (
     BlindDeckEvaluator,
     compute_drop_weights,
-    compute_forge_fitness,
     mutate_package_strict,
     run_crn_successive_halving,
     select_trio_speed_archive,
 )
+from forge_v9 import compute_forge_fitness as _v9_compute_forge_fitness
+
+
+def compute_forge_fitness(
+    main_wr: float,
+    s0_wr: float,
+    s1_wr: float,
+    mean_round: float,
+    *,
+    mirror_wr: float | None = None,
+    anti_cheese_wr: float | None = None,
+    scout_wr: float | None = None,
+    scout_blend: float = 0.15,
+    opp_scores: list[float] | None = None,
+    opp_weights: list[float] | None = None,
+    sqre_beta: float = 0.0,
+    s1_hinge_floor: float = 0.45,
+    s1_hinge_weight: float = 0.25,
+    mirror_hinge_floor: float = 0.48,
+    mirror_hinge_weight: float = 0.15,
+    cheese_gap_tol: float = 0.08,
+    cheese_weight: float = 0.30,
+) -> dict[str, float]:
+    """Wrap `forge_v9.compute_forge_fitness` with an optional conservative Scout 2x2 blend.
+
+    When `scout_wr is None`, returns `forge_v9.compute_forge_fitness(...)` unchanged.
+    When `scout_wr` is provided, blends `fitness` linearly toward `scout_wr` by `scout_blend`
+    (default 0.15) while keeping Seat-1/mirror/anti-cheese penalties intact.
+    """
+    fit = _v9_compute_forge_fitness(
+        main_wr,
+        s0_wr,
+        s1_wr,
+        mean_round,
+        mirror_wr=mirror_wr,
+        anti_cheese_wr=anti_cheese_wr,
+        opp_scores=opp_scores,
+        opp_weights=opp_weights,
+        sqre_beta=sqre_beta,
+        s1_hinge_floor=s1_hinge_floor,
+        s1_hinge_weight=s1_hinge_weight,
+        mirror_hinge_floor=mirror_hinge_floor,
+        mirror_hinge_weight=mirror_hinge_weight,
+        cheese_gap_tol=cheese_gap_tol,
+        cheese_weight=cheese_weight,
+    )
+    if scout_wr is not None and math.isfinite(float(scout_wr)):
+        alpha = max(0.0, min(1.0, float(scout_blend)))
+        sw = float(scout_wr)
+        fit["fitness"] = round(fit["fitness"] + alpha * (sw - fit["sqre_wr"]), 6)
+        fit["scout_wr"] = round(sw, 6)
+        fit["scout_blend"] = round(alpha, 4)
+    return fit
 
 from retaim_train import _retaim_native as native
 from retaim_train.cuda_arena import load_eval_net
@@ -79,6 +132,10 @@ def _write_decks_toml(path: Path, decks: list[dict[str, Any]], header: str = "")
         lines.append("[[deck]]")
         lines.append(f'name = "{nm}"')
         lines.append(f'share_code = "{sc}"')
+        if "weight" in d and d["weight"] is not None:
+            w = float(d["weight"])
+            if math.isfinite(w) and w >= 0.0:
+                lines.append(f"weight = {round(w, 6)}")
         lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -101,14 +158,68 @@ def _strict_filter_decks(raw_decks: list[dict[str, Any]]) -> list[dict[str, Any]
         if strict_sc in seen:
             continue
         seen.add(strict_sc)
-        out.append(
-            {
-                "name": str(d.get("name", f"deck_{len(out)}")),
-                "chars": [int(c) for c in chars],
-                "cards": sorted(int(c) for c in cards),
-                "share_code": strict_sc,
-            }
-        )
+        entry: dict[str, Any] = {
+            "name": str(d.get("name", f"deck_{len(out)}")),
+            "chars": [int(c) for c in chars],
+            "cards": sorted(int(c) for c in cards),
+            "share_code": strict_sc,
+        }
+        if "weight" in d and d["weight"] is not None:
+            try:
+                w = float(d["weight"])
+                if math.isfinite(w) and w > 0.0:
+                    entry["weight"] = w
+            except (TypeError, ValueError):
+                pass
+        out.append(entry)
+    return out
+
+
+def _primary_element_id(chars: list[int] | tuple[int, ...], bucket_sizes: dict[int, int]) -> int:
+    """Pick a deck's stratifying element (`1..7`), balancing 1-1-1 rainbow trios across buckets."""
+    elems = [(int(c) // 100) % 10 for c in chars]
+    counts = Counter(elems)
+    max_c = max(counts.values())
+    tied = sorted({e for e, c in counts.items() if c == max_c})
+    if len(tied) == 1:
+        return tied[0]
+    return min(tied, key=lambda e: (bucket_sizes.get(e, 0), e))
+
+
+def _stratify_decks_by_element_weight(
+    decks: list[dict[str, Any]],
+    *,
+    seed: int = 20261227,
+) -> list[dict[str, Any]]:
+    """Order decks by weight descending with element-stratified round-robin & seeded tie-breaks."""
+    if len(decks) <= 1:
+        return list(decks)
+    rng = random.Random(seed)
+    # Assign deterministic tie keys first, then bucket by majority element (balanced on 1-1-1 ties).
+    keyed = [(float(d.get("weight", 1.0)), rng.random(), d) for d in decks]
+    keyed.sort(key=lambda item: (-item[0], item[1]))
+    buckets: dict[int, list[dict[str, Any]]] = {}
+    bucket_sizes: dict[int, int] = {}
+    for _, _, d in keyed:
+        el = _primary_element_id(d["chars"], bucket_sizes)
+        buckets.setdefault(el, []).append(d)
+        bucket_sizes[el] = bucket_sizes.get(el, 0) + 1
+
+    el_order = sorted(buckets.keys())
+    rng.shuffle(el_order)
+    out: list[dict[str, Any]] = []
+    pos = {el: 0 for el in el_order}
+    while True:
+        progressed = False
+        for el in el_order:
+            idx = pos[el]
+            b = buckets[el]
+            if idx < len(b):
+                out.append(b[idx])
+                pos[el] = idx + 1
+                progressed = True
+        if not progressed:
+            break
     return out
 
 
@@ -117,10 +228,25 @@ def build_weighted_opp_gauntlet(
     live_meta_path: Path,
     *,
     max_opps: int = 32,
+    overlay_path: Path | None = None,
+    seed: int = 20261227,
 ) -> tuple[list[dict[str, Any]], list[float]]:
-    """Build a competitive opponent gauntlet: strict T0 `meta.toml` (1.5x) + top distinct `live_meta` (1.0x)."""
-    meta = _strict_filter_decks(load_decks(meta_path))
-    live = _strict_filter_decks(load_decks(live_meta_path)) if live_meta_path.is_file() else []
+    """Build a competitive opponent gauntlet: strict T0 `meta.toml` (1.5x) + stratified `overlay`/`live_meta` (1.0x/0.8x)."""
+    meta_raw = _strict_filter_decks(load_decks(meta_path))
+    meta = sorted(
+        meta_raw,
+        key=lambda d: -float(d.get("weight", 1.0)),
+    )
+    extra_by_code: dict[str, dict[str, Any]] = {}
+    for src_path in (overlay_path, live_meta_path):
+        if src_path is None or not src_path.is_file():
+            continue
+        for d in _strict_filter_decks(load_decks(src_path)):
+            sc = d["share_code"]
+            prev = extra_by_code.get(sc)
+            if prev is None or float(d.get("weight", 1.0)) > float(prev.get("weight", 1.0)):
+                extra_by_code[sc] = d
+    live = _stratify_decks_by_element_weight(list(extra_by_code.values()), seed=seed)
 
     opps: list[dict[str, Any]] = []
     weights: list[float] = []
@@ -130,7 +256,7 @@ def build_weighted_opp_gauntlet(
     for d in meta:
         if len(opps) >= max_opps:
             break
-        opps.append(d)
+        opps.append({**d, "weight": 1.5})
         weights.append(1.5)
         seen_codes.add(d["share_code"])
         seen_trios.add(_canon_trio(d["chars"]))
@@ -141,7 +267,7 @@ def build_weighted_opp_gauntlet(
         t = _canon_trio(d["chars"])
         if d["share_code"] in seen_codes or t in seen_trios:
             continue
-        opps.append(d)
+        opps.append({**d, "weight": 1.0})
         weights.append(1.0)
         seen_codes.add(d["share_code"])
         seen_trios.add(t)
@@ -151,7 +277,7 @@ def build_weighted_opp_gauntlet(
             break
         if d["share_code"] in seen_codes:
             continue
-        opps.append(d)
+        opps.append({**d, "weight": 0.8})
         weights.append(0.8)
         seen_codes.add(d["share_code"])
 
@@ -569,8 +695,20 @@ def run_stage1b_and_ablation(
 ) -> dict[str, Any]:
     """Stage 1B: Cross-batched `2w x 32s` blind search + surgical hitchhiker card ablation."""
     t0 = time.perf_counter()
-    s_opps = [opp_codes[j % len(opp_codes)] for j in range(screen_pairs)]
-    s_w = [opp_weights[j % len(opp_weights)] for j in range(screen_pairs)]
+    meta_idxs = [i for i, w in enumerate(opp_weights) if w > 1.0]
+    live_idxs = [i for i, w in enumerate(opp_weights) if w <= 1.0]
+    if meta_idxs and live_idxs and screen_pairs < len(opp_codes):
+        interleaved: list[int] = []
+        for k in range(max(len(meta_idxs), len(live_idxs))):
+            if k < len(meta_idxs):
+                interleaved.append(meta_idxs[k])
+            if k < len(live_idxs):
+                interleaved.append(live_idxs[k])
+        sel_idxs = interleaved[:screen_pairs]
+    else:
+        sel_idxs = [j % len(opp_codes) for j in range(screen_pairs)]
+    s_opps = [opp_codes[i] for i in sel_idxs]
+    s_w = [opp_weights[i] for i in sel_idxs]
     codes = [c["share_code"] for c in candidates]
     print(
         f"[Stage 1B] Cross-batched {screen_worlds}w x {screen_sims}s blind search on "
@@ -729,6 +867,15 @@ def run_stage2a_scout_pilot(
         *arch_flags,
         "--init-from",
         str(init_ckpt),
+        "--no-v9-curriculum",
+        "--hp-shaping",
+        "0.0",
+        "--nrs-aux-coef",
+        "0.0",
+        "--lethal-mine-cap",
+        "0",
+        "--pwin-z-weight",
+        "1.0",
         "--decks",
         str(opp_toml),
         "--focus-decks",
@@ -856,6 +1003,7 @@ def run_stage2b_deep_gauntlet(
             agg_s1[ci],
             agg_mr[ci],
             anti_cheese_wr=ac_wr,
+            scout_wr=scout_wr,
             opp_scores=agg_ps[ci],
             opp_weights=opp_weights,
             sqre_beta=sqre_beta,
@@ -955,7 +1103,11 @@ def main() -> None:
     overlay_path = Path(args.overlay) if args.overlay and Path(args.overlay).is_file() else None
 
     opps, opp_weights = build_weighted_opp_gauntlet(
-        Path(args.meta), Path(args.live_meta), max_opps=args.max_opps
+        Path(args.meta),
+        Path(args.live_meta),
+        max_opps=args.max_opps,
+        overlay_path=overlay_path,
+        seed=args.seed,
     )
     opp_codes = [d["share_code"] for d in opps]
     opp_toml = work_dir / "opp_gauntlet.toml"

@@ -43,6 +43,7 @@ if __package__:
     )
     from .forge_ultimate import (
         _canon_trio,
+        _stratify_decks_by_element_weight,
         _strict_filter_decks,
         _write_decks_toml,
         build_weighted_opp_gauntlet,
@@ -69,6 +70,7 @@ else:
     )
     from forge_ultimate import (
         _canon_trio,
+        _stratify_decks_by_element_weight,
         _strict_filter_decks,
         _write_decks_toml,
         build_weighted_opp_gauntlet,
@@ -413,6 +415,7 @@ def build_v12_seed_population(
     meta_path: Path,
     live_meta_path: Path,
     *,
+    overlay_path: Path | None = None,
     seed_trios: Sequence[tuple[int, int, int]] = (),
     mps_prior_path: Path | None = None,
     num_seeds: int = 48,
@@ -421,10 +424,26 @@ def build_v12_seed_population(
     """Build Gen-0 seeds over the FULL 149-char / 493-card open pool + explicit `--seed-trios`."""
     rng = random.Random(seed)
     playable_chars, _ = build_open_char_pool()
-    sources: list[dict[str, Any]] = []
-    for p in (live_meta_path, meta_path):
-        if p.is_file():
-            sources.extend(_strict_filter_decks(load_decks(p)))
+    meta_sources = _stratify_decks_by_element_weight(
+        _strict_filter_decks(load_decks(meta_path)) if meta_path.is_file() else [],
+        seed=(seed + 101) & 0xFFFF_FFFF,
+    )
+    extra_by_code: dict[str, dict[str, Any]] = {}
+    for p in (overlay_path, live_meta_path):
+        if p is None or not p.is_file():
+            continue
+        for d in _strict_filter_decks(load_decks(p)):
+            sc = d["share_code"]
+            prev = extra_by_code.get(sc)
+            if prev is None or float(d.get("weight", 1.0)) > float(prev.get("weight", 1.0)):
+                extra_by_code[sc] = d
+    extra_sources = _stratify_decks_by_element_weight(
+        list(extra_by_code.values()),
+        seed=(seed + 211) & 0xFFFF_FFFF,
+    )
+    # Put curated `meta.toml` first (spanning all elements), followed by element-stratified,
+    # weight-sorted `overlay` + `live_meta` so human seeds never collapse onto 11xx Cryo prefix.
+    sources = meta_sources + extra_sources
 
     by_trio: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
     for d in sources:
@@ -494,7 +513,10 @@ def build_v12_seed_population(
         mps_ver = int.from_bytes(mps_hdr_bytes[4:8], "little") if len(mps_hdr_bytes) == 8 else 1
         mps_origin = "rmps_v3" if mps_ver >= 2 else "rmps_v1"
         mps = native.PyMpsPrior.load(str(mps_prior_path))
-        trio_pool = [list(d["chars"]) for d in seeds]
+        diversified_trios = _stratify_decks_by_element_weight(
+            list(seeds), seed=(seed + 307) & 0xFFFF_FFFF
+        )
+        trio_pool = [list(d["chars"]) for d in diversified_trios]
         for mi in range(mps_quota):
             if not trio_pool:
                 break
@@ -893,6 +915,7 @@ def main() -> None:
     parser.add_argument("--anti-cheese-ckpt", type=str, default="", help="Optional Stage-1 generalist anti-cheese ckpt.")
     parser.add_argument("--meta", type=Path, default=REPO_ROOT / "decks/meta.toml")
     parser.add_argument("--live-meta", type=Path, default=REPO_ROOT / "decks/live_meta.toml")
+    parser.add_argument("--overlay", type=Path, default=None, help="Optional live_meta_overlay.toml path.")
     parser.add_argument(
         "--mps-prior",
         type=Path,
@@ -954,6 +977,7 @@ def main() -> None:
     out_dir = args.out_dir.resolve()
     meta_path = args.meta.resolve()
     live_meta_path = args.live_meta.resolve()
+    overlay_path = args.overlay.resolve() if args.overlay is not None and args.overlay.is_file() else None
     if args.mps_prior is not None:
         mps_candidate = args.mps_prior.resolve()
         if not mps_candidate.is_file():
@@ -966,6 +990,8 @@ def main() -> None:
         meta_path,
         live_meta_path,
         max_opps=args.max_opps,
+        overlay_path=overlay_path,
+        seed=args.seed,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     chs_names = load_chs_names()
@@ -974,6 +1000,7 @@ def main() -> None:
         seeds = build_v12_seed_population(
             meta_path,
             live_meta_path,
+            overlay_path=overlay_path,
             seed_trios=seed_trios,
             mps_prior_path=mps_path,
             num_seeds=args.num_seeds,
@@ -1035,6 +1062,7 @@ def main() -> None:
         seeds = build_v12_seed_population(
             meta_path,
             live_meta_path,
+            overlay_path=overlay_path,
             seed_trios=seed_trios,
             mps_prior_path=mps_path,
             num_seeds=args.num_seeds,

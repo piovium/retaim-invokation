@@ -24,7 +24,7 @@ use retaim_core::encoder::{
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
-use retaim_core::v2::types::Uid;
+use retaim_core::v2::types::{OppLegendHint, PhaseKind, Uid, tag_bit};
 use serde_json::json;
 
 use crate::checkpoint::argmax_masked;
@@ -613,32 +613,93 @@ impl SearchTelemetryAccum {
     }
 }
 
-/// Strictly public opponent card-appearance tracker for blind `arena` matches.
-/// NEVER inspects hidden opponent `hands`, `pile`, or `initial_pile_defs`.
+/// Strictly public opponent card-appearance, dice-bound, and Legend-card tracker for blind `arena`.
+/// NEVER inspects hidden opponent `hands`, `pile`, `initial_pile_defs`, or per-lane `dice` counts.
 #[derive(Clone, Debug, Default)]
 struct ArenaPublicEvidenceTracker {
     seen_uids: [HashSet<Uid>; 2],
     seen_counts: [BTreeMap<u32, u8>; 2],
     hidden_initial_removed: [u8; 2],
+    min_known_dice: [[u8; 8]; 2],
+    last_round: u16,
+    last_phase: PhaseKind,
+    legend_seen: [bool; 2],
+    pending_action: Option<(usize, [u8; 2], Option<u32>, bool)>,
 }
 
 impl ArenaPublicEvidenceTracker {
+    #[inline]
+    fn dice_lane_for_kind(kind: u8) -> Option<usize> {
+        match kind {
+            8 => Some(0),
+            1..=7 => Some(usize::from(kind)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn active_char_element_lane(game: &GameV2, who: usize) -> Option<usize> {
+        let p = &game.state.players[who & 1];
+        let slot = p.active_slot()?;
+        let def_idx = p.characters[slot].def_idx;
+        let tags = REGISTRY_V2.characters.get(usize::from(def_idx))?.tags;
+        let elem = tag_bit::element_from_tags(tags) as u8;
+        Self::dice_lane_for_kind(elem)
+    }
+
+    #[inline]
+    fn cap_lanes_to_total(lanes: &mut [u8; 8], total: u8) {
+        let mut sum = 0u16;
+        for c in lanes.iter_mut() {
+            if *c > total {
+                *c = total;
+            }
+            sum += u16::from(*c);
+        }
+        if sum > u16::from(total) {
+            *lanes = [0; 8];
+        }
+    }
+
+    fn maybe_reset_dice_for_phase(&mut self, game: &GameV2) {
+        if game.state.round != self.last_round || game.state.phase == PhaseKind::Roll {
+            self.min_known_dice = [[0; 8]; 2];
+        }
+        self.last_round = game.state.round;
+        self.last_phase = game.state.phase;
+    }
+
     fn observe_pre_action(&mut self, game: &GameV2, actor: usize, action: Action) {
+        self.maybe_reset_dice_for_phase(game);
         let who = actor & 1;
+        // Strictly `.total()` only — never read per-lane `dice` counts!
+        let prev_totals = [
+            game.state.players[0].dice.total(),
+            game.state.players[1].dice.total(),
+        ];
+        let mut played_oid = None;
+        let mut is_play_card = false;
         match action {
             Action::PlayCard { hand_idx, .. } => {
+                is_play_card = true;
                 if let Some(hc) = game.state.players[who]
                     .hands
                     .as_slice()
                     .get(usize::from(hand_idx))
-                    && !hc.not_initial
-                    && self.seen_uids[who].insert(hc.uid)
                     && let Some(ed) = REGISTRY_V2.entities.get(usize::from(hc.def_idx))
-                    && is_obtainable_action_card(ed)
                 {
-                    let max_c = card_max_copies(ed) as u8;
-                    let e = self.seen_counts[who].entry(ed.official_id).or_insert(0);
-                    *e = e.saturating_add(1).min(max_c);
+                    played_oid = Some(ed.official_id);
+                    if (ed.tags & tag_bit::LEGEND) != 0 {
+                        self.legend_seen[who] = true;
+                    }
+                    if !hc.not_initial
+                        && self.seen_uids[who].insert(hc.uid)
+                        && is_obtainable_action_card(ed)
+                    {
+                        let max_c = card_max_copies(ed) as u8;
+                        let e = self.seen_counts[who].entry(ed.official_id).or_insert(0);
+                        *e = e.saturating_add(1).min(max_c);
+                    }
                 }
             }
             Action::ElementalTuning { hand_idx, .. } => {
@@ -652,8 +713,76 @@ impl ArenaPublicEvidenceTracker {
                     self.hidden_initial_removed[who] =
                         self.hidden_initial_removed[who].saturating_add(1);
                 }
+                let target_lane = Self::active_char_element_lane(game, who);
+                for (lane, slot) in self.min_known_dice[who].iter_mut().enumerate() {
+                    if Some(lane) != target_lane {
+                        *slot = slot.saturating_sub(1);
+                    }
+                }
+                if let Some(tl) = target_lane {
+                    self.min_known_dice[who][tl] = self.min_known_dice[who][tl].saturating_add(1);
+                }
+                Self::cap_lanes_to_total(&mut self.min_known_dice[who], prev_totals[who]);
             }
             _ => {}
+        }
+        self.pending_action = Some((who, prev_totals, played_oid, is_play_card));
+    }
+
+    fn observe_post_action(&mut self, game: &GameV2) {
+        let pending = self.pending_action.take();
+        if game.state.round != self.last_round || game.state.phase == PhaseKind::Roll {
+            self.min_known_dice = [[0; 8]; 2];
+            self.last_round = game.state.round;
+            self.last_phase = game.state.phase;
+            return;
+        }
+        self.last_phase = game.state.phase;
+        let Some((actor, prev_totals, played_oid, is_play_card)) = pending else {
+            return;
+        };
+        for s in 0..2 {
+            // Strictly `.total()` only — never read per-lane `dice` counts!
+            let post_total = game.state.players[s].dice.total();
+            if s == actor
+                && is_play_card
+                && let Some(oid) = played_oid
+            {
+                if REGISTRY_V2.converts_all_dice_for(0, oid) {
+                    self.min_known_dice[s] = [0; 8];
+                } else if post_total < prev_totals[s] {
+                    let spent = prev_totals[s] - post_total;
+                    for c in &mut self.min_known_dice[s] {
+                        *c = c.saturating_sub(spent);
+                    }
+                } else if post_total > prev_totals[s] {
+                    let added = post_total - prev_totals[s];
+                    if let Some(kind) = REGISTRY_V2.generated_dice_kind_for(0, oid) {
+                        let lane_opt = if kind == retaim_core::v2::defs::DICE_GEN_ACTIVE_ELEMENT {
+                            Self::active_char_element_lane(game, s)
+                        } else {
+                            Self::dice_lane_for_kind(kind)
+                        };
+                        if let Some(lane) = lane_opt {
+                            self.min_known_dice[s][lane] =
+                                self.min_known_dice[s][lane].saturating_add(added);
+                        } else {
+                            self.min_known_dice[s] = [0; 8];
+                        }
+                    } else {
+                        // Unattributed dice gain / potential conversion: clear defensively.
+                        self.min_known_dice[s] = [0; 8];
+                    }
+                }
+            } else if post_total < prev_totals[s] {
+                let spent = prev_totals[s] - post_total;
+                for c in &mut self.min_known_dice[s] {
+                    *c = c.saturating_sub(spent);
+                }
+            } else if post_total > prev_totals[s] {
+                self.min_known_dice[s] = [0; 8];
+            }
+            Self::cap_lanes_to_total(&mut self.min_known_dice[s], post_total);
         }
     }
 
@@ -662,23 +791,30 @@ impl ArenaPublicEvidenceTracker {
         let mut counts = self.seen_counts[opp].clone();
         // Union with currently visible board supports/attachments (public info only).
         let p_opp = &game.state.players[opp];
+        let mut legend_seen = self.legend_seen[opp] || p_opp.legend_used;
         let mut board_counts: BTreeMap<u32, u8> = BTreeMap::new();
         for ch in &p_opp.characters {
             for ent in ch.entities.as_slice() {
-                if let Some(ed) = REGISTRY_V2.entities.get(usize::from(ent.def_idx))
-                    && is_obtainable_action_card(ed)
-                {
-                    let e = board_counts.entry(ed.official_id).or_insert(0);
-                    *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+                if let Some(ed) = REGISTRY_V2.entities.get(usize::from(ent.def_idx)) {
+                    if (ed.tags & tag_bit::LEGEND) != 0 {
+                        legend_seen = true;
+                    }
+                    if is_obtainable_action_card(ed) {
+                        let e = board_counts.entry(ed.official_id).or_insert(0);
+                        *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+                    }
                 }
             }
         }
         for sp in p_opp.supports.as_slice() {
-            if let Some(ed) = REGISTRY_V2.entities.get(usize::from(sp.def_idx))
-                && is_obtainable_action_card(ed)
-            {
-                let e = board_counts.entry(ed.official_id).or_insert(0);
-                *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+            if let Some(ed) = REGISTRY_V2.entities.get(usize::from(sp.def_idx)) {
+                if (ed.tags & tag_bit::LEGEND) != 0 {
+                    legend_seen = true;
+                }
+                if is_obtainable_action_card(ed) {
+                    let e = board_counts.entry(ed.official_id).or_insert(0);
+                    *e = e.saturating_add(1).min(card_max_copies(ed) as u8);
+                }
             }
         }
         for (oid, bc) in board_counts {
@@ -687,9 +823,33 @@ impl ArenaPublicEvidenceTracker {
                 *e = bc;
             }
         }
+        if !legend_seen {
+            for &oid in counts.keys() {
+                if let Some(di) = REGISTRY_V2.find_entity(oid)
+                    && (REGISTRY_V2.entities[usize::from(di)].tags & tag_bit::LEGEND) != 0
+                {
+                    legend_seen = true;
+                    break;
+                }
+            }
+        }
+        let mut min_known_dice =
+            if game.state.round != self.last_round || game.state.phase == PhaseKind::Roll {
+                [0u8; 8]
+            } else {
+                self.min_known_dice[opp]
+            };
+        Self::cap_lanes_to_total(&mut min_known_dice, p_opp.dice.total());
+        let legend_hint = if legend_seen {
+            OppLegendHint::Impossible
+        } else {
+            OppLegendHint::Unconstrained
+        };
         OppDeckEvidence {
             seen_initial_counts: counts.into_iter().collect(),
             hidden_initial_removed: self.hidden_initial_removed[opp],
+            min_known_dice,
+            legend_hint,
             ..OppDeckEvidence::default()
         }
     }
@@ -725,9 +885,16 @@ fn choose_action<E: SearchEvaluator>(
             eval_cache,
             carryover,
         );
-        tel.searches = tel.searches.saturating_add(1);
-        if dec.stats.carryover_hit {
-            tel.carry_hits = tel.carry_hits.saturating_add(1);
+        // Exclude forced/`single_cand`/lethal (`unique_evals == 0 && stop_reason != "deadline"`)
+        // from search counts and budget utilization so real timeouts stay visible.
+        let is_real_search = dec.unique_evals > 0 || dec.stats.stop_reason == "deadline";
+        if is_real_search {
+            tel.searches = tel.searches.saturating_add(1);
+            if dec.stats.carryover_hit {
+                tel.carry_hits = tel.carry_hits.saturating_add(1);
+            }
+            let budget = (scfg.num_worlds.max(1) * scfg.sims_per_world.max(1)) as f64;
+            tel.budget_util_sum += ((dec.sims_used as f64) / budget).clamp(0.0, 1.0);
         }
         tel.tt_probes = tel
             .tt_probes
@@ -744,8 +911,6 @@ fn choose_action<E: SearchEvaluator>(
         tel.opp_unseen_appended = tel
             .opp_unseen_appended
             .saturating_add(u64::from(dec.stats.opp_unseen_appended));
-        let budget = (scfg.num_worlds.max(1) * scfg.sims_per_world.max(1)) as f64;
-        tel.budget_util_sum += ((dec.sims_used as f64) / budget).clamp(0.0, 1.0);
         if dec.stats.stop_reason == "deadline" {
             tel.deadline_hits = tel.deadline_hits.saturating_add(1);
         }
@@ -804,12 +969,13 @@ fn choose_action<E: SearchEvaluator>(
         );
         let (best, best_sub) = if raw_tactical {
             let actor = game.state.current_actor().unwrap_or(0);
-            let (a, sub, _) = crate::search_nn::choose_raw_tactical_action_with_sub(
+            let (a, sub, _) = crate::search_nn::choose_raw_tactical_action_with_sub_ev(
                 &REGISTRY_V2,
                 game,
                 actor,
                 bits,
                 &lp_vec,
+                evidence,
             );
             (a, sub)
         } else {
@@ -932,6 +1098,7 @@ fn play_single_game<EA: SearchEvaluator, EB: SearchEvaluator>(
             .unwrap_or(Action::DeclareEnd);
         pub_ev.observe_pre_action(&game, actor as usize, action);
         game.step_rl_sub(&REGISTRY_V2, action, chosen_sub);
+        pub_ev.observe_post_action(&game);
         step_i += 1;
     }
 
@@ -1916,6 +2083,113 @@ mod tests {
             ev0_tuned.seen_initial_counts.is_empty(),
             "tuned card ID must never leak into seen_initial_counts: {:?}",
             ev0_tuned.seen_initial_counts
+        );
+    }
+
+    #[test]
+    fn arena_public_evidence_tracker_dice_zero_leak_permutation_and_legend_hint() {
+        let pool = retaim_core::deck_pool::DeckPool::builtin_v73();
+        let d0 = &pool.decks[0];
+        let d1 = &pool.decks[1];
+        let mut game_a = retaim_core::v2::game::GameV2::new_game(
+            &retaim_core::REGISTRY_V2,
+            d0.characters,
+            &d0.cards,
+            d1.characters,
+            &d1.cards,
+            retaim_core::v2::state::GameConfigV2::default(),
+            42,
+        )
+        .expect("valid game");
+        // Advance into Action phase with 8 known-total dice.
+        game_a.step_rl(
+            &retaim_core::REGISTRY_V2,
+            retaim_core::action::Action::SwitchHands(0),
+        );
+        game_a.step_rl(
+            &retaim_core::REGISTRY_V2,
+            retaim_core::action::Action::SwitchHands(0),
+        );
+        game_a.step_rl(
+            &retaim_core::REGISTRY_V2,
+            retaim_core::action::Action::ChooseActive(0),
+        );
+        game_a.step_rl(
+            &retaim_core::REGISTRY_V2,
+            retaim_core::action::Action::ChooseActive(0),
+        );
+        while matches!(
+            game_a.state.waiting,
+            retaim_core::v2::state::WaitingV2::RerollDice { .. }
+        ) {
+            let bits = game_a.legal_action_bits(&retaim_core::REGISTRY_V2);
+            let act =
+                retaim_core::action::Action::from_index(bits.trailing_zeros() as usize, false)
+                    .unwrap();
+            game_a.step_rl(&retaim_core::REGISTRY_V2, act);
+        }
+        let mut dice_a = retaim_core::v2::state::DicePoolV2::EMPTY;
+        dice_a.add(retaim_core::v2::types::DiceKind::OmniOrAligned, 2);
+        dice_a.add(retaim_core::v2::types::DiceKind::Cryo, 2);
+        dice_a.add(retaim_core::v2::types::DiceKind::Pyro, 2);
+        dice_a.add(retaim_core::v2::types::DiceKind::Hydro, 2);
+        game_a.state.players[1].dice = dice_a;
+
+        // Permute seat 1's dice lanes while preserving total=8.
+        let mut game_b = game_a;
+        let mut dice_b = retaim_core::v2::state::DicePoolV2::EMPTY;
+        dice_b.add(retaim_core::v2::types::DiceKind::Dendro, 3);
+        dice_b.add(retaim_core::v2::types::DiceKind::Geo, 3);
+        dice_b.add(retaim_core::v2::types::DiceKind::Anemo, 2);
+        game_b.state.players[1].dice = dice_b;
+
+        let mut tr_a = super::ArenaPublicEvidenceTracker::default();
+        let mut tr_b = super::ArenaPublicEvidenceTracker::default();
+        let tune_act = retaim_core::action::Action::ElementalTuning {
+            hand_idx: 0,
+            burn_die: retaim_core::types::DiceType::Cryo,
+        };
+        tr_a.observe_pre_action(&game_a, 1, tune_act);
+        tr_b.observe_pre_action(&game_b, 1, tune_act);
+        let ev_a = tr_a.evidence_for_observer(0, &game_a);
+        let ev_b = tr_b.evidence_for_observer(0, &game_b);
+        assert_eq!(ev_a.min_known_dice, ev_b.min_known_dice);
+        assert_eq!(ev_a.min_known_dice.iter().sum::<u8>(), 1);
+        assert_eq!(ev_a.seen_initial_counts, ev_b.seen_initial_counts);
+        assert_eq!(ev_a.hidden_initial_removed, ev_b.hidden_initial_removed);
+        assert_eq!(ev_a.legend_hint, ev_b.legend_hint);
+
+        // Spending 1 die decays pinned count via saturating_sub(spent).
+        game_a.state.players[1]
+            .dice
+            .remove(retaim_core::v2::types::DiceKind::Hydro, 1);
+        tr_a.observe_post_action(&game_a);
+        assert_eq!(
+            tr_a.evidence_for_observer(0, &game_a).min_known_dice,
+            [0; 8]
+        );
+
+        // Legend flag forces OppLegendHint::Impossible.
+        game_a.state.players[1].legend_used = true;
+        assert_eq!(
+            tr_a.evidence_for_observer(0, &game_a).legend_hint,
+            retaim_core::v2::types::OppLegendHint::Impossible
+        );
+
+        // Round change / Roll phase clears min_known_dice.
+        tr_a.observe_pre_action(&game_a, 1, tune_act);
+        assert_eq!(
+            tr_a.evidence_for_observer(0, &game_a)
+                .min_known_dice
+                .iter()
+                .sum::<u8>(),
+            1
+        );
+        game_a.state.round += 1;
+        game_a.state.phase = retaim_core::v2::types::PhaseKind::Roll;
+        assert_eq!(
+            tr_a.evidence_for_observer(0, &game_a).min_known_dice,
+            [0; 8]
         );
     }
 }

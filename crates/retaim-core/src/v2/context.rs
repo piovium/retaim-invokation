@@ -3263,6 +3263,9 @@ impl<'a> EngineCtx<'a> {
     /// Protects `Omni` and `target_kind`; sorts remaining dice by `[+useful, count(d), diceIndex(d)]`
     /// ascending, converts the first `count` dice to `target_kind`.
     pub fn convert_dice(&mut self, who: u8, target_kind: DiceKind, count: u8) {
+        if !target_kind.is_basic_elem() && target_kind != DiceKind::OmniOrAligned {
+            return;
+        }
         let useful = self.state.players[who as usize].useful_elem_mask(self.reg);
         let pool = self.state.players[who as usize].dice;
         let mut order: [(u8, u8, u8, u8); 7] = [(0, 0, 0, 0); 7];

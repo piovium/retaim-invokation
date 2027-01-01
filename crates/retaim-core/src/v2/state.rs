@@ -91,23 +91,26 @@ impl DicePoolV2 {
     pub const EMPTY: Self = Self { lanes: 0 };
 
     #[inline(always)]
-    const fn lane(kind: DiceKind) -> usize {
+    const fn try_lane(kind: DiceKind) -> Option<usize> {
         match kind {
-            DiceKind::OmniOrAligned => 0,
-            DiceKind::Cryo => 1,
-            DiceKind::Hydro => 2,
-            DiceKind::Pyro => 3,
-            DiceKind::Electro => 4,
-            DiceKind::Anemo => 5,
-            DiceKind::Geo => 6,
-            DiceKind::Dendro => 7,
-            _ => 0,
+            DiceKind::OmniOrAligned => Some(0),
+            DiceKind::Cryo => Some(1),
+            DiceKind::Hydro => Some(2),
+            DiceKind::Pyro => Some(3),
+            DiceKind::Electro => Some(4),
+            DiceKind::Anemo => Some(5),
+            DiceKind::Geo => Some(6),
+            DiceKind::Dendro => Some(7),
+            DiceKind::Void | DiceKind::Energy | DiceKind::Legend | DiceKind::SpecialEnergy => None,
         }
     }
 
     #[inline(always)]
     pub const fn count(self, kind: DiceKind) -> u8 {
-        ((self.lanes >> (Self::lane(kind) * 8)) & 0xFF) as u8
+        match Self::try_lane(kind) {
+            Some(lane) => ((self.lanes >> (lane * 8)) & 0xFF) as u8,
+            None => 0,
+        }
     }
 
     #[inline(always)]
@@ -128,24 +131,45 @@ impl DicePoolV2 {
 
     #[inline(always)]
     pub fn add(&mut self, kind: DiceKind, n: u8) {
+        let Some(lane) = Self::try_lane(kind) else {
+            debug_assert!(
+                false,
+                "DicePoolV2::add called with non-pool dice kind {kind:?}"
+            );
+            return;
+        };
         let avail = MAX_DICE.saturating_sub(self.total());
         let add = n.min(avail);
         if add > 0 {
-            self.lanes += u64::from(add) << (Self::lane(kind) * 8);
+            self.lanes += u64::from(add) << (lane * 8);
         }
     }
 
     #[inline(always)]
     pub fn add_uncapped(&mut self, kind: DiceKind, n: u8) {
-        self.lanes += u64::from(n) << (Self::lane(kind) * 8);
+        let Some(lane) = Self::try_lane(kind) else {
+            debug_assert!(
+                false,
+                "DicePoolV2::add_uncapped called with non-pool dice kind {kind:?}"
+            );
+            return;
+        };
+        self.lanes += u64::from(n) << (lane * 8);
     }
 
     #[inline(always)]
     pub fn remove(&mut self, kind: DiceKind, n: u8) -> u8 {
-        let cur = self.count(kind);
+        let Some(lane) = Self::try_lane(kind) else {
+            debug_assert!(
+                false,
+                "DicePoolV2::remove called with non-pool dice kind {kind:?}"
+            );
+            return 0;
+        };
+        let cur = self.count_lane(lane);
         let sub = cur.min(n);
         if sub > 0 {
-            self.lanes -= u64::from(sub) << (Self::lane(kind) * 8);
+            self.lanes -= u64::from(sub) << (lane * 8);
         }
         sub
     }

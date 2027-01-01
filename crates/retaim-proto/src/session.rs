@@ -749,7 +749,7 @@ pub struct ShadowSession {
     pending_dice_spent: [u8; 2],
     /// Post-`Consume` dice count captured before post-effect dice generation/absorption in the same notification.
     post_consume_dice_len: [Option<usize>; 2],
-    tracked_dice_len: [usize; 2],
+    tracked_dice_len: [Option<usize>; 2],
     last_skill_caller_def: [u32; 2],
     active_gen_skill: [(u32, u32); 2],
     pending_play_for_on_action: Option<PlayCardInfo>,
@@ -831,7 +831,7 @@ impl ShadowSession {
             counters: Default::default(),
             pending_dice_spent: [0; 2],
             post_consume_dice_len: [None; 2],
-            tracked_dice_len: [0; 2],
+            tracked_dice_len: [None; 2],
             last_skill_caller_def: [0; 2],
             active_gen_skill: [(0, 0); 2],
             pending_play_for_on_action: None,
@@ -1243,9 +1243,12 @@ impl ShadowSession {
         {
             false
         } else {
-            self.entities
-                .get(&pb_id)
-                .is_some_and(|r| matches!(r.origin, CardOrigin::Generated { .. }))
+            self.entities.get(&pb_id).is_some_and(|r| {
+                matches!(
+                    r.origin,
+                    CardOrigin::Generated { .. } | CardOrigin::StolenFromOther
+                )
+            })
         };
         if is_non_initial
             && !self.extensions.non_initial_played[w]
@@ -1480,7 +1483,7 @@ impl ShadowSession {
         self.tracked_turn = st.current_turn.clamp(0, 1) as u8;
         if st.player.len() >= 2 {
             for (pi, p) in st.player.iter().take(2).enumerate() {
-                self.tracked_dice_len[pi] = p.dice.len();
+                self.tracked_dice_len[pi] = Some(p.dice.len());
                 self.prev_dice[pi].clone_from(&p.dice);
                 self.declared_end[pi] = p.declared_end;
                 for ch in &p.character {
@@ -1592,7 +1595,13 @@ impl ShadowSession {
                     let sid = sk.skill_definition_id as u32;
                     let cid = sk.caller_definition_id as u32;
                     if sid != 0 || cid != 0 {
-                        batch_gen_skill[w] = Some((sid, cid));
+                        let src = (sid, cid);
+                        match batch_gen_skill[w] {
+                            None => batch_gen_skill[w] = Some(src),
+                            Some(prev) if prev == src => {}
+                            Some((0, 0)) => {}
+                            Some(_) => batch_gen_skill[w] = Some((0, 0)),
+                        }
                     }
                     if cid != 0 || batch_skill_who_and_caller.is_none() {
                         batch_skill_who_and_caller = Some((w, cid));
@@ -1648,7 +1657,13 @@ impl ShadowSession {
                     {
                         let w = (rem.who as usize) & 1;
                         let did = e.definition_id as u32;
-                        batch_event_card_fallback[w] = Some((0, did));
+                        let ev_src = (0, did);
+                        match batch_event_card_fallback[w] {
+                            None => batch_event_card_fallback[w] = Some(ev_src),
+                            Some(prev) if prev == ev_src => {}
+                            Some((0, 0)) => {}
+                            Some(_) => batch_event_card_fallback[w] = Some((0, 0)),
+                        }
                         if batch_event_card_who_and_caller.is_none() {
                             batch_event_card_who_and_caller = Some((w, did));
                         }
@@ -1693,8 +1708,13 @@ impl ShadowSession {
         let notif_action_ko =
             !defeated_in_notif.is_empty() && self.last_phase == pb::PhaseType::Action as i32;
         for w in 0..2 {
-            if batch_gen_skill[w].is_none() {
-                batch_gen_skill[w] = batch_event_card_fallback[w];
+            match (batch_gen_skill[w], batch_event_card_fallback[w]) {
+                (None, Some(ev)) => batch_gen_skill[w] = Some(ev),
+                (Some((_sid, cid)), Some((0, did))) if cid != did => {
+                    // Event card + a distinct SkillUsed source disagree: fail closed to ambiguous.
+                    batch_gen_skill[w] = Some((0, 0));
+                }
+                _ => {}
             }
         }
         if batch_skill_who_and_caller.is_none() {
@@ -1802,7 +1822,7 @@ impl ShadowSession {
                                 }) as usize;
                             if !self.declared_end[cur] {
                                 self.can_charged[cur] =
-                                    self.tracked_dice_len[cur].is_multiple_of(2);
+                                    self.tracked_dice_len[cur].unwrap_or(0).is_multiple_of(2);
                             }
                         } else if he.event_name == "onSwitchActive"
                             && let Some(ref mut frame) = popped
@@ -1824,6 +1844,9 @@ impl ShadowSession {
                             && let Some(mut act) = frame.active_dispose.take()
                         {
                             act.apply_ext(&mut self.extensions);
+                        }
+                        if self.event_depth() == 0 {
+                            self.active_gen_skill = [(0, 0); 2];
                         }
                     } else {
                         let mut active_dispose: Option<ActiveDispose> = None;
@@ -2102,14 +2125,12 @@ impl ShadowSession {
                 }
                 pb::exposed_mutation::Mutation::ResetDice(rd) => {
                     let w = (rd.who as usize) & 1;
-                    let prev_len = if self.tracked_dice_len[w] > 0 {
-                        self.tracked_dice_len[w]
-                    } else {
+                    let prev_len = self.tracked_dice_len[w].unwrap_or_else(|| {
                         self.prev_state
                             .as_ref()
                             .and_then(|st| st.player.get(w))
                             .map_or(0, |p| p.dice.len())
-                    };
+                    });
                     if w != me {
                         let (sid, cid) = batch_gen_skill[w].unwrap_or(self.active_gen_skill[w]);
                         match rd.reason {
@@ -2120,8 +2141,14 @@ impl ShadowSession {
                                 if let Some(hint) = rd.conversion_target_hint
                                     && let Some(lane) = pb_dice_to_pool_lane(hint)
                                 {
+                                    for (l, c) in self.opp_min_known_dice.iter_mut().enumerate() {
+                                        if l != lane {
+                                            *c = c.saturating_sub(1);
+                                        }
+                                    }
+                                    let cap = rd.dice.len().min(16) as u8;
                                     self.opp_min_known_dice[lane] =
-                                        self.opp_min_known_dice[lane].saturating_add(1);
+                                        self.opp_min_known_dice[lane].saturating_add(1).min(cap);
                                 }
                             }
                             x if x == pb::ResetDiceReason::Generate as i32 => {
@@ -2163,15 +2190,18 @@ impl ShadowSession {
                                 // Clear all previously pinned lanes so a converted die is never
                                 // double-pinned alongside its old element.
                                 self.opp_min_known_dice = [0; 8];
-                                if let Some(hint) = rd.conversion_target_hint
+                                if !rd.dice.is_empty()
+                                    && let Some(hint) = rd.conversion_target_hint
                                     && let Some(lane) = pb_dice_to_pool_lane(hint)
+                                    && lane == 0
                                 {
                                     let cnt = if reg.converts_all_dice_for(sid, cid) {
                                         rd.dice.len().min(16) as u8
                                     } else {
                                         1
                                     };
-                                    self.opp_min_known_dice[lane] = cnt;
+                                    self.opp_min_known_dice[lane] =
+                                        cnt.min(rd.dice.len().min(16) as u8);
                                 }
                             }
                             x if x == pb::ResetDiceReason::Consume as i32
@@ -2182,7 +2212,9 @@ impl ShadowSession {
                                     *c = c.saturating_sub(spent);
                                 }
                             }
-                            _ => {}
+                            _ => {
+                                self.opp_min_known_dice = [0; 8];
+                            }
                         }
                     }
                     if rd.reason == pb::ResetDiceReason::Consume as i32 && self.event_depth() == 0 {
@@ -2200,7 +2232,7 @@ impl ShadowSession {
                         // so patch the just-pushed `ELEMENTAL_TUNING` entry directly in place.
                         top.param = hint.clamp(0, 8) as u8;
                     }
-                    self.tracked_dice_len[w] = rd.dice.len();
+                    self.tracked_dice_len[w] = Some(rd.dice.len());
                     self.prev_dice[w].clone_from(&rd.dice);
                 }
                 pb::exposed_mutation::Mutation::CreateCharacter(ce) => {
@@ -2224,8 +2256,11 @@ impl ShadowSession {
                         let w = (ce.who as usize) & 1;
                         if w != self.my_who && ce.r#where == pb::EntityArea::Hand as i32 {
                             if ent.definition_id == 0 {
-                                let (sid, cid) =
-                                    batch_gen_skill[w].unwrap_or(self.active_gen_skill[w]);
+                                let (sid, cid) = match batch_gen_skill[w] {
+                                    Some(b) => b,
+                                    None if batch_gen_skill[me].is_some() => (0, 0),
+                                    None => self.active_gen_skill[w],
+                                };
                                 let cands = reg.generated_hand_cards_for(sid, cid);
                                 if !cands.is_empty() {
                                     self.opp_hand_candidates.insert(
@@ -2619,7 +2654,7 @@ impl ShadowSession {
                             };
                             let post_pay_dice = self.post_consume_dice_len[w]
                                 .take()
-                                .unwrap_or(self.tracked_dice_len[w]);
+                                .unwrap_or(self.tracked_dice_len[w].unwrap_or(0));
                             let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -2724,7 +2759,7 @@ impl ShadowSession {
                             .unwrap_or(0) as u8;
                         let post_pay_dice = self.post_consume_dice_len[w]
                             .take()
-                            .unwrap_or(self.tracked_dice_len[w]);
+                            .unwrap_or(self.tracked_dice_len[w].unwrap_or(0));
                         let meta = (post_pay_dice.min(16) as u8)
                             | if self.declared_end[w ^ 1] {
                                 HistoryEntry::META_OPP_DECLARED_END
@@ -2915,7 +2950,7 @@ impl ShadowSession {
                             };
                             let post_pay_dice = self.post_consume_dice_len[w]
                                 .take()
-                                .unwrap_or(self.tracked_dice_len[w]);
+                                .unwrap_or(self.tracked_dice_len[w].unwrap_or(0));
                             let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -2994,7 +3029,7 @@ impl ShadowSession {
                             self.record_opp_hidden_removed(ent_id, prev_origin);
                             INVALID_DEF
                         };
-                        let meta = (self.tracked_dice_len[w].min(16) as u8)
+                        let meta = (self.tracked_dice_len[w].unwrap_or(0).min(16) as u8)
                             | if self.declared_end[w ^ 1] {
                                 HistoryEntry::META_OPP_DECLARED_END
                             } else {
@@ -3076,7 +3111,7 @@ impl ShadowSession {
                             };
                             let post_pay_dice = self.post_consume_dice_len[w]
                                 .take()
-                                .unwrap_or(self.tracked_dice_len[w]);
+                                .unwrap_or(self.tracked_dice_len[w].unwrap_or(0));
                             let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -3167,7 +3202,7 @@ impl ShadowSession {
                             };
                             let post_pay_dice = self.post_consume_dice_len[w]
                                 .take()
-                                .unwrap_or(self.tracked_dice_len[w]);
+                                .unwrap_or(self.tracked_dice_len[w].unwrap_or(0));
                             let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -3224,6 +3259,7 @@ impl ShadowSession {
                                 || x == pb::RemoveEntityReason::Overflow as i32
                                 || x == pb::RemoveEntityReason::EventCardDrawn as i32
                                 || x == pb::RemoveEntityReason::SelectedCardNotPlayed as i32
+                                || x == pb::RemoveEntityReason::Unspecified as i32
                         ) {
                             if did != 0 {
                                 self.record_opp_initial_seen(ent_id, did);
@@ -3275,6 +3311,9 @@ impl ShadowSession {
                         }
                         if mv.to_where != pb::EntityArea::Hand as i32 {
                             rec.is_revealed = false;
+                            if to_w != me && mv.to_where == pb::EntityArea::Pile as i32 {
+                                rec.def_id = 0;
+                            }
                             if mv.from_where == pb::EntityArea::Hand as i32 {
                                 rec.entered_round = None;
                             }
@@ -3447,7 +3486,7 @@ impl ShadowSession {
                             });
                             let post_pay_dice = self.post_consume_dice_len[from_w]
                                 .take()
-                                .unwrap_or(self.tracked_dice_len[from_w]);
+                                .unwrap_or(self.tracked_dice_len[from_w].unwrap_or(0));
                             let meta = (post_pay_dice.min(16) as u8)
                                 | if self.declared_end[from_w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
@@ -3486,7 +3525,7 @@ impl ShadowSession {
                             }
                             self.pending_dice_spent[w] = 0;
                             self.post_consume_dice_len[w] = None;
-                            let meta = (self.tracked_dice_len[w].min(16) as u8)
+                            let meta = (self.tracked_dice_len[w].unwrap_or(0).min(16) as u8)
                                 | if self.declared_end[w ^ 1] {
                                     HistoryEntry::META_OPP_DECLARED_END
                                 } else {

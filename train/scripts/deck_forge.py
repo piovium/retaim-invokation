@@ -622,6 +622,65 @@ def eval_paired_share_codes(
     }
 
 
+def _select_stratified_opponents(
+    raw_opps: list[dict[str, Any]],
+    top_n: int,
+) -> list[dict[str, Any]]:
+    """Select up to `top_n` opponents by descending weight, striding distinct trios on ties."""
+    from retaim_train import _retaim_native as native
+
+    if top_n <= 0:
+        return []
+    if len(raw_opps) <= top_n:
+        return list(raw_opps)
+
+    bands: dict[float, list[dict[str, Any]]] = {}
+    for opp in raw_opps:
+        w = float(opp.get("weight", 1.0))
+        key = round(w if math.isfinite(w) else 0.0, 6)
+        bands.setdefault(key, []).append(opp)
+
+    selected: list[dict[str, Any]] = []
+    for w_key in sorted(bands.keys(), reverse=True):
+        if len(selected) >= top_n:
+            break
+        need = top_n - len(selected)
+        group = bands[w_key]
+        distinct: list[dict[str, Any]] = []
+        dups: list[dict[str, Any]] = []
+        seen_trios: set[tuple[int, int, int] | str] = set()
+        for opp in group:
+            sc = str(opp.get("share_code", ""))
+            trio_key: tuple[int, int, int] | str
+            if sc:
+                try:
+                    ch, _ = native.decode_share_code_full(sc)
+                    s_ch = sorted(int(c) for c in ch)
+                    trio_key = (s_ch[0], s_ch[1], s_ch[2])
+                except ValueError:
+                    trio_key = str(opp.get("name", sc))
+            else:
+                trio_key = str(opp.get("name", ""))
+            if trio_key not in seen_trios:
+                seen_trios.add(trio_key)
+                distinct.append(opp)
+            else:
+                dups.append(opp)
+
+        if len(distinct) >= need:
+            if need == 1:
+                selected.append(distinct[0])
+            else:
+                m = len(distinct)
+                idxs = [round(i * (m - 1) / (need - 1)) for i in range(need)]
+                selected.extend(distinct[idx] for idx in idxs)
+        else:
+            selected.extend(distinct)
+            rem = need - len(distinct)
+            selected.extend(dups[:rem])
+    return selected
+
+
 def eval_per_opponent_breakdown(
     net: Any,
     device: torch.device,
@@ -634,12 +693,12 @@ def eval_per_opponent_breakdown(
     seed: int,
     step_cap: int = 1200,
 ) -> list[dict[str, Any]]:
-    """Evaluate baseline vs candidate separately against the first `top_n` opponents."""
+    """Evaluate baseline vs candidate separately against `top_n` weight-sorted/strided opponents."""
     from retaim_train import _retaim_native as native
 
     if games_per_opp <= 0 or top_n <= 0:
         return []
-    opps = load_decks(opp_toml_path)[:top_n]
+    opps = _select_stratified_opponents(load_decks(opp_toml_path), top_n)
     rows: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as tmpdir:
         for i, opp in enumerate(opps):
@@ -785,6 +844,7 @@ def refine_deck(
         candidate_pool,
         include_singletons=include_singletons,
         max_swaps=max_swaps,
+        rng=random.Random(seed),
     )
     t0 = time.perf_counter()
     base_raw = eval_paired_share_codes(

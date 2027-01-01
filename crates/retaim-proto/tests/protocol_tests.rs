@@ -5630,7 +5630,8 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
     );
     assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 0, 0, 0, 0, 0]);
 
-    // Re-seed [Omni=1, Pyro=2] via ElementalTuning to exercise multi-lane Consume decay.
+    // Re-seed [Omni=2, Pyro=2] via ElementalTuning(Pyro) x2 + Paimon Generate(2 Omni) to exercise multi-lane Consume decay.
+    // First confirm ElementalTuning conservatively decrements existing Omni pin instead of leaving [1,0,0,1,...].
     emit_reset(
         &mut session,
         &st,
@@ -5638,6 +5639,7 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
         8,
         Some(pb::DiceType::Pyro),
     );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
     emit_reset(
         &mut session,
         &st,
@@ -5645,34 +5647,66 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
         8,
         Some(pb::DiceType::Pyro),
     );
-    assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 2, 0, 0, 0, 0]);
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 2, 0, 0, 0, 0]);
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 10];
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9201,
+                                definition_id: 322001, // Paimon: generates Omni
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 10],
+                        reason: pb::ResetDiceReason::Generate as i32,
+                        conversion_target_hint: None,
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [2, 0, 0, 2, 0, 0, 0, 0]);
 
     // Consume 1 masked die => saturating_sub(1) on every lane.
-    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 7];
-    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 7, None);
-    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 9];
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 9, None);
+    assert_eq!(session.opp_min_known_dice(&st), [1, 0, 0, 1, 0, 0, 0, 0]);
 
-    // Add 1 Hydro tune (lane 2) => sum = 2.
+    // Tune 1 Hydro (lane 2) => conservatively decrements other lanes (Omni & Pyro -> 0), pins Hydro=1.
     emit_reset(
         &mut session,
         &st,
         pb::ResetDiceReason::ElementalTuning,
-        7,
+        9,
         Some(pb::DiceType::Hydro),
     );
-    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 1, 0, 0, 0, 0]);
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 0, 0, 0, 0, 0]);
 
     // Subset invariant: if remaining dice count < sum of lower bounds, fall back to [0; 8].
     let mut st_short = st.clone();
-    st_short.player[1].dice = vec![pb::DiceType::Unspecified as i32; 1];
+    st_short.player[1].dice = vec![pb::DiceType::Unspecified as i32; 0];
     assert_eq!(session.opp_min_known_dice(&st_short), [0; 8]);
     let mut st_empty = st.clone();
     st_empty.player[1].dice.clear();
     assert_eq!(session.opp_min_known_dice(&st_empty), [0; 8]);
 
     // Consume 2 more dice => decays conservatively to all zeros.
-    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 5];
-    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 5, None);
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 7];
+    emit_reset(&mut session, &st, pb::ResetDiceReason::Consume, 7, None);
     assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
 
     // Reset on ChangePhase(Roll).
@@ -5680,7 +5714,7 @@ fn opp_min_known_dice_tracks_tuning_and_decays_conservatively_on_consume() {
         &mut session,
         &st,
         pb::ResetDiceReason::ElementalTuning,
-        5,
+        7,
         Some(pb::DiceType::Hydro),
     );
     assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 0, 0, 0, 0, 0]);
@@ -10289,4 +10323,576 @@ fn roll_phase_placeholder_dice_respects_config_and_clamps() {
             expected
         );
     }
+}
+
+#[test]
+fn opp_min_known_dice_elemental_tuning_and_convert_invariants() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 2];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    let emit_reset = |s: &mut ShadowSession,
+                      st: &pb::State,
+                      reason: i32,
+                      dice_len: usize,
+                      hint: Option<pb::DiceType>| {
+        s.observe_notification(
+            &pb::Notification {
+                state: Some(st.clone()),
+                mutation: vec![pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; dice_len],
+                        reason,
+                        conversion_target_hint: hint.map(|h| h as i32),
+                    })),
+                }],
+            },
+            0,
+        );
+    };
+
+    // (a) ElementalTuning caps at rd.dice.len() and clears all other lanes.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 2, 0, 0, 0, 0]);
+
+    // Tuning to Hydro decrements Pyro (2 -> 1) and pins Hydro (0 -> 1).
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Hydro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 1, 1, 0, 0, 0, 0]);
+
+    // (b) Non-Omni Convert clears all pins without pinning the target element.
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::Convert as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Omni Convert on 0 dice clears all pins and leaves [0; 8].
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+    st.player[1].dice.clear();
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::Convert as i32,
+        0,
+        Some(pb::DiceType::Omni),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+
+    // Unknown ResetDiceReason clears all pins.
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 2];
+    emit_reset(
+        &mut session,
+        &st,
+        pb::ResetDiceReason::ElementalTuning as i32,
+        2,
+        Some(pb::DiceType::Pyro),
+    );
+    assert_eq!(session.opp_min_known_dice(&st), [0, 0, 0, 1, 0, 0, 0, 0]);
+    emit_reset(&mut session, &st, 99, 2, None);
+    assert_eq!(session.opp_min_known_dice(&st), [0; 8]);
+}
+
+#[test]
+fn tracked_dice_len_some_zero_handles_consume_then_generate_in_same_notification() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 2];
+
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![],
+        },
+        0,
+    );
+
+    // Same notification: Consume 2 -> 0 dice, then Generate 0 -> 2 Omni dice via Paimon (322001).
+    let st_after = st.clone();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_after.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9301,
+                                definition_id: 322001,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![],
+                        reason: pb::ResetDiceReason::Consume as i32,
+                        conversion_target_hint: None,
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 2],
+                        reason: pb::ResetDiceReason::Generate as i32,
+                        conversion_target_hint: None,
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        session.opp_min_known_dice(&st_after),
+        [2, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn opp_hand_to_pile_to_hand_clears_def_id() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].hand_card.push(pb::EntityState {
+        id: 9401,
+        definition_id: 0,
+        ..Default::default()
+    });
+    let mut session = ShadowSession::new(0, None);
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::TransformDefinition(
+                    pb::TransformDefinitionEm {
+                        entity_id: 9401,
+                        new_entity_definition_id: 116144,
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert!(!session.opp_known_hand_slots(&st).is_empty());
+
+    // Move Hand -> Pile (even if wire carries old def_id) clears rec.def_id.
+    let mut st_pile = st.clone();
+    st_pile.player[1].hand_card.pop();
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st_pile),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        from_who: 1,
+                        from_where: pb::EntityArea::Hand as i32,
+                        to_who: 1,
+                        to_where: pb::EntityArea::Pile as i32,
+                        entity: Some(pb::EntityState {
+                            id: 9401,
+                            definition_id: 116144,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+
+    // Move Pile -> Hand (hidden, definition_id = 0) must NOT leak 116144.
+    session.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::MoveEntity(
+                    pb::MoveEntityEm {
+                        from_who: 1,
+                        from_where: pb::EntityArea::Pile as i32,
+                        to_who: 1,
+                        to_where: pb::EntityArea::Hand as i32,
+                        entity: Some(pb::EntityState {
+                            id: 9401,
+                            definition_id: 0,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert!(session.opp_known_hand_slots(&st).is_empty());
+}
+
+#[test]
+fn batch_gen_skill_dedups_event_own_skill_and_fails_closed_on_conflict() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    st.player[1].dice = vec![pb::DiceType::Unspecified as i32; 6];
+
+    // 1. EventCardPlayed(332033) + its own SkillUsed(cid == 332033) is NOT ambiguous.
+    let mut sess_ok = ShadowSession::new(0, None);
+    sess_ok.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9501,
+                                definition_id: 332033,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 3320331,
+                        caller_definition_id: 332033,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 6],
+                        reason: pb::ResetDiceReason::Convert as i32,
+                        conversion_target_hint: Some(pb::DiceType::Omni as i32),
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(sess_ok.opp_min_known_dice(&st), [6, 0, 0, 0, 0, 0, 0, 0]);
+
+    // 2. EventCardPlayed(332033) + a distinct SkillUsed(cid=1614) fails closed to (0, 0) => pins 1, not 6.
+    let mut sess_ev_conflict = ShadowSession::new(0, None);
+    sess_ev_conflict.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::RemoveEntity(
+                        pb::RemoveEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            reason: pb::RemoveEntityReason::EventCardPlayed as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9502,
+                                definition_id: 332033,
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 16142,
+                        caller_definition_id: 1614,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::ResetDice(pb::ResetDiceEm {
+                        who: 1,
+                        dice: vec![pb::DiceType::Unspecified as i32; 6],
+                        reason: pb::ResetDiceReason::Convert as i32,
+                        conversion_target_hint: Some(pb::DiceType::Omni as i32),
+                    })),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        sess_ev_conflict.opp_min_known_dice(&st),
+        [1, 0, 0, 0, 0, 0, 0, 0]
+    );
+
+    // 3. Two distinct SkillUsed sources disagree => fails closed, no opp_hand_candidates populated.
+    let mut st_hand = st.clone();
+    st_hand.player[1].hand_card.push(pb::EntityState {
+        id: 9503,
+        definition_id: 0,
+        ..Default::default()
+    });
+    let mut sess_two_sk = ShadowSession::new(0, None);
+    sess_two_sk.observe_notification(
+        &pb::Notification {
+            state: Some(st_hand.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 16142,
+                        caller_definition_id: 1614,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 11011,
+                        caller_definition_id: 1101,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9503,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(sess_two_sk.opp_known_hand_slots(&st_hand).is_empty());
+}
+
+#[test]
+fn create_entity_opp_hand_blocks_cross_player_active_gen_skill_fallback_and_clears_at_depth_zero() {
+    use retaim_proto::session::ShadowSession;
+
+    let mut st = sample_pb_state();
+    st.round_number = 1;
+    st.phase = pb::PhaseType::Action as i32;
+    let mut sess = ShadowSession::new(0, None);
+
+    // Open outer + nested event while setting opp's active_gen_skill = (16142, 1614).
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onUseSkill".to_string(),
+                            is_close: false,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 1,
+                        skill_definition_id: 16142,
+                        caller_definition_id: 1614,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onSelectCard".to_string(),
+                            is_close: false,
+                        },
+                    )),
+                },
+                // Nested close must NOT clear active_gen_skill.
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onSelectCard".to_string(),
+                            is_close: true,
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+
+    // Cross-player: me has batch_gen_skill, opp does not -> must NOT fall back to active_gen_skill[1].
+    let mut st1 = st.clone();
+    st1.player[1].hand_card.push(pb::EntityState {
+        id: 9601,
+        definition_id: 0,
+        ..Default::default()
+    });
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st1.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::SkillUsed(pb::SkillUsedEm {
+                        who: 0,
+                        skill_definition_id: 11011,
+                        caller_definition_id: 1101,
+                        ..Default::default()
+                    })),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9601,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert!(sess.opp_known_hand_slots(&st1).is_empty());
+
+    // Without cross-player batch_gen_skill[0], active_gen_skill[1] is still live (nested close didn't clear it).
+    let mut st2 = st1.clone();
+    st2.player[1].hand_card.push(pb::EntityState {
+        id: 9602,
+        definition_id: 0,
+        ..Default::default()
+    });
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st2.clone()),
+            mutation: vec![pb::ExposedMutation {
+                mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                    pb::CreateEntityEm {
+                        who: 1,
+                        r#where: pb::EntityArea::Hand as i32,
+                        entity: Some(pb::EntityState {
+                            id: 9602,
+                            definition_id: 0,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            }],
+        },
+        0,
+    );
+    assert_eq!(
+        sess.opp_known_hand_slots(&st2),
+        vec![(1, vec![116143], true)]
+    );
+
+    // Outer event close (event_depth() == 0) MUST clear active_gen_skill[1].
+    let mut st3 = st2.clone();
+    st3.player[1].hand_card.push(pb::EntityState {
+        id: 9603,
+        definition_id: 0,
+        ..Default::default()
+    });
+    sess.observe_notification(
+        &pb::Notification {
+            state: Some(st3.clone()),
+            mutation: vec![
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::HandleEvent(
+                        pb::HandleEventEm {
+                            event_name: "onUseSkill".to_string(),
+                            is_close: true,
+                        },
+                    )),
+                },
+                pb::ExposedMutation {
+                    mutation: Some(pb::exposed_mutation::Mutation::CreateEntity(
+                        pb::CreateEntityEm {
+                            who: 1,
+                            r#where: pb::EntityArea::Hand as i32,
+                            entity: Some(pb::EntityState {
+                                id: 9603,
+                                definition_id: 0,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        },
+        0,
+    );
+    assert_eq!(
+        sess.opp_known_hand_slots(&st3),
+        vec![(1, vec![116143], true)]
+    );
 }

@@ -39,8 +39,15 @@ pub const RMPS_VERSION: u32 = 1;
 pub const RMPS_VERSION_V3: u32 = 2;
 /// Team feature vector length matching `train/scripts/probe_mps_prior.py::team_features_np`.
 pub const MPS_TEAM_FEAT_DIM: usize = 142;
-/// Default relative path auto-loaded when `mps_prior_weight > 0.0` and `mps_prior_path` is omitted.
+/// Default legacy relative path kept for compatibility and golden parity checks.
 pub const DEFAULT_MPS_PRIOR_REL_PATH: &str = "runs/mps_prior_chi8.bin";
+/// Priority-ordered default RMPS checkpoint paths auto-loaded when `mps_prior_path` is omitted.
+pub const DEFAULT_MPS_PRIOR_CANDIDATES: &[&str] = &[
+    "runs/mps_prior_v4.bin",
+    "runs/mps_prior_v3.bin",
+    "runs/mps_prior_v2.bin",
+    "runs/mps_prior_chi8.bin",
+];
 
 /// Default bond dimension `chi = 8` (RMPS v1 baseline).
 pub const MPS_CHI: usize = 8;
@@ -1730,7 +1737,7 @@ fn ensure_tls_sweep_loaded(
             let hit = sc
                 .cached_chain
                 .as_ref()
-                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(chain)))
+                .is_some_and(|w| w.upgrade().is_some_and(|a| Arc::ptr_eq(&a, chain)))
                 && sc.cached_forbid_legends == forbid_unseen_legends
                 && sc.cached_seen.as_slice() == seen_counts;
             if hit {
@@ -1749,7 +1756,7 @@ fn ensure_tls_sweep_loaded(
             let hit = sc
                 .cached_chain
                 .as_ref()
-                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(chain)))
+                .is_some_and(|w| w.upgrade().is_some_and(|a| Arc::ptr_eq(&a, chain)))
                 && sc.cached_forbid_legends == forbid_unseen_legends
                 && sc.cached_seen.as_slice() == seen_counts;
             if hit {
@@ -1808,13 +1815,47 @@ pub fn sample_exact_remaining_cached(
 }
 
 fn resolve_default_mps_prior_path() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from(DEFAULT_MPS_PRIOR_REL_PATH),
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(DEFAULT_MPS_PRIOR_REL_PATH),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in DEFAULT_MPS_PRIOR_CANDIDATES {
+        let cwd_p = PathBuf::from(rel);
+        if cwd_p.exists() {
+            return Some(cwd_p);
+        }
+        let repo_p = repo_root.join(rel);
+        if repo_p.exists() {
+            return Some(repo_p);
+        }
+    }
+    None
+}
+
+/// Validate default RMPS checkpoint candidates in priority order
+/// (`v4` -> `v3` -> `v2` -> `chi8`), returning the first existing valid path.
+pub fn validate_default_mps_prior() -> Result<PathBuf, String> {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut errors: Vec<String> = Vec::new();
+    for rel in DEFAULT_MPS_PRIOR_CANDIDATES {
+        for cand in [PathBuf::from(rel), repo_root.join(rel)] {
+            if !cand.exists() {
+                continue;
+            }
+            match LoadedMpsModel::from_file(&cand) {
+                Ok(_) => return Ok(cand),
+                Err(e) => errors.push(format!("{}: {e}", cand.display())),
+            }
+        }
+    }
+    if errors.is_empty() {
+        Err(format!(
+            "no default MPS prior found (checked {:?})",
+            DEFAULT_MPS_PRIOR_CANDIDATES
+        ))
+    } else {
+        Err(format!(
+            "no valid default MPS prior found (parse errors: {})",
+            errors.join("; ")
+        ))
+    }
 }
 
 /// Validate that an explicitly configured `--mps-prior-path` exists and parses cleanly.
@@ -1829,8 +1870,9 @@ pub fn validate_mps_prior_path(path: &str) -> Result<(), String> {
         .map_err(|e| format!("failed to load --mps-prior-path {}: {e}", p.display()))
 }
 
-/// Load and process-cache a `CachedMpsPrior` by path (or auto-resolve `runs/mps_prior_chi8.bin`
-/// when `path` is `None`). Logs loudly and avoids caching `None` for explicit paths.
+/// Load and process-cache a `CachedMpsPrior` by path (or auto-resolve
+/// `runs/mps_prior_{v4,v3,v2,chi8}.bin` when `path` is `None`). Logs parse errors
+/// unconditionally and avoids caching `None` for explicit paths.
 pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<CachedMpsPrior>>>>> = OnceLock::new();
     let explicit = path.map(str::trim).filter(|s| !s.is_empty());
@@ -1847,11 +1889,11 @@ pub fn load_cached_mps_prior(path: Option<&str>) -> Option<Arc<CachedMpsPrior>> 
     let loaded = match LoadedMpsModel::from_file(&resolved) {
         Ok(m) => Some(Arc::new(CachedMpsPrior::new_loaded(m))),
         Err(e) => {
+            eprintln!(
+                "[retaim-search] ERROR: failed to load MPS prior {}: {e}",
+                resolved.display()
+            );
             if explicit.is_some() {
-                eprintln!(
-                    "[retaim-search] ERROR: failed to load --mps-prior-path {}: {e}",
-                    resolved.display()
-                );
                 return None;
             }
             None
@@ -2321,7 +2363,15 @@ mod tests {
     #[test]
     #[ignore]
     fn verify_exported_rmps_golden_parity() {
-        let cached = load_cached_mps_prior(None)
+        let p = if Path::new("runs/mps_prior_chi8.bin").exists() {
+            "runs/mps_prior_chi8.bin".to_string()
+        } else {
+            format!(
+                "{}/../../runs/mps_prior_chi8.bin",
+                env!("CARGO_MANIFEST_DIR")
+            )
+        };
+        let cached = load_cached_mps_prior(Some(&p))
             .expect("runs/mps_prior_chi8.bin must exist for golden parity check");
         let team = [1101u32, 1105, 1202];
         let seen = [(211011u32, 2u8), (212021, 1), (312004, 2)];

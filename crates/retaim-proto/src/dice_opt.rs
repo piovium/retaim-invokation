@@ -33,13 +33,27 @@ const BONUS_ACTIVE_ELEM_DIE: i64 = 4;
 const BONUS_STANDBY_ELEM_DIE: i64 = 2;
 const BONUS_COLOR_PAIR: i64 = 1;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ParsedCost {
     has_aligned: bool,
     aligned_count: i32,
     exact: [u16; 7],
     void_count: u16,
     invalid: bool,
+}
+
+impl ParsedCost {
+    fn total_dice(self) -> u32 {
+        let exact_sum: u32 = self.exact.iter().map(|&c| u32::from(c)).sum();
+        let aligned = if self.has_aligned {
+            self.aligned_count.max(0) as u32
+        } else {
+            0
+        };
+        exact_sum
+            .saturating_add(aligned)
+            .saturating_add(u32::from(self.void_count))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -712,6 +726,7 @@ fn collect_other_valid_actions(
     let mut seen_keys: Vec<(u8, i32)> = Vec::new();
     let mut others: Vec<(ParsedCost, i64)> = Vec::new();
     let mut pv_applied = false;
+    let mut pv_pos: Option<usize> = None;
 
     if let Some(target_id) = switch_target_id {
         pv_applied = synthesize_target_char_skills_with_pv(
@@ -748,6 +763,10 @@ fn collect_other_valid_actions(
         if chosen_key == Some(key) {
             continue;
         }
+        let cost = parse_cost(&other.required_cost);
+        if cost.invalid {
+            continue;
+        }
         let pv_hit = if !pv_applied && let (Some(po), Some(pv_idx)) = (p_opp, mapped_pv_idx) {
             crate::action_map::pb_action_to_rl_index(p_me, po, other) == Some(pv_idx)
         } else {
@@ -755,19 +774,32 @@ fn collect_other_valid_actions(
         };
         if let Some(pos) = seen_keys.iter().position(|&k| k == key) {
             if pv_hit {
-                others[pos].1 += WEIGHT_PV_FOLLOWUP;
                 pv_applied = true;
+                if cost == others[pos].0 || cost.total_dice() < others[pos].0.total_dice() {
+                    others[pos] = (cost, others[pos].1 + WEIGHT_PV_FOLLOWUP);
+                    pv_pos = Some(pos);
+                } else {
+                    others.push((cost, WEIGHT_PV_FOLLOWUP));
+                    pv_pos = Some(others.len() - 1);
+                }
+            } else if cost.total_dice() < others[pos].0.total_dice() {
+                if pv_pos == Some(pos) {
+                    let prev_cost = others[pos].0;
+                    others[pos].0 = cost;
+                    others[pos].1 = others[pos].1.saturating_sub(WEIGHT_PV_FOLLOWUP);
+                    others.push((prev_cost, WEIGHT_PV_FOLLOWUP));
+                    pv_pos = Some(others.len() - 1);
+                } else {
+                    others[pos].0 = cost;
+                }
             }
-            continue;
-        }
-        let cost = parse_cost(&other.required_cost);
-        if cost.invalid {
             continue;
         }
         let mut weight = base_weight;
         if pv_hit {
             weight += WEIGHT_PV_FOLLOWUP;
             pv_applied = true;
+            pv_pos = Some(others.len());
         }
         seen_keys.push(key);
         others.push((cost, weight));
@@ -777,22 +809,16 @@ fn collect_other_valid_actions(
 
 #[derive(Clone, Copy, Debug, Default)]
 struct SupportCarryoverBonus {
-    /// Number of additional distinct non-zero die colors needed by Liben (`322008`, `val < 3`).
+    /// Number of additional distinct non-zero die colors (plus Omni wildcards) needed by Liben (`322008`, `val < 3`).
     liben_needed: u8,
-    /// Whether Vanarana (`321011`) is on board to carry over up to 2 unused dice.
-    has_vanarana: bool,
 }
 
 fn support_carryover_bonus(p_me: &pb::PlayerState) -> SupportCarryoverBonus {
     let mut out = SupportCarryoverBonus::default();
     for sup in &p_me.support {
-        match sup.definition_id {
-            322008 => {
-                let cur = sup.variable_value.unwrap_or(0).clamp(0, 3) as u8;
-                out.liben_needed = out.liben_needed.max(3u8.saturating_sub(cur));
-            }
-            321011 => out.has_vanarana = true,
-            _ => {}
+        if sup.definition_id == 322008 {
+            let cur = sup.variable_value.unwrap_or(0).clamp(0, 3) as u8;
+            out.liben_needed = out.liben_needed.max(3u8.saturating_sub(cur));
         }
     }
     out
@@ -825,24 +851,20 @@ fn score_remaining_dice(
     if let Some(active_idx) = elem_info.active_idx {
         score += i64::from(rem[active_idx]) * BONUS_ACTIVE_ELEM_DIE;
     }
-    let mut distinct_colors = u8::from(rem[OMNI_IDX] > 0);
-    let mut rem_total = rem[OMNI_IDX];
+    // Each Omni die acts as a wildcard for a distinct Liben slot.
+    let mut distinct_colors = rem[OMNI_IDX];
     for (idx, &cnt) in rem[..7].iter().enumerate() {
         if cnt > 0 {
             distinct_colors = distinct_colors.saturating_add(1);
-            rem_total = rem_total.saturating_add(cnt);
         }
         if (elem_info.standby_mask & (1u8 << idx)) != 0 {
             score += i64::from(cnt) * BONUS_STANDBY_ELEM_DIE;
         }
         score += i64::from(cnt / 2) * BONUS_COLOR_PAIR;
     }
-    // Tiebreaks strictly below WEIGHT_SWITCH_ACTIVE (20).
+    // Tiebreak strictly below WEIGHT_SWITCH_ACTIVE (20): max 3 * 6 = 18 < 20.
     if support_bonus.liben_needed > 0 {
-        score += i64::from(distinct_colors.min(support_bonus.liben_needed)) * 12;
-    }
-    if support_bonus.has_vanarana {
-        score += i64::from(rem_total.min(2)) * 6;
+        score += i64::from(distinct_colors.min(support_bonus.liben_needed)) * 6;
     }
     score
 }

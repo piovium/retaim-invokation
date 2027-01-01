@@ -24,6 +24,7 @@ import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -87,6 +88,87 @@ class DeckRecord:
     cards: tuple[int, ...]  # 30 sorted official_ids
     weight: float
     name: str
+    sample_scale: float = 1.0
+    source: str = ""
+
+
+def deck_effective_weight(d: DeckRecord) -> float:
+    """Effective training weight: `sample_scale * (1.0 + 0.25 * log1p(max(weight, 0.0)))`."""
+    return max(0.0, float(d.sample_scale)) * (1.0 + 0.25 * math.log1p(max(float(d.weight), 0.0)))
+
+
+def parse_extra_pool_spec(raw: str) -> tuple[Path, float]:
+    """Parse repeatable `--extra-pool <path>:<mult>` spec with finite positive multiplier."""
+    if ":" not in raw:
+        raise ValueError(f"--extra-pool must be <path>:<mult>, got {raw!r}")
+    path_s, mult_s = raw.rsplit(":", 1)
+    if not path_s.strip():
+        raise ValueError(f"--extra-pool path is empty in {raw!r}")
+    mult = float(mult_s.strip())
+    if not math.isfinite(mult) or mult <= 0.0:
+        raise ValueError(f"--extra-pool multiplier must be finite and > 0, got {mult_s!r}")
+    return Path(path_s.strip()), mult
+
+
+def merge_weighted_pools(
+    base_decks: list[DeckRecord],
+    extra_pools: list[tuple[list[DeckRecord], float]],
+) -> tuple[list[DeckRecord], dict[str, dict[str, float | int]]]:
+    """Merge `base_decks` (mult=1.0) with weighted `extra_pools`, deduplicating canonical decks.
+
+    Canonical key is `(tuple(sorted(trio)), tuple(sorted(cards)))`. Duplicates keep the entry
+    with maximum `deck_effective_weight(d) = mult * (1 + 0.25 * log1p(max(raw_weight, 0)))`.
+    """
+    best: dict[tuple[tuple[int, int, int], tuple[int, ...]], DeckRecord] = {}
+    best_eff: dict[tuple[tuple[int, int, int], tuple[int, ...]], float] = {}
+    raw_counts: dict[str, int] = Counter()
+    dups_dropped: dict[str, int] = Counter()
+
+    def _ingest(decks: list[DeckRecord], mult: float, default_src: str) -> None:
+        for d in decks:
+            src = d.source or default_src
+            raw_counts[src] += 1
+            cand = DeckRecord(
+                trio=tuple(sorted(int(c) for c in d.trio)),
+                cards=tuple(sorted(int(c) for c in d.cards)),
+                weight=float(d.weight),
+                name=d.name,
+                sample_scale=float(mult),
+                source=src,
+            )
+            key = (cand.trio, cand.cards)
+            eff = deck_effective_weight(cand)
+            prev_eff = best_eff.get(key)
+            if prev_eff is None:
+                best[key] = cand
+                best_eff[key] = eff
+            elif eff > prev_eff:
+                dups_dropped[best[key].source] += 1
+                best[key] = cand
+                best_eff[key] = eff
+            else:
+                dups_dropped[src] += 1
+
+    _ingest(base_decks, 1.0, "base")
+    for idx, (pool_decks, mult) in enumerate(extra_pools):
+        _ingest(pool_decks, mult, f"extra_{idx}")
+
+    merged = list(best.values())
+    total_mass = sum(deck_effective_weight(d) for d in merged)
+    kept_counts: dict[str, int] = Counter(d.source for d in merged)
+    mass_by_src: dict[str, float] = defaultdict(float)
+    for d in merged:
+        mass_by_src[d.source] += deck_effective_weight(d)
+    summary: dict[str, dict[str, float | int]] = {}
+    for src, raw_cnt in raw_counts.items():
+        summary[src] = {
+            "raw_count": int(raw_cnt),
+            "kept_count": int(kept_counts[src]),
+            "dups_dropped": int(dups_dropped[src]),
+            "mass": round(mass_by_src[src], 2),
+            "mass_frac": round(mass_by_src[src] / max(total_mass, 1e-12), 4),
+        }
+    return merged, summary
 
 
 @dataclass
@@ -243,6 +325,7 @@ def load_catalog(
                 "kind": kind,
                 "tags": tags,
                 "is_legend": is_leg,
+                "is_blessing": is_bless,
                 "max_copies": max_c,
                 "sem": sem,
                 "bucket": bucket,
@@ -416,10 +499,20 @@ def decode_share_code(cat: GameCatalog, code: str) -> tuple[tuple[int, int, int]
 
 def load_deck_pool(cat: GameCatalog, path: Path) -> list[DeckRecord]:
     data = tomllib.loads(path.read_text())
+    src = path.name
     out = []
     for d in data["deck"]:
         trio, cards = decode_share_code(cat, d["share_code"])
-        out.append(DeckRecord(trio=trio, cards=cards, weight=float(d.get("weight", 1.0)), name=d.get("name", "")))
+        out.append(
+            DeckRecord(
+                trio=trio,
+                cards=cards,
+                weight=float(d.get("weight", 1.0)),
+                name=d.get("name", ""),
+                sample_scale=1.0,
+                source=src,
+            )
+        )
     return out
 
 
@@ -796,27 +889,34 @@ class U1Z2MpsDeckPrior(nn.Module):
             self.w2_log = nn.Parameter(torch.randn(num_sites, self.chi) * 0.35)
 
     def init_biases_from_empirical(
-        self, decks: list[DeckRecord], cat: GameCatalog, filter_weapon: bool = True
+        self,
+        decks: list[DeckRecord],
+        cat: GameCatalog,
+        filter_weapon: bool = True,
+        sample_weights: list[float] | np.ndarray | None = None,
     ) -> None:
-        """Initialize bias1/bias2 to empirical log-odds so optimization starts well-calibrated."""
+        """Initialize bias1/bias2 to sample-weighted empirical log-odds."""
         L = self.num_sites
         c1 = np.full(L, 0.5, dtype=np.float64)
         c2 = np.full(L, 0.5, dtype=np.float64)
         n_elig = np.full(L, 1.0, dtype=np.float64)
         team_leg_cache: dict[tuple[int, int, int], np.ndarray] = {}
-        for d in decks:
+        for i, d in enumerate(decks):
+            w = max(0.0, float(sample_weights[i])) if sample_weights is not None else deck_effective_weight(d)
+            if w <= 0.0:
+                continue
             lm = team_leg_cache.get(d.trio)
             if lm is None:
                 lm = legal_mask_for_team(cat, d.trio, filter_weapon=filter_weapon)
                 team_leg_cache[d.trio] = lm
-            n_elig += lm
+            n_elig += w * lm
             cnt = Counter(d.cards)
             for oid, c in cnt.items():
                 si = cat.oid_to_site[oid]
                 if c == 1:
-                    c1[si] += 1.0
+                    c1[si] += w
                 elif c >= 2:
-                    c2[si] += 1.0
+                    c2[si] += w
         c0 = np.maximum(n_elig - c1 - c2, 1.0)
         b1 = np.clip(np.log(c1 / c0), -7.0, 2.0)
         b2 = np.clip(np.log(c2 / c0), -7.0, 2.0)
@@ -1335,6 +1435,37 @@ def r0_forward_backward(
 # ---------------------------------------------------------------------------
 
 
+def filter_decks_for_support(
+    cat: GameCatalog,
+    decks: list[DeckRecord],
+    *,
+    filter_weapon: bool = True,
+    filter_blessing: bool = True,
+) -> tuple[list[DeckRecord], dict[str, int]]:
+    """Filter decks to strict U(1)xZ2 support (`<= 1 Legend`, optional `<= 1 Blessing` & weapons)."""
+    kept: list[DeckRecord] = []
+    dropped = {"legend": 0, "blessing": 0, "weapon": 0}
+    leg_cache: dict[tuple[int, int, int], np.ndarray] = {}
+    bless_bit = cat.tag_bits["BLESSING"]
+    for d in decks:
+        if sum(1 for c in d.cards if cat.action_cards[c]["is_legend"]) > 1:
+            dropped["legend"] += 1
+            continue
+        if filter_blessing and sum(1 for c in d.cards if cat.action_cards[c]["tags"] & bless_bit) > 1:
+            dropped["blessing"] += 1
+            continue
+        if filter_weapon:
+            lm = leg_cache.get(d.trio)
+            if lm is None:
+                lm = legal_mask_for_team(cat, d.trio, filter_weapon=True)
+                leg_cache[d.trio] = lm
+            if not all(bool(lm[cat.oid_to_site[oid]]) for oid in d.cards):
+                dropped["weapon"] += 1
+                continue
+        kept.append(d)
+    return kept, dropped
+
+
 def train_mps_model(
     cat: GameCatalog,
     train_decks: list[DeckRecord],
@@ -1348,37 +1479,24 @@ def train_mps_model(
     seed: int = 42,
     char_id_dropout: float = 0.0,
     filter_weapon: bool = True,
+    filter_blessing: bool = True,
 ) -> tuple[U1Z2MpsDeckPrior, dict]:
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    # Filter training/val decks to exact U(1) x Z_2 support (<= 1 Legend, plus legal weapons if filter_weapon)
-    z2_train = [
-        d for d in train_decks if sum(1 for c in d.cards if cat.action_cards[c]["is_legend"]) <= 1
-    ]
-    z2_val = [
-        d for d in val_decks if sum(1 for c in d.cards if cat.action_cards[c]["is_legend"]) <= 1
-    ]
-    if filter_weapon:
-        leg_cache: dict[tuple[int, int, int], np.ndarray] = {}
-
-        def _deck_legal(d: DeckRecord) -> bool:
-            lm = leg_cache.get(d.trio)
-            if lm is None:
-                lm = legal_mask_for_team(cat, d.trio, filter_weapon=True)
-                leg_cache[d.trio] = lm
-            return all(bool(lm[cat.oid_to_site[oid]]) for oid in d.cards)
-
-        n_tr_pre, n_va_pre = len(z2_train), len(z2_val)
-        z2_train = [d for d in z2_train if _deck_legal(d)]
-        z2_val = [d for d in z2_val if _deck_legal(d)]
-        dropped_tr, dropped_va = n_tr_pre - len(z2_train), n_va_pre - len(z2_val)
-        if dropped_tr > 0 or dropped_va > 0:
-            print(
-                f"Filtered out-of-support weapon decks (filter_weapon=True): "
-                f"train_dropped={dropped_tr}, val_dropped={dropped_va}",
-                flush=True,
-            )
+    # Filter training/val decks to exact support (`<=1 Legend`, optional `<=1 Blessing`, legal weapons)
+    z2_train, drop_tr = filter_decks_for_support(
+        cat, train_decks, filter_weapon=filter_weapon, filter_blessing=filter_blessing
+    )
+    z2_val, drop_va = filter_decks_for_support(
+        cat, val_decks, filter_weapon=filter_weapon, filter_blessing=filter_blessing
+    )
+    if any(drop_tr.values()) or any(drop_va.values()):
+        print(
+            f"Filtered out-of-support decks (wf={filter_weapon}, bf={filter_blessing}): "
+            f"train={drop_tr}, val={drop_va}",
+            flush=True,
+        )
 
     # Group decks by unique team so logZ(T) is computed ONCE per unique team per epoch!
     team_groups: dict[tuple[int, int, int], list[DeckRecord]] = defaultdict(list)
@@ -1404,8 +1522,7 @@ def train_mps_model(
         for i, d in enumerate(d_list):
             for oid in d.cards:
                 mat[i, cat.oid_to_site[oid]] += 1
-            # Temper deck weights mildly (log-dampened so meta decks matter without crushing diversity)
-            ws[i] = 1.0 + 0.25 * math.log1p(max(d.weight, 0.0))
+            ws[i] = deck_effective_weight(d)
         team_deck_counts.append(mat)
         team_deck_weights.append(ws)
 
@@ -1455,7 +1572,12 @@ def train_mps_model(
         mode=mode,
         char_id_dropout=char_id_dropout,
     ).to(device)
-    model.init_biases_from_empirical(z2_train, cat, filter_weapon=filter_weapon)
+    model.init_biases_from_empirical(
+        z2_train,
+        cat,
+        filter_weapon=filter_weapon,
+        sample_weights=[deck_effective_weight(d) for d in z2_train],
+    )
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=lr * 0.05)
@@ -2083,6 +2205,28 @@ def main() -> None:
         help="Disable weapon-type legality filter during training (legacy v1 behavior).",
     )
     parser.add_argument(
+        "--filter-blessing",
+        default=True,
+        action=argparse.BooleanOptionalAction,
+        help="Filter training/val decks to tournament-strict <= 1 Blessing (default True).",
+    )
+    parser.add_argument(
+        "--extra-pool",
+        action="append",
+        default=[],
+        help=(
+            "Repeatable <path>:<mult> extra TOML deck pool merged with universal_v6.toml. "
+            "Deduplicates canonical (trio, cards) keeping max effective weight = "
+            "mult * (1 + 0.25 * log1p(max(raw_weight, 0)))."
+        ),
+    )
+    parser.add_argument(
+        "--eval-overlay",
+        type=str,
+        default="",
+        help="Optional TOML deck pool for held-out overlay NLL + unseen-trio NLL gating.",
+    )
+    parser.add_argument(
         "--compare-v2",
         action="store_true",
         help="Run fast holdout unseen-trio comparison: chi=8/drop=0.0, chi=12/drop=0.0, chi=8/drop=0.10 (wf=1).",
@@ -2122,49 +2266,48 @@ def main() -> None:
     )
     univ_decks = load_deck_pool(cat, repo_root / "decks/universal_v6.toml")
     live_decks = load_deck_pool(cat, repo_root / "decks/live_meta.toml")
+    extra_pools: list[tuple[list[DeckRecord], float]] = []
+    for raw_ep in args.extra_pool:
+        ep_path, ep_mult = parse_extra_pool_spec(raw_ep)
+        ep_resolved = ep_path.resolve()
+        if not ep_resolved.is_file():
+            raise SystemExit(f"--extra-pool file not found: {ep_resolved}")
+        extra_pools.append((load_deck_pool(cat, ep_resolved), ep_mult))
+    eval_overlay_decks: list[DeckRecord] = []
+    if args.eval_overlay:
+        eo_path = Path(args.eval_overlay).resolve()
+        if not eo_path.is_file():
+            raise SystemExit(f"--eval-overlay file not found: {eo_path}")
+        eval_overlay_decks = load_deck_pool(cat, eo_path)
     print(
         f"Loaded {len(cat.site_oids)} action cards ({cat.n_legend_sites} Legends), "
-        f"{len(univ_decks)} universal_v6 decks, {len(live_decks)} live_meta decks.",
+        f"{len(univ_decks)} universal_v6 decks, {len(live_decks)} live_meta decks, "
+        f"{len(extra_pools)} extra pool(s), {len(eval_overlay_decks)} eval_overlay decks.",
         flush=True,
     )
-
-    # -----------------------------------------------------------------------
-    # Split 1: Full universal_v6 -> live_meta (In-Library LOO + 4-Card Tech Swaps)
-    # Split 2: 20% Held-Out Unseen Character Trios (strictly removed from BOTH
-    #          universal_v6 AND OppDeckPosterior library!)
-    # -----------------------------------------------------------------------
-    live_trios_sorted = sorted({d.trio for d in live_decks})
-    rng_split = np.random.default_rng(20261223)
-    perm_t = rng_split.permutation(len(live_trios_sorted))
-    n_holdout = max(1, round(0.20 * len(live_trios_sorted)))  # 20 out of 102 trios
-    holdout_trios = {live_trios_sorted[i] for i in perm_t[:n_holdout]}
-    holdout_live_decks = [d for d in live_decks if d.trio in holdout_trios]
-    univ_no_holdout = [d for d in univ_decks if d.trio not in holdout_trios]
-    print(
-        f"Held-out unseen trios split: {len(holdout_trios)}/{len(live_trios_sorted)} trios "
-        f"({len(holdout_live_decks)} live_meta decks; removed "
-        f"{len(univ_decks) - len(univ_no_holdout)} decks from universal_v6).",
-        flush=True,
-    )
-
-    # Spectrally seriate universal sites using ONLY `univ_no_holdout` (zero leakage!)
-    reorder_universal_sites_spectral(cat, univ_no_holdout)
 
     filter_weapon = not args.no_filter_weapon
+    filter_blessing = bool(args.filter_blessing)
+    rng_split = np.random.default_rng(20261223)
 
     if args.export_only:
         if not args.export_bin:
             raise SystemExit("--export-only requires --export-bin <path>")
+        export_corpus, pool_summary = merge_weighted_pools(univ_decks, extra_pools)
+        print(f"Merged export corpus ({len(export_corpus)} unique decks): {pool_summary}", flush=True)
+        # Spectrally seriate on the FULL export training corpus (never omitting held-out live_meta).
+        reorder_universal_sites_spectral(cat, export_corpus)
         print(
             f"\n--- Training Full-MPS (chi={args.chi}, char_id_dropout={args.char_id_dropout}, "
-            f"filter_weapon={filter_weapon}) on FULL universal_v6 for export ---",
+            f"filter_weapon={filter_weapon}, filter_blessing={filter_blessing}) "
+            f"on FULL merged corpus ({len(export_corpus)} decks) for export ---",
             flush=True,
         )
-        u_all_trios = sorted({d.trio for d in univ_decks})
+        u_all_trios = sorted({d.trio for d in export_corpus})
         perm_all = rng_split.permutation(len(u_all_trios))
         val_all_trios = {u_all_trios[i] for i in perm_all[: max(1, len(u_all_trios) // 20)]}
-        train_all = [d for d in univ_decks if d.trio not in val_all_trios]
-        val_all = [d for d in univ_decks if d.trio in val_all_trios]
+        train_all = [d for d in export_corpus if d.trio not in val_all_trios]
+        val_all = [d for d in export_corpus if d.trio in val_all_trios]
         mdl, info = train_mps_model(
             cat,
             train_all,
@@ -2178,6 +2321,7 @@ def main() -> None:
             seed=args.seed,
             char_id_dropout=args.char_id_dropout,
             filter_weapon=filter_weapon,
+            filter_blessing=filter_blessing,
         )
         params = mdl.export_numpy_params()
         export_path = Path(args.export_bin)
@@ -2188,38 +2332,150 @@ def main() -> None:
             flush=True,
         )
         golden = print_golden_reference(cat, mdl, params, live_decks[0])
+        overlay_eval_res = None
+        if eval_overlay_decks:
+            exp_keys = {(d.trio, d.cards) for d in export_corpus}
+            overlap = sum(1 for d in eval_overlay_decks if (d.trio, d.cards) in exp_keys)
+            if overlap > 0:
+                print(
+                    f"[WARN] {overlap}/{len(eval_overlay_decks)} --eval-overlay decks overlap "
+                    "the export training corpus (in-sample diagnostic only).",
+                    flush=True,
+                )
+            opp_exp = OppDeckPosteriorReplica(cat, export_corpus)
+            lbl = f"Full-MPS (chi={args.chi})"
+            overlay_eval_res = eval_benchmark_suite(
+                cat,
+                eval_overlay_decks,
+                opp_exp,
+                {lbl: (mdl, params)},
+                ks=(0, 2, 5, 10),
+                exclude_true_deck=True,
+                tech_swap_4=False,
+            )
+            print_table(
+                f"EXPORT DIAGNOSTIC: --eval-overlay ({len(eval_overlay_decks)} decks)",
+                overlay_eval_res,
+                (0, 2, 5, 10),
+            )
         if args.out_json:
+            Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out_json).write_text(
                 json.dumps(
                     {
                         "chi": args.chi,
                         "char_id_dropout": args.char_id_dropout,
                         "filter_weapon": filter_weapon,
+                        "filter_blessing": filter_blessing,
+                        "pool_summary": pool_summary,
                         "train_meta": info,
                         "export_bytes": n_bytes,
                         "golden": golden,
+                        "eval_overlay": overlay_eval_res,
                     },
                     indent=2,
                 )
             )
         return
 
+    # -----------------------------------------------------------------------
+    # Split 1: Full universal_v6 -> live_meta (In-Library LOO + 4-Card Tech Swaps)
+    # Split 2: 20% Held-Out Unseen Character Trios (strictly removed from ALL
+    #          training pools AND OppDeckPosterior library!)
+    # -----------------------------------------------------------------------
+    live_trios_sorted = sorted({d.trio for d in live_decks})
+    perm_t = rng_split.permutation(len(live_trios_sorted))
+    n_holdout = max(1, round(0.20 * len(live_trios_sorted)))  # 20 out of 102 trios
+    holdout_trios = {live_trios_sorted[i] for i in perm_t[:n_holdout]}
+    holdout_live_decks = [d for d in live_decks if d.trio in holdout_trios]
+    overlay_keys = {(d.trio, d.cards) for d in eval_overlay_decks}
+
+    univ_no_holdout = [
+        d for d in univ_decks if d.trio not in holdout_trios and (d.trio, d.cards) not in overlay_keys
+    ]
+    extra_no_holdout = [
+        ([d for d in ds if d.trio not in holdout_trios and (d.trio, d.cards) not in overlay_keys], m)
+        for ds, m in extra_pools
+    ]
+    train_corpus_no_holdout, pool_summary_no_holdout = merge_weighted_pools(
+        univ_no_holdout, extra_no_holdout
+    )
+    print(
+        f"Held-out unseen trios split: {len(holdout_trios)}/{len(live_trios_sorted)} trios "
+        f"({len(holdout_live_decks)} live_meta decks; removed "
+        f"{len(univ_decks) - len(univ_no_holdout)} decks from universal_v6).",
+        flush=True,
+    )
+    if extra_pools or overlay_keys:
+        print(
+            f"Merged no-holdout corpus ({len(train_corpus_no_holdout)} unique decks): "
+            f"{pool_summary_no_holdout}",
+            flush=True,
+        )
+
+    # Spectrally seriate universal sites using ONLY `train_corpus_no_holdout` (zero leakage!)
+    reorder_universal_sites_spectral(cat, train_corpus_no_holdout)
+
+    def _eval_overlay_bundle(
+        opp_lib: OppDeckPosteriorReplica,
+        models: dict[str, tuple[U1Z2MpsDeckPrior, dict[str, np.ndarray]]],
+        ks: tuple[int, ...],
+        label_prefix: str,
+    ) -> dict[str, Any] | None:
+        if not eval_overlay_decks:
+            return None
+        lib_trios = {d.trio for d in train_corpus_no_holdout}
+        ov_unseen = [d for d in eval_overlay_decks if d.trio not in lib_trios]
+        res_all = eval_benchmark_suite(
+            cat, eval_overlay_decks, opp_lib, models, ks=ks, exclude_true_deck=True, tech_swap_4=False
+        )
+        print_table(
+            f"{label_prefix}: --eval-overlay ALL ({len(eval_overlay_decks)} decks, canon-excluded)",
+            res_all,
+            ks,
+        )
+        res_unseen_ov = None
+        if ov_unseen:
+            res_unseen_ov = eval_benchmark_suite(
+                cat, ov_unseen, opp_lib, models, ks=ks, exclude_true_deck=True, tech_swap_4=False
+            )
+            print_table(
+                f"{label_prefix}: --eval-overlay UNSEEN TRIOS ({len(ov_unseen)} decks)",
+                res_unseen_ov,
+                ks,
+            )
+        return {"all": res_all, "unseen_trios": res_unseen_ov}
+
     if args.compare_v2:
-        u_trios = sorted({d.trio for d in univ_no_holdout})
+        u_trios = sorted({d.trio for d in train_corpus_no_holdout})
         perm_u = rng_split.permutation(len(u_trios))
         val_u_trios = {u_trios[i] for i in perm_u[: max(1, len(u_trios) // 20)]}
-        train_u = [d for d in univ_no_holdout if d.trio not in val_u_trios]
-        val_u = [d for d in univ_no_holdout if d.trio in val_u_trios]
-        opp_no_holdout = OppDeckPosteriorReplica(cat, univ_no_holdout)
-        v2_configs = [
-            ("Full-MPS (chi=8, drop=0.0, wf=1)", "full", 8, 0.0, True),
-            ("Full-MPS (chi=12, drop=0.0, wf=1)", "full", 12, 0.0, True),
-            ("Full-MPS (chi=8, drop=0.10, wf=1)", "full", 8, 0.10, True),
+        train_u = [d for d in train_corpus_no_holdout if d.trio not in val_u_trios]
+        val_u = [d for d in train_corpus_no_holdout if d.trio in val_u_trios]
+        opp_no_holdout = OppDeckPosteriorReplica(cat, train_corpus_no_holdout)
+        wf_int = int(filter_weapon)
+        raw_v2_configs = [
+            (
+                f"Full-MPS (chi={args.chi}, drop={args.char_id_dropout}, wf={wf_int})",
+                "full",
+                args.chi,
+                args.char_id_dropout,
+                filter_weapon,
+            ),
+            (f"Full-MPS (chi=12, drop=0.0, wf={wf_int})", "full", 12, 0.0, filter_weapon),
+            (f"Full-MPS (chi=8, drop=0.10, wf={wf_int})", "full", 8, 0.10, filter_weapon),
         ]
+        seen_cfg: set[tuple[str, int, float, bool]] = set()
+        v2_configs: list[tuple[str, str, int, float, bool]] = []
+        for name, mode, chi, cdrop, wf in raw_v2_configs:
+            key = (mode, int(chi), round(float(cdrop), 6), bool(wf))
+            if key not in seen_cfg:
+                seen_cfg.add(key)
+                v2_configs.append((name, mode, chi, cdrop, wf))
         models_v2: dict[str, tuple[U1Z2MpsDeckPrior, dict[str, np.ndarray]]] = {}
         meta_v2: dict[str, dict] = {}
         for name, mode, chi, cdrop, wf in v2_configs:
-            print(f"\n--- Training {name} ---", flush=True)
+            print(f"\n--- Training {name} (bf={int(filter_blessing)}) ---", flush=True)
             mdl, info = train_mps_model(
                 cat,
                 train_u,
@@ -2233,6 +2489,7 @@ def main() -> None:
                 seed=args.seed,
                 char_id_dropout=cdrop,
                 filter_weapon=wf,
+                filter_blessing=filter_blessing,
             )
             models_v2[name] = (mdl, mdl.export_numpy_params())
             meta_v2[name] = info
@@ -2259,6 +2516,7 @@ def main() -> None:
             res_swap,
             ks,
         )
+        res_overlay_v2 = _eval_overlay_bundle(opp_no_holdout, models_v2, ks, "V2 COMPARISON")
         # Zero-shot unseen-char probe: mask 1 character slot ID to unknown (emb=0, dense tags kept).
         zs_res: dict[str, dict[str, float]] = {}
         for name, (mdl, params) in models_v2.items():
@@ -2268,7 +2526,7 @@ def main() -> None:
             tot_ot = 0.0
             tot_d = 0
             for deck in holdout_live_decks:
-                legal = legal_mask_for_team(cat, deck.trio, filter_weapon=True)
+                legal = legal_mask_for_team(cat, deck.trio, filter_weapon=filter_weapon)
                 for mslot in (0, 1, 2):
                     vL, u1, u2 = mdl.get_team_params_np(cat, deck.trio, mask_slot=mslot)
                     r0 = r0_precontract_team(params, vL, u1, u2, legal, cat.n_legend_sites, mdl.mode)
@@ -2296,9 +2554,13 @@ def main() -> None:
             Path(args.out_json).write_text(
                 json.dumps(
                     {
+                        "pool_summary": pool_summary_no_holdout,
+                        "filter_weapon": filter_weapon,
+                        "filter_blessing": filter_blessing,
                         "train_meta": meta_v2,
                         "bench_2_unseen_trios": res_unseen,
                         "bench_3_tech_swap_4": res_swap,
+                        "eval_overlay": res_overlay_v2,
                         "zero_shot_masked_char": zs_res,
                     },
                     indent=2,
@@ -2307,21 +2569,23 @@ def main() -> None:
             print(f"\nSaved v2 comparison JSON to {args.out_json}", flush=True)
         return
 
-    # Internal 5% validation split of `univ_no_holdout` for early stopping
-    u_trios = sorted({d.trio for d in univ_no_holdout})
+    # Internal 5% validation split of `train_corpus_no_holdout` for early stopping
+    u_trios = sorted({d.trio for d in train_corpus_no_holdout})
     perm_u = rng_split.permutation(len(u_trios))
     val_u_trios = {u_trios[i] for i in perm_u[: max(1, len(u_trios) // 20)]}
 
     # Build OppDeckPosterior libraries
-    opp_merged = OppDeckPosteriorReplica(cat, univ_decks + live_decks)
-    opp_univ_only = OppDeckPosteriorReplica(cat, univ_decks)
-    opp_no_holdout = OppDeckPosteriorReplica(cat, univ_no_holdout)
+    univ_no_overlay = [d for d in univ_decks if (d.trio, d.cards) not in overlay_keys]
+    extra_no_overlay = [
+        ([d for d in ds if (d.trio, d.cards) not in overlay_keys], m) for ds, m in extra_pools
+    ]
+    full_corpus, pool_summary_full = merge_weighted_pools(univ_no_overlay, extra_no_overlay)
+    opp_merged = OppDeckPosteriorReplica(cat, full_corpus + live_decks)
+    opp_univ_only = OppDeckPosteriorReplica(cat, full_corpus)
+    opp_no_holdout = OppDeckPosteriorReplica(cat, train_corpus_no_holdout)
 
-    # Model configs to train on `univ_no_holdout` (cleanly usable for BOTH Held-Out Trios
-    # AND In-Library / Tech-Swap! And we also train Full-MPS chi=8 on full `univ_decks`
-    # for the exact In-Library LOO + Tech-Swap comparison!)
-    train_u = [d for d in univ_no_holdout if d.trio not in val_u_trios]
-    val_u = [d for d in univ_no_holdout if d.trio in val_u_trios]
+    train_u = [d for d in train_corpus_no_holdout if d.trio not in val_u_trios]
+    val_u = [d for d in train_corpus_no_holdout if d.trio in val_u_trios]
 
     configs = [
         ("Factorized-DP (chi=1)", "factorized", 1),
@@ -2329,14 +2593,24 @@ def main() -> None:
         ("Diag-MPS (chi=8)", "diagonal", 8),
         ("Diag-MPS (chi=16)", "diagonal", 16),
         ("Full-MPS (chi=4)", "full", 4),
-        ("Full-MPS (chi=8)", "full", 8),
+        (f"Full-MPS (chi={args.chi})", "full", args.chi),
         ("Full-MPS (chi=16)", "full", 16),
     ]
+    dedup_configs: list[tuple[str, str, int]] = []
+    seen_dc: set[tuple[str, int]] = set()
+    for name, mode, chi in configs:
+        if (mode, int(chi)) not in seen_dc:
+            seen_dc.add((mode, int(chi)))
+            dedup_configs.append((name, mode, chi))
 
-    print("\n--- Training models on universal_v6 (excluding 20% held-out trios) ---", flush=True)
+    print(
+        f"\n--- Training models on no-holdout corpus (cdrop={args.char_id_dropout}, "
+        f"wf={filter_weapon}, bf={filter_blessing}) ---",
+        flush=True,
+    )
     models_no_holdout: dict[str, tuple[U1Z2MpsDeckPrior, dict[str, np.ndarray]]] = {}
     train_meta: dict[str, dict] = {}
-    for name, mode, chi in configs:
+    for name, mode, chi in dedup_configs:
         mdl, info = train_mps_model(
             cat,
             train_u,
@@ -2348,23 +2622,29 @@ def main() -> None:
             weight_decay=args.wd,
             device=device,
             seed=args.seed,
+            char_id_dropout=args.char_id_dropout,
+            filter_weapon=filter_weapon,
+            filter_blessing=filter_blessing,
         )
         models_no_holdout[name] = (mdl, mdl.export_numpy_params())
         train_meta[name] = info
 
-    # Also train primary Full-MPS (chi=8), Diag-MPS (chi=8), Factorized-DP (chi=1) on FULL universal_v6
-    # for fair In-Library LOO and 4-card tech-swap benchmarks against full universal_v6 OppDeckPosterior!
-    print("\n--- Training primary models on FULL universal_v6 (for In-Library & Tech-Swap) ---", flush=True)
-    u_all_trios = sorted({d.trio for d in univ_decks})
+    # Also train primary Full-MPS (`--chi`), Diag-MPS (chi=8), Factorized-DP (chi=1) on FULL corpus
+    print(
+        f"\n--- Training primary models on FULL merged corpus ({len(full_corpus)} decks) ---",
+        flush=True,
+    )
+    u_all_trios = sorted({d.trio for d in full_corpus})
     perm_all = rng_split.permutation(len(u_all_trios))
     val_all_trios = {u_all_trios[i] for i in perm_all[: max(1, len(u_all_trios) // 20)]}
-    train_all = [d for d in univ_decks if d.trio not in val_all_trios]
-    val_all = [d for d in univ_decks if d.trio in val_all_trios]
+    train_all = [d for d in full_corpus if d.trio not in val_all_trios]
+    val_all = [d for d in full_corpus if d.trio in val_all_trios]
+    primary_full_key = f"Full-MPS (chi={args.chi})"
     models_full: dict[str, tuple[U1Z2MpsDeckPrior, dict[str, np.ndarray]]] = {}
     for name, mode, chi in (
         ("Factorized-DP (chi=1)", "factorized", 1),
         ("Diag-MPS (chi=8)", "diagonal", 8),
-        ("Full-MPS (chi=8)", "full", 8),
+        (primary_full_key, "full", args.chi),
     ):
         mdl, info = train_mps_model(
             cat,
@@ -2377,6 +2657,9 @@ def main() -> None:
             weight_decay=args.wd,
             device=device,
             seed=args.seed,
+            char_id_dropout=args.char_id_dropout,
+            filter_weapon=filter_weapon,
+            filter_blessing=filter_blessing,
         )
         models_full[name] = (mdl, mdl.export_numpy_params())
         train_meta[f"full:{name}"] = info
@@ -2462,11 +2745,13 @@ def main() -> None:
         ks,
     )
 
+    res_overlay_full = _eval_overlay_bundle(opp_no_holdout, models_no_holdout, ks, "BENCHMARK")
+
     # -----------------------------------------------------------------------
     # Benchmark 4: R0 Pre-Contraction Exactness & CPU Latency
     # -----------------------------------------------------------------------
     r0_bench = {}
-    for name in ("Diag-MPS (chi=8)", "Full-MPS (chi=8)"):
+    for name in ("Diag-MPS (chi=8)", primary_full_key):
         mdl, params = models_full[name]
         r0_bench[name] = benchmark_r0_exactness_and_latency(cat, mdl, params, live_decks[0])
     print("\n=== BENCHMARK 4: R0 PRE-CONTRACTION EXACTNESS & NUMPY CPU LATENCY ===")
@@ -2483,17 +2768,21 @@ def main() -> None:
 
     golden_ref = None
     if args.export_bin:
-        mdl_exp, params_exp = models_full["Full-MPS (chi=8)"]
+        mdl_exp, params_exp = models_full[primary_full_key]
         export_path = Path(args.export_bin)
         n_bytes = export_mps_binary(cat, mdl_exp, export_path)
         print(
-            f"\nExported Full-MPS (chi=8) binary to {export_path} ({n_bytes:,} bytes)",
+            f"\nExported {primary_full_key} binary to {export_path} ({n_bytes:,} bytes)",
             flush=True,
         )
         golden_ref = print_golden_reference(cat, mdl_exp, params_exp, live_decks[0])
 
     if args.out_json:
         payload = {
+            "pool_summary_no_holdout": pool_summary_no_holdout,
+            "pool_summary_full": pool_summary_full,
+            "filter_weapon": filter_weapon,
+            "filter_blessing": filter_blessing,
             "train_meta": train_meta,
             "bench_1a_offline_ot_eb": res_ot_eb,
             "bench_1b_inlib_merged": res_inlib_merged,
@@ -2502,6 +2791,7 @@ def main() -> None:
             "bench_1c_unseen_trios": res_1c_unseen,
             "bench_2_unseen_trios": res_unseen,
             "bench_3_tech_swap_4": res_swap,
+            "eval_overlay": res_overlay_full,
             "bench_4_r0_exactness_latency": r0_bench,
             "golden_ref": golden_ref,
         }

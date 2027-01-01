@@ -665,13 +665,32 @@ impl DeckPool {
         Self::from_toml_str(reg, path.display().to_string(), &content)
     }
 
+    /// Load a `decks/*.toml` file from disk, skipping individual invalid decks and returning
+    /// `(pool, skipped_count)`. Tracked `decks/*.toml` and `xtask check-decks` stay strict via
+    /// [`Self::from_file`].
+    pub fn from_file_skip_invalid(reg: &RegistryV2, path: &Path) -> Result<(Self, usize), String> {
+        let content = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read deck file {}: {e}", path.display()))?;
+        Self::from_toml_str_inner(reg, path.display().to_string(), &content, true)
+    }
+
     /// Lightweight zero-dep parser for `[[deck]]` blocks containing `name`, `share_code`, `weight`, and `tags`.
     pub fn from_toml_str(
         reg: &RegistryV2,
         source: impl Into<String>,
         toml_str: &str,
     ) -> Result<Self, String> {
+        Self::from_toml_str_inner(reg, source, toml_str, false).map(|(pool, _)| pool)
+    }
+
+    fn from_toml_str_inner(
+        reg: &RegistryV2,
+        source: impl Into<String>,
+        toml_str: &str,
+        skip_invalid: bool,
+    ) -> Result<(Self, usize), String> {
         let mut decks = Vec::new();
+        let mut skipped = 0usize;
         let mut cur_name: Option<String> = None;
         let mut cur_code: Option<String> = None;
         let mut cur_weight: f32 = 1.0;
@@ -679,6 +698,7 @@ impl DeckPool {
         let mut in_deck = false;
 
         let flush = |decks: &mut Vec<OwnedDeckSpec>,
+                     skipped: &mut usize,
                      name: &mut Option<String>,
                      code: &mut Option<String>,
                      weight: &mut f32,
@@ -688,17 +708,29 @@ impl DeckPool {
                 let deck_name = name
                     .take()
                     .unwrap_or_else(|| format!("Deck-{}", decks.len() + 1));
-                let (characters, cards) = decode_share_code(reg, &sc)
-                    .map_err(|e| format!("deck `{deck_name}` invalid share_code: {e}"))?;
-                verify_deck_parts(reg, &characters, &cards)
-                    .map_err(|e| format!("deck `{deck_name}` failed verification: {e}"))?;
-                decks.push(OwnedDeckSpec {
-                    name: deck_name,
-                    characters,
-                    cards,
-                    weight: *weight,
-                    tags: std::mem::take(tags),
-                });
+                let validated = decode_share_code(reg, &sc)
+                    .map_err(|e| format!("deck `{deck_name}` invalid share_code: {e}"))
+                    .and_then(|(characters, cards)| {
+                        verify_deck_parts(reg, &characters, &cards)
+                            .map(|()| (characters, cards))
+                            .map_err(|e| format!("deck `{deck_name}` failed verification: {e}"))
+                    });
+                match validated {
+                    Ok((characters, cards)) => {
+                        decks.push(OwnedDeckSpec {
+                            name: deck_name,
+                            characters,
+                            cards,
+                            weight: *weight,
+                            tags: std::mem::take(tags),
+                        });
+                    }
+                    Err(e) if skip_invalid => {
+                        let _ = e;
+                        *skipped += 1;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             *name = None;
             *weight = 1.0;
@@ -715,6 +747,7 @@ impl DeckPool {
                 if in_deck {
                     flush(
                         &mut decks,
+                        &mut skipped,
                         &mut cur_name,
                         &mut cur_code,
                         &mut cur_weight,
@@ -746,13 +779,14 @@ impl DeckPool {
         if in_deck {
             flush(
                 &mut decks,
+                &mut skipped,
                 &mut cur_name,
                 &mut cur_code,
                 &mut cur_weight,
                 &mut cur_tags,
             )?;
         }
-        Self::from_owned(source, decks)
+        Self::from_owned(source, decks).map(|pool| (pool, skipped))
     }
 
     pub fn len(&self) -> usize {

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import random
 import sys
 import tempfile
 import time
@@ -591,6 +592,7 @@ def field_regret_analysis(
     max_candidates: int | None = None,
     max_field_lineups: int = 120,
     mw_iters: int = 1200,
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Compute minimax-regret and field-EV optimal lineups against an empirical deck field."""
     n = len(decks)
@@ -623,12 +625,18 @@ def field_regret_analysis(
         return p
 
     weighted_field = [(_lu_prior(lu), lu) for lu in all_lineups]
-    weighted_field.sort(key=lambda pair: pair[0], reverse=True)
     field_pairs = [(p, lu) for p, lu in weighted_field if p > 0.0]
     if not field_pairs:
         raise ValueError("field_weights yield zero positive-probability lineups")
     if max_field_lineups > 0 and len(field_pairs) > max_field_lineups:
+        # Break equal/near-equal prior ties deterministically with a seeded shuffle so
+        # uniform fields never collapse onto the lexicographic (0, 1, x) prefix.
+        rng = random.Random(seed)
+        tie_keys = {lu: rng.random() for _, lu in field_pairs}
+        field_pairs.sort(key=lambda pair: (-round(pair[0], 12), tie_keys[pair[1]]))
         field_pairs = field_pairs[:max_field_lineups]
+    else:
+        field_pairs.sort(key=lambda pair: pair[0], reverse=True)
     total_fp = sum(p for p, _ in field_pairs)
     field_lineups = [lu for _, lu in field_pairs]
     field_probs = np.array([p / total_fp for p, _ in field_pairs], dtype=np.float64)
@@ -752,7 +760,7 @@ def eval_matchup_matrix(
             wins_a = 0.0
             played = 0
             chosen = torch.full((games_per_pair,), 67, dtype=torch.int64)
-            for _ in range(512):
+            for _ in range(1200):
                 active_idx = [k for k in range(games_per_pair) if not finished[k]]
                 if not active_idx:
                     break
@@ -921,6 +929,7 @@ def main() -> None:
             lineup_size=lineup_size,
             no_shared_chars=args.no_shared_chars,
             max_candidates=max_cands,
+            seed=args.seed,
         )
     else:
         max_cands = args.max_candidates if args.max_candidates > 0 else None

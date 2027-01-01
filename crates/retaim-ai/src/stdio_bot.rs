@@ -23,7 +23,7 @@ use retaim_core::encoder::{ACTOR_OBS_DIM, ENTITY_ID_BASE, MY_DECK_SLOTS, encode_
 use retaim_core::v2::state::WaitingV2;
 use retaim_proto::bridge::{
     ShadowSession, choose_heuristic_response, decode_notification_b64, decode_request_b64,
-    encode_response_b64, rl_index_to_pb_response_with_pv_and_sub,
+    encode_response_b64,
 };
 use retaim_proto::client::DeckPayload;
 use retaim_proto::pb;
@@ -35,7 +35,7 @@ use crate::inference::{DirectEvaluator, SearchEvaluator};
 use crate::search_nn::{
     BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover, SearchDecision,
     belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
-    choose_raw_tactical_action_with_sub,
+    choose_raw_tactical_action_with_sub_ev,
 };
 use crate::{arg_val, init_optimal_device, parse_arg, parse_search_cfg_with_defaults};
 use crate::{resolve_model_config, validate_cli_flags};
@@ -313,8 +313,25 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
     let bool_mask = view.mask_bool;
     let mut search_dec: Option<SearchDecision> = None;
 
+    let build_opp_evidence = |session: &ShadowSession| -> OppDeckEvidence {
+        let (seen_initial_counts, hidden_initial_removed) = session.opp_seen_initial_counts();
+        let known_hand_slots = session.opp_known_hand_slots(state);
+        let min_known_dice = session.opp_min_known_dice(state);
+        let legend_hint = session.opp_legend_hint(state);
+        OppDeckEvidence {
+            seen_initial_counts,
+            hidden_initial_removed,
+            known_hand_slots,
+            min_known_dice,
+            legend_hint,
+        }
+    };
+
     let search_choice = search_cfg.and_then(|scfg| {
         let shadow = view.shadow_game.as_ref()?;
+        if is_select_prompt && view.shadow_mask_bits != view.mask_bits {
+            return None;
+        }
         if is_select_card_prompt {
             if !matches!(shadow.state.waiting, WaitingV2::SelectCard { .. })
                 || shadow.stack.pending_request.is_none()
@@ -336,17 +353,7 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
         let deadline = scfg
             .deadline_ms
             .map(|ms| Instant::now() + Duration::from_millis(ms));
-        let (seen_initial_counts, hidden_initial_removed) = gs.session.opp_seen_initial_counts();
-        let known_hand_slots = gs.session.opp_known_hand_slots(state);
-        let min_known_dice = gs.session.opp_min_known_dice(state);
-        let legend_hint = gs.session.opp_legend_hint(state);
-        let opp_evidence = OppDeckEvidence {
-            seen_initial_counts,
-            hidden_initial_removed,
-            known_hand_slots,
-            min_known_dice,
-            legend_hint,
-        };
+        let opp_evidence = build_opp_evidence(&gs.session);
         let dec = belief_puct_search_blind_detailed_with_eval_cache_and_carryover(
             &REGISTRY_V2,
             shadow,
@@ -446,12 +453,14 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
                 && view.shadow_mask_bits == view.mask_bits
                 && let Some(shadow) = view.shadow_game.as_ref()
             {
-                let (idx, sub, used) = choose_raw_tactical_action_with_sub(
+                let opp_ev = Some(build_opp_evidence(&gs.session));
+                let (idx, sub, used) = choose_raw_tactical_action_with_sub_ev(
                     &REGISTRY_V2,
                     shadow,
                     my_who as u8,
                     view.mask_bits,
                     &lp_vec,
+                    opp_ev.as_ref(),
                 );
                 if idx < ACTION_SPACE_SIZE && bool_mask[idx] {
                     chosen_idx = idx;
@@ -492,24 +501,19 @@ fn handle_rpc<E: SearchEvaluator + ?Sized>(
 
     // Build response first so exact paid `used_dice` from `dice_opt` is threaded into
     // `ShadowSession::prev_own_action_shadow` for chained mid-action continuations.
-    let pv_followup = search_dec.as_ref().and_then(|dec| {
-        if dec.top_len > 0
-            && dec.top_candidates[0].action_idx == chosen_idx
-            && dec.top_candidates[0].pv_len > 0
-            && dec.top_candidates[0].pv_actors[0] == my_who as u8
-        {
-            Some(dec.top_candidates[0].pv_actions[0] as usize)
-        } else {
-            None
-        }
-    });
-    let resp = rl_index_to_pb_response_with_pv_and_sub(
+    let used_lethal = search_dec
+        .as_ref()
+        .is_some_and(|dec| dec.action_idx == chosen_idx && dec.used_lethal);
+    let pv_followup =
+        crate::extract_same_round_pv_followup(search_dec.as_ref(), chosen_idx, my_who);
+    let resp = crate::build_live_pb_response_with_pv_sub_and_lethal(
         state,
         my_who,
         req,
         chosen_idx,
         chosen_sub_target,
         pv_followup,
+        used_lethal,
     );
     let used_dice = retaim_proto::session::pb_response_used_dice(&resp);
     gs.session.observe_own_response_with_sub_and_dice(
@@ -688,6 +692,11 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
     let mut parsed_search = parse_search_cfg_with_defaults(sub_args, search_defaults);
     if let Some(ref p) = parsed_search.mps_prior_path {
         retaim_search::mps_prior::validate_mps_prior_path(p).unwrap_or_else(|e| {
+            eprintln!("[RetaimAI stdio-bot] {e}");
+            std::process::exit(1);
+        });
+    } else if parsed_search.mps_prior_weight > 0.0 {
+        retaim_search::mps_prior::validate_default_mps_prior().unwrap_or_else(|e| {
             eprintln!("[RetaimAI stdio-bot] {e}");
             std::process::exit(1);
         });

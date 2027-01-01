@@ -2067,6 +2067,25 @@ def _warn_dead_focus_ratio(cfg: TrainConfig) -> str | None:
     return None
 
 
+def _warn_dead_mix_random(cfg: TrainConfig) -> str | None:
+    """Return a warning message if `--mix-random` or `--focus-decks` conflicts with `v9_curriculum=True`."""
+    if not cfg.v9_curriculum:
+        return None
+    warnings: list[str] = []
+    if cfg.mix_random > 0.0:
+        warnings.append(
+            f"[warn] --mix-random={cfg.mix_random} is ignored when v9_curriculum=True "
+            "(spawn_match_v9 uses v9_slice_probs and does not sample mix_random)."
+        )
+    if cfg.focus_decks_path is not None:
+        warnings.append(
+            f"[warn] --focus-decks={cfg.focus_decks_path} is paired with v9_curriculum=True "
+            "(drawn only in Slice 3 with prob v9_slice_probs[3]="
+            f"{cfg.v9_slice_probs[3]:.3f}; pass --no-v9-curriculum to use --focus-ratio={cfg.focus_ratio})."
+        )
+    return "\n".join(warnings) if warnings else None
+
+
 def _fp8_module_filter(mod: nn.Module, fqn: str, use_relu_sq: bool) -> bool:
     """Filter eligible Linear layers for torchao Float8 training (exempting ReLU^2 FFN down-proj)."""
     if not isinstance(mod, nn.Linear) or not fqn.startswith("blocks."):
@@ -3732,6 +3751,9 @@ def run_training(cfg: TrainConfig) -> None:
         dead_fr_warn = _warn_dead_focus_ratio(cfg)
         if dead_fr_warn is not None:
             print(dead_fr_warn)
+        dead_mr_warn = _warn_dead_mix_random(cfg)
+        if dead_mr_warn is not None:
+            print(dead_mr_warn)
         sharp_spec = (
             str(_resolve_deck_toml_path(cfg.sharp_decks_path)) if cfg.sharp_decks_path is not None else None
         )

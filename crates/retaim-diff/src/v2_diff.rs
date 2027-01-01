@@ -51,7 +51,9 @@ fn parse_insufficient_dice(s: &str) -> InsufficientDiceBehavior {
 fn dice_pool_from_json(arr: &[Value]) -> DicePoolV2 {
     let mut pool = DicePoolV2::EMPTY;
     for v in arr {
-        if let Some(n) = v.as_u64() {
+        if let Some(n) = v.as_u64()
+            && (1..=8).contains(&n)
+        {
             pool.add_uncapped(DiceKind::from_u8(n as u8), 1);
         }
     }

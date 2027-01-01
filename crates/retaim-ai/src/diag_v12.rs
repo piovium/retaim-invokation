@@ -13,7 +13,7 @@ use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action};
 use retaim_core::deck_pool::{
     DeckPool, card_max_copies, card_required_char_tag, card_required_element,
-    is_obtainable_action_card, talent_required_char_id,
+    is_obtainable_action_card, talent_required_char_id, verify_deck_parts,
 };
 use retaim_core::rng::MinStdRng;
 use retaim_core::v2::defs::RegistryV2;
@@ -21,13 +21,14 @@ use retaim_core::v2::events::{PlayTargetMode, SkillRef};
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::resolver::{DeferredStep, PendingRequestCtx};
 use retaim_core::v2::state::{DicePoolV2, GameConfigV2, WaitingV2};
-use retaim_core::v2::types::{DiceKind, tag_bit};
+use retaim_core::v2::types::{AreaKind, DiceKind, EntityArea, EntityKind, Uid, tag_bit};
 use retaim_search::evaluator::{
     LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, ROOT_BELIEF_STRIDE, SearchEvaluator,
 };
 use retaim_search::opp_card_prior::{LegalCardSlot, OppDeckPosterior};
 use retaim_search::search_nn::{
-    BeliefSearchConfig, belief_puct_search_blind_detailed_with_eval, find_forced_lethal_line,
+    BeliefSearchConfig, OppDeckEvidence, belief_puct_search_blind_detailed_with_eval,
+    find_forced_lethal_line,
 };
 use serde_json::json;
 
@@ -170,12 +171,160 @@ fn make_action_state(reg: &RegistryV2, pool: &DeckPool, idx: usize, seed: u64) -
     g
 }
 
+fn is_adaptive_stop(stop_reason: &str) -> bool {
+    stop_reason.starts_with("early_") || stop_reason == "voi_probe_commit"
+}
+
+fn mutate_hidden_opp_hand_and_dice(g: &mut GameV2, opp: usize) {
+    let p_opp = &mut g.state.players[opp];
+    if p_opp.pile.len() >= 2 {
+        p_opp.pile.as_mut_slice().swap(0, 1);
+    }
+    if !p_opp.hands.is_empty() && !p_opp.pile.is_empty() {
+        let mut hand_idx = None;
+        for (si, hc) in p_opp.hands.as_slice().iter().enumerate() {
+            if !p_opp
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|a| a.host_uid == hc.uid)
+            {
+                hand_idx = Some(si);
+                break;
+            }
+        }
+        let mut pile_idx = None;
+        for (pi, pc) in p_opp.pile.as_slice().iter().enumerate() {
+            if !p_opp
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|a| a.host_uid == pc.uid)
+            {
+                pile_idx = Some(pi);
+                break;
+            }
+        }
+        if let (Some(hi), Some(pi)) = (hand_idx, pile_idx) {
+            let h_def = p_opp.hands.as_slice()[hi].def_idx;
+            let p_def = p_opp.pile.as_slice()[pi].def_idx;
+            if h_def != p_def {
+                p_opp.hands.as_mut_slice()[hi].def_idx = p_def;
+                p_opp.pile.as_mut_slice()[pi].def_idx = h_def;
+            } else if p_opp.pile.len() >= 2 {
+                let alt_pi = (pi + 1) % p_opp.pile.len();
+                let alt_def = p_opp.pile.as_slice()[alt_pi].def_idx;
+                p_opp.hands.as_mut_slice()[hi].def_idx = alt_def;
+                p_opp.pile.as_mut_slice()[alt_pi].def_idx = h_def;
+            }
+        }
+    }
+    // Shift opp dice lanes cyclically while keeping `total()` strictly invariant.
+    let mut counts = [0u8; 8];
+    for (lane, slot) in counts.iter_mut().enumerate() {
+        *slot = p_opp.dice.count_lane(lane);
+    }
+    let mut permuted = DicePoolV2::EMPTY;
+    for lane in 0..8 {
+        let src = (lane + 3) % 8;
+        let dk = if lane == 0 {
+            DiceKind::OmniOrAligned
+        } else {
+            DiceKind::from_u8(lane as u8)
+        };
+        if counts[src] > 0 {
+            permuted.add(dk, counts[src]);
+        }
+    }
+    p_opp.dice = permuted;
+}
+
+fn run_d4_slice<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    pool: &DeckPool,
+    eval: &E,
+    n_states: usize,
+    worlds: usize,
+    sims: usize,
+) -> (SliceResult, usize) {
+    let mut passed = 0usize;
+    let mut sims_total = 0usize;
+    let mut adaptive_stops = 0usize;
+    for i in 0..n_states {
+        let g = make_action_state(reg, pool, i, 4000 + i as u64);
+        let cfg = BeliefSearchConfig {
+            num_worlds: worlds,
+            sims_per_world: sims,
+            max_considered_actions: 8,
+            adaptive_budget: true,
+            disable_def_guard: true,
+            max_lethal_depth: 0,
+            ..BeliefSearchConfig::default()
+        };
+        let d1 = belief_puct_search_blind_detailed_with_eval(
+            reg,
+            &g,
+            eval,
+            cfg.clone(),
+            40_000 + i as u32,
+            None,
+            None,
+            None,
+        );
+        let d2 = belief_puct_search_blind_detailed_with_eval(
+            reg,
+            &g,
+            eval,
+            cfg,
+            40_000 + i as u32,
+            None,
+            None,
+            None,
+        );
+        sims_total += d1.sims_used;
+        if is_adaptive_stop(d1.stats.stop_reason) {
+            adaptive_stops += 1;
+        }
+        if d1.best_q.is_finite()
+            && d1.root_v_pub.is_finite()
+            && d1.sims_used > 0
+            && d1.action_idx == d2.action_idx
+            && (d1.best_q - d2.best_q).abs() < 1e-6
+        {
+            passed += 1;
+        }
+    }
+    let sr = SliceResult {
+        slice: "D4",
+        title: "Adaptive LCB & determinism",
+        total: n_states,
+        passed,
+        metric: format!(
+            "{passed}/{n_states} det, adaptive_stops={adaptive_stops}, mean_sims={:.1}",
+            sims_total as f64 / (n_states.max(1) as f64)
+        ),
+        hard_ok: passed == n_states && sims_total > 0,
+    };
+    (sr, adaptive_stops)
+}
+
 fn run_diag_suite<E: SearchEvaluator + ?Sized>(
     reg: &RegistryV2,
     eval: &E,
     worlds: usize,
     sims: usize,
     ckpt_label: Option<String>,
+) -> DiagReport {
+    run_diag_suite_with_d4(reg, eval, worlds, sims, ckpt_label, None)
+}
+
+fn run_diag_suite_with_d4<E: SearchEvaluator + ?Sized>(
+    reg: &RegistryV2,
+    eval: &E,
+    worlds: usize,
+    sims: usize,
+    ckpt_label: Option<String>,
+    d4_override: Option<(usize, usize, usize)>,
 ) -> DiagReport {
     let t0 = Instant::now();
     let pool = load_diag_decks(reg);
@@ -219,9 +368,11 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         let mut opp_unseen = 0u32;
         let mut guard_checked = 0u32;
         let mut vetoed_total = 0u32;
+        let mut survived_total = 0usize;
         for i in 0..32usize {
             let mut g = make_action_state(reg, &pool, i, 2000 + i as u64);
-            // Set observer active HP=1 (bench dead) and give opponent full omni/energy for real lethal pressure.
+            // Sole survivor at HP=1 vs 8 Omni + full-energy opp: keeps def_guard active and
+            // reliably triggers OppLethal vetoes on actions handing the turn to opp.
             for c in &mut g.state.players[0].characters {
                 c.hp = 0;
                 c.alive = false;
@@ -229,10 +380,17 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             g.state.players[0].characters[0].hp = 1;
             g.state.players[0].characters[0].alive = true;
             g.state.players[0].active_char_uid = g.state.players[0].characters[0].uid;
+            let mut me_omni = DicePoolV2::EMPTY;
+            me_omni.add(DiceKind::OmniOrAligned, 2);
+            g.state.players[0].dice = me_omni;
             let mut opp_omni = DicePoolV2::EMPTY;
             opp_omni.add(DiceKind::OmniOrAligned, 8);
             g.state.players[1].dice = opp_omni;
             g.state.players[1].characters[0].energy = g.state.players[1].characters[0].max_energy;
+            let opp_ev = OppDeckEvidence {
+                min_known_dice: [8, 0, 0, 0, 0, 0, 0, 0],
+                ..OppDeckEvidence::default()
+            };
             let dec = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
@@ -246,14 +404,26 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                 20_000 + i as u32,
                 None,
                 None,
-                None,
+                Some(&opp_ev),
             );
             opp_unseen += dec.stats.opp_unseen_appended;
             guard_checked += u32::from(dec.stats.def_guard_checked);
             vetoed_total += u32::from(dec.stats.def_vetoed_cnt);
-            if dec.action_idx < ACTION_SPACE_SIZE
-                && (g.legal_action_bits(reg) & (1u128 << dec.action_idx)) != 0
-            {
+            let legal = dec.action_idx < ACTION_SPACE_SIZE
+                && (g.legal_action_bits(reg) & (1u128 << dec.action_idx)) != 0;
+            let survived = if legal {
+                let mut sim = g;
+                if let Some(act) = Action::from_index(dec.action_idx, false) {
+                    sim.step_rl_sub(reg, act, dec.sub_target);
+                }
+                !(sim.state.is_terminal() && sim.state.winner == 1)
+            } else {
+                false
+            };
+            if survived {
+                survived_total += 1;
+            }
+            if legal && survived {
                 passed += 1;
             }
         }
@@ -262,8 +432,14 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             title: "Opp-lethal guard & legality",
             total: 32,
             passed,
-            metric: format!("opp_unseen={opp_unseen}, chk={guard_checked}, veto={vetoed_total}"),
-            hard_ok: passed == 32 && opp_unseen == 0 && guard_checked > 0,
+            metric: format!(
+                "opp_unseen={opp_unseen}, chk={guard_checked}, veto={vetoed_total}, surv={survived_total}/32"
+            ),
+            hard_ok: passed == 32
+                && opp_unseen == 0
+                && guard_checked > 0
+                && vetoed_total > 0
+                && survived_total == 32,
         });
     }
 
@@ -284,6 +460,24 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         assert_eq!(found, 5, "diag-v12 D3: need 5 obtainable action cards");
         for i in 0..32usize {
             let mut g = make_action_state(reg, &pool, i, 3000 + i as u64);
+            let ch0 = &g.state.players[0].characters[0];
+            let skill_idx = reg.characters[ch0.def_idx as usize].declared_skills[0];
+            let skill_kind = reg.skills[skill_idx as usize].skill_kind;
+            let via = SkillRef {
+                caller_uid: ch0.uid,
+                caller_area: EntityArea {
+                    who: 0,
+                    kind: AreaKind::Characters,
+                    host_uid: Uid::NONE,
+                },
+                caller_def_idx: ch0.def_idx,
+                skill_idx,
+                owner_kind: EntityKind::Character,
+                skill_kind,
+                request_by_caller_uid: Uid::NONE,
+                request_by_caller_def: 0,
+                request_by_owner_kind: EntityKind::Character,
+            };
             g.stack
                 .push_deferred(DeferredStep::FinishActionTurn { fast: true });
             if i % 2 == 0 {
@@ -293,7 +487,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                     candidates: cands,
                     kind: 1,
                     target_mode: PlayTargetMode::SkipIfRequired,
-                    via: SkillRef::default(),
+                    via,
                 });
                 g.state.waiting = WaitingV2::SelectCard {
                     who: 0,
@@ -302,10 +496,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                     kind: 1,
                 };
             } else {
-                g.stack.pending_request = Some(PendingRequestCtx::SelectOption {
-                    who: 0,
-                    via: SkillRef::default(),
-                });
+                g.stack.pending_request = Some(PendingRequestCtx::SelectOption { who: 0, via });
                 g.state.waiting = WaitingV2::SelectOption { who: 0, count: 5 };
             }
             let dec = belief_puct_search_blind_detailed_with_eval(
@@ -325,7 +516,12 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                 None,
                 None,
             );
-            if dec.top_len >= 5 && dec.stats.ood_penalized_cnt == 0 {
+            let visited_5 = dec.top_candidates[..dec.top_len]
+                .iter()
+                .filter(|c| c.visits > 0)
+                .count()
+                >= 5;
+            if visited_5 && dec.stats.ood_penalized_cnt == 0 {
                 passed += 1;
             }
         }
@@ -334,64 +530,17 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             title: "SelectCard/Option no-prune",
             total: 32,
             passed,
-            metric: format!("{passed}/32 full-5 no-ood"),
+            metric: format!("{passed}/32 visited-5 no-ood"),
             hard_ok: passed == 32,
         });
     }
 
-    // D4: High-variance attribution & adaptive-budget CRN determinism (32 states).
+    // D4: High-variance attribution & adaptive-budget CRN determinism (32 states; CLI budget >= 512).
     {
-        let mut passed = 0usize;
-        let mut sims_total = 0usize;
-        for i in 0..32usize {
-            let g = make_action_state(reg, &pool, i, 4000 + i as u64);
-            let cfg = BeliefSearchConfig {
-                num_worlds: worlds.min(8),
-                sims_per_world: sims.min(16),
-                max_considered_actions: 8,
-                adaptive_budget: true,
-                disable_def_guard: true,
-                max_lethal_depth: 0,
-                ..BeliefSearchConfig::default()
-            };
-            let d1 = belief_puct_search_blind_detailed_with_eval(
-                reg,
-                &g,
-                eval,
-                cfg.clone(),
-                40_000 + i as u32,
-                None,
-                None,
-                None,
-            );
-            let d2 = belief_puct_search_blind_detailed_with_eval(
-                reg,
-                &g,
-                eval,
-                cfg,
-                40_000 + i as u32,
-                None,
-                None,
-                None,
-            );
-            sims_total += d1.sims_used;
-            if d1.best_q.is_finite()
-                && d1.root_v_pub.is_finite()
-                && d1.sims_used > 0
-                && d1.action_idx == d2.action_idx
-                && (d1.best_q - d2.best_q).abs() < 1e-6
-            {
-                passed += 1;
-            }
-        }
-        slices.push(SliceResult {
-            slice: "D4",
-            title: "Adaptive LCB & determinism",
-            total: 32,
-            passed,
-            metric: format!("{passed}/32 det, mean_sims={:.1}", sims_total as f64 / 32.0),
-            hard_ok: passed == 32 && sims_total > 0,
-        });
+        let (d4_states, d4_worlds, d4_sims) =
+            d4_override.unwrap_or((32, worlds.max(8), sims.max(64)));
+        let (sr, _) = run_d4_slice(reg, &pool, eval, d4_states, d4_worlds, d4_sims);
+        slices.push(sr);
     }
 
     // D5: Surprise tech-card Dirichlet floor legality & positive off-template delta vs floor=0 (32 states).
@@ -402,12 +551,12 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         let mut copy_violations = 0usize;
         for i in 0..32usize {
             let d = &pool.decks[i % pool.decks.len()];
-            let mut team_tags = 0u128;
+            let mut char_tags = [0u128; 3];
             let mut elem_counts: HashMap<u8, usize> = HashMap::new();
-            for &cid in &d.characters {
+            for (slot, &cid) in d.characters.iter().enumerate() {
                 if let Some(ci) = reg.find_char(cid) {
                     let t = reg.characters[ci as usize].tags;
-                    team_tags |= t;
+                    char_tags[slot] = t;
                     let e = tag_bit::element_from_tags(t) as u8;
                     if (1..=7).contains(&e) {
                         *elem_counts.entry(e).or_insert(0) += 1;
@@ -425,7 +574,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                     continue;
                 }
                 if let Some((req_tag, _)) = card_required_char_tag(ed.official_id)
-                    && (team_tags & req_tag) == 0
+                    && char_tags.iter().filter(|&&ct| (ct & req_tag) != 0).count() < 2
                 {
                     continue;
                 }
@@ -471,7 +620,12 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             );
             let mut counts: HashMap<u32, usize> = HashMap::new();
             let mut legs = 0usize;
-            let mut ok = sf.len() == 30;
+            let mut ok = sf.len() == 30
+                && verify_deck_parts(reg, &d.characters, &sf).is_ok()
+                && verify_deck_parts(reg, &d.characters, &sz).is_ok();
+            if !ok {
+                copy_violations += 1;
+            }
             for &oid in &sf {
                 if let Some(di) = reg.find_entity(oid) {
                     let ed = &reg.entities[di as usize];
@@ -529,9 +683,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
         for i in 0..32usize {
             let g = make_action_state(reg, &pool, i, 6000 + i as u64);
             let mut g_alt = g;
-            if g_alt.state.players[1].pile.len() >= 2 {
-                g_alt.state.players[1].pile.as_mut_slice().swap(0, 1);
-            }
+            mutate_hidden_opp_hand_and_dice(&mut g_alt, 1);
             let d_base = belief_puct_search_blind_detailed_with_eval(
                 reg,
                 &g,
@@ -584,7 +736,8 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             depth_base += u32::from(d_base.stats.max_depth);
             depth_merge += u32::from(d_merge.stats.max_depth);
             let leak_free = d_merge.action_idx == d_alt.action_idx
-                && (d_merge.root_v_pub - d_alt.root_v_pub).abs() < 1e-6;
+                && (d_merge.root_v_pub - d_alt.root_v_pub).abs() < 1e-6
+                && (d_merge.best_q - d_alt.best_q).abs() < 1e-6;
             if d_merge.stats.opp_unseen_appended == 0 && leak_free {
                 passed += 1;
             }
@@ -701,6 +854,7 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
     {
         let mut passed = 0usize;
         let mut leak_count = 0usize;
+        let mut mulligan_searched = 0usize;
         for i in 0..26usize {
             let d0 = &pool.decks[i % pool.decks.len()];
             let d1 = &pool.decks[(i * 3 + 1) % pool.decks.len()];
@@ -730,21 +884,27 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
                     None,
                     None,
                 );
-                if dec.action_idx < ACTION_SPACE_SIZE
-                    && (g.legal_action_bits(reg) & (1u128 << dec.action_idx)) != 0
-                {
+                let visited_cands = dec.top_candidates[..dec.top_len]
+                    .iter()
+                    .filter(|c| c.visits > 0)
+                    .count();
+                let legal = dec.action_idx < ACTION_SPACE_SIZE
+                    && (g.legal_action_bits(reg) & (1u128 << dec.action_idx)) != 0;
+                let searched = dec.sims_used > 0 && visited_cands >= 2;
+                if searched {
+                    mulligan_searched += 1;
+                }
+                if legal && (searched || dec.stats.stop_reason == "single_cand") {
                     passed += 1;
                 }
             } else {
-                // Advance to Seat 1 `InitActives` and mutate Seat 0's hidden opening lead/hand/pile.
+                // Advance to Seat 1 `InitActives` and mutate Seat 0's hidden opening lead/hand/pile/dice.
                 g.step_rl(reg, Action::SwitchHands(0));
                 g.step_rl(reg, Action::SwitchHands(0));
                 let mut g_alt = g;
                 g.step_rl(reg, Action::ChooseActive(0));
                 g_alt.step_rl(reg, Action::ChooseActive(2));
-                if g_alt.state.players[0].pile.len() >= 2 {
-                    g_alt.state.players[0].pile.as_mut_slice().swap(0, 1);
-                }
+                mutate_hidden_opp_hand_and_dice(&mut g_alt, 0);
                 let scfg = BeliefSearchConfig {
                     num_worlds: worlds.min(4),
                     sims_per_world: sims.min(8),
@@ -787,8 +947,8 @@ fn run_diag_suite<E: SearchEvaluator + ?Sized>(
             title: "Mulligan & InitActives 0-leak",
             total: 26,
             passed,
-            metric: format!("leaks={leak_count}"),
-            hard_ok: passed == 26 && leak_count == 0,
+            metric: format!("leaks={leak_count}, mull_searched={mulligan_searched}/13"),
+            hard_ok: passed == 26 && leak_count == 0 && mulligan_searched >= 10,
         });
     }
 
@@ -896,9 +1056,119 @@ pub fn run_diag_v12_cli(args: &[String]) {
 mod tests {
     use super::*;
 
+    /// Peaked/skewed deterministic state-sensitive evaluator (`[0, -8, -8, -8, -8, ...]`)
+    /// so broken D3 pruning/OOD, D4 adaptive early stopping, or D8 hidden-info leaks fail loudly.
+    struct SkewedStateEval;
+
+    impl SkewedStateEval {
+        fn write_skewed_log_probs(dst: &mut [f32], mask: &[f32]) {
+            let mut logits = [f32::NEG_INFINITY; ACTION_SPACE_SIZE];
+            let mut rank = 0usize;
+            for (a, &m) in mask.iter().enumerate().take(ACTION_SPACE_SIZE) {
+                if m > 0.5 {
+                    logits[a] = if rank == 0 { 0.0 } else { -8.0 };
+                    rank += 1;
+                }
+            }
+            let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let sum_e: f32 = logits
+                .iter()
+                .filter(|x| x.is_finite())
+                .map(|x| (x - max_l).exp())
+                .sum::<f32>()
+                .max(1e-12);
+            let lse = max_l + sum_e.ln();
+            for (a, slot) in dst.iter_mut().enumerate().take(ACTION_SPACE_SIZE) {
+                *slot = if logits[a].is_finite() {
+                    logits[a] - lse
+                } else {
+                    -1e9
+                };
+            }
+        }
+
+        fn state_value(obs: &[f32], tok: &[i32]) -> f32 {
+            let mut acc = 0.0f32;
+            for (i, &x) in obs.iter().take(256).enumerate() {
+                if x.is_finite() {
+                    acc += x * ((i % 7) as f32 + 1.0) * 0.017;
+                }
+            }
+            for (i, &t) in tok.iter().take(32).enumerate() {
+                acc += (t as f32) * ((i % 5) as f32 + 1.0) * 0.0003;
+            }
+            (acc.sin() * 0.85).clamp(-0.95, 0.95)
+        }
+    }
+
+    impl SearchEvaluator for SkewedStateEval {
+        fn eval_root_with_belief(
+            &self,
+            obs: &[f32],
+            tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; ROOT_BELIEF_STRIDE];
+            Self::write_skewed_log_probs(&mut out[..ACTION_SPACE_SIZE], mask);
+            out[ACTION_SPACE_SIZE] = Self::state_value(obs, tok);
+            out
+        }
+
+        fn eval_leaves(
+            &self,
+            obs: &[f32],
+            tok: &[i32],
+            _eq: &[i32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_STRIDE];
+            let obs_s = obs.len() / bsz.max(1);
+            let tok_s = tok.len() / bsz.max(1);
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let base = b * LEAVES_STRIDE;
+                Self::write_skewed_log_probs(&mut out[base..base + ACTION_SPACE_SIZE], row);
+                out[base + ACTION_SPACE_SIZE] = Self::state_value(
+                    &obs[b * obs_s..(b + 1) * obs_s],
+                    &tok[b * tok_s..(b + 1) * tok_s],
+                );
+            }
+            out
+        }
+
+        fn eval_leaves_with_oracle(
+            &self,
+            obs: &[f32],
+            tok: &[i32],
+            _eq: &[i32],
+            _priv_v: &[f32],
+            mask: &[f32],
+            bsz: usize,
+        ) -> Vec<f32> {
+            let mut out = vec![0.0f32; bsz * LEAVES_ORACLE_STRIDE];
+            let obs_s = obs.len() / bsz.max(1);
+            let tok_s = tok.len() / bsz.max(1);
+            for b in 0..bsz {
+                let row = &mask[b * ACTION_SPACE_SIZE..(b + 1) * ACTION_SPACE_SIZE];
+                let base = b * LEAVES_ORACLE_STRIDE;
+                Self::write_skewed_log_probs(&mut out[base..base + ACTION_SPACE_SIZE], row);
+                let v = Self::state_value(
+                    &obs[b * obs_s..(b + 1) * obs_s],
+                    &tok[b * tok_s..(b + 1) * tok_s],
+                );
+                out[base + ACTION_SPACE_SIZE] = v;
+                out[base + ACTION_SPACE_SIZE + 1] = v;
+            }
+            out
+        }
+    }
+
     #[test]
     fn diag_v12_uniform_250_states_passes_hard_invariants() {
-        let report = run_diag_suite(&REGISTRY_V2, &UniformDiagEval, 4, 8, None);
+        let report =
+            run_diag_suite_with_d4(&REGISTRY_V2, &UniformDiagEval, 4, 8, None, Some((32, 4, 8)));
         assert_eq!(report.total_states, 250);
         for s in &report.slices {
             assert!(
@@ -908,5 +1178,44 @@ mod tests {
             );
         }
         assert!(report.all_hard_ok);
+    }
+
+    #[test]
+    fn diag_v12_skewed_eval_checks_d3_d4_budget512_and_d8() {
+        let reg = &REGISTRY_V2;
+        let pool = load_diag_decks(reg);
+
+        // Fast 4-state budget=512 D4 check asserting adaptive_stops > 0 + CRN determinism.
+        let (d4_sr, adaptive_stops) = run_d4_slice(reg, &pool, &SkewedStateEval, 4, 8, 64);
+        assert!(
+            d4_sr.hard_ok,
+            "D4 skewed budget=512 failed: {}",
+            d4_sr.metric
+        );
+        assert!(
+            adaptive_stops > 0,
+            "expected adaptive_stops > 0 at budget=512 with SkewedStateEval, got {d4_sr:?}"
+        );
+
+        // Verify D3 peaked pruning/OOD and D6/D8 state-sensitive zero-leak invariants strictly.
+        // Note: under extreme `[0, -8, ...]` skew, D8 Half 1 (Mulligan) legitimately hits
+        // `single_cand` (0 sims); Full 26/26 D8 breadth+0-leak is verified by the uniform suite.
+        let report = run_diag_suite_with_d4(reg, &SkewedStateEval, 4, 8, None, Some((4, 4, 8)));
+        for name in ["D3", "D6"] {
+            let s = report.slices.iter().find(|s| s.slice == name).unwrap();
+            assert!(
+                s.hard_ok,
+                "skewed slice {} failed: {}/{} ({})",
+                s.slice, s.passed, s.total, s.metric
+            );
+        }
+        let d8 = report.slices.iter().find(|s| s.slice == "D8").unwrap();
+        assert!(
+            d8.passed >= 13 && d8.metric.starts_with("leaks=0"),
+            "skewed slice D8 zero-leak half failed: {}/{} ({})",
+            d8.passed,
+            d8.total,
+            d8.metric
+        );
     }
 }

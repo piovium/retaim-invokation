@@ -27,7 +27,7 @@ pub(crate) const COVERAGE_MIN_SHARE: f64 = 0.005;
 
 const PLAYER_TRIO_CAP: f64 = 6.0;
 const EB_PRIOR_GAMES: f64 = 8.0;
-const MAX_DECKS_PER_TRIO_OVERLAY: usize = 3;
+const MAX_DECKS_PER_TRIO_OVERLAY: usize = 6;
 const OVERLAY_TRIO_MIN_W: f64 = 0.5;
 const OVERLAY_TRIO_MAX_W: f64 = 25.0;
 const OVERLAY_TRIO_EXP: f64 = 0.65;
@@ -50,6 +50,8 @@ struct CleanMatch {
     room_id: Option<i64>,
     /// In-memory-only `game_log` basename without `.json` (unique join key across server restarts).
     game_log_stem: Option<String>,
+    /// Optional KOTH deck source (`seed`, `stolen`, `forge`, etc.) for `deck_source_wr_gap` fallback.
+    deck_source: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +106,9 @@ struct LiveHealthStats {
     so_p3_budget_util_n: u64,
     carryover_seen: u64,
     carryover_hits: u64,
+    policy_fallback_count: u64,
+    mask_drift_total: u64,
+    opp_unseen_appended_total: u64,
     deck_source_wl: BTreeMap<String, (u64, u64)>, // (wins, total)
 }
 
@@ -288,6 +293,11 @@ fn parse_clean_match(v: &Value) -> Result<CleanMatch, &'static str> {
         .and_then(|s| s.to_str())
         .map(|s| s.trim_end_matches(".json").to_string())
         .filter(|s| !s.is_empty());
+    let deck_source = v
+        .get("deck_source")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Ok(CleanMatch {
         chars,
         cards,
@@ -298,6 +308,7 @@ fn parse_clean_match(v: &Value) -> Result<CleanMatch, &'static str> {
         player_key: extract_player_key(v),
         room_id: v.get("room_id").and_then(Value::as_i64),
         game_log_stem,
+        deck_source,
     })
 }
 
@@ -329,11 +340,13 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
 fn build_overlay_and_hotlist(
     matches: &[CleanMatch],
     pilot_matches: &[PilotMatch],
+    max_decks_per_trio_overlay: usize,
 ) -> (String, String, usize, usize, f64) {
     let mut trios: BTreeMap<[u32; 3], TrioAgg> = BTreeMap::new();
+    let max_per_trio = max_decks_per_trio_overlay.max(1);
 
-    // Aggregate per-player opponent tallies (all matches) and pick up to 3 unique canonical lists
-    // in LIFO (newest-first) order.
+    // Aggregate per-player opponent tallies (all matches) and pick up to `max_per_trio` unique
+    // canonical lists in LIFO (newest-first) order.
     for m in matches.iter().rev() {
         let agg = trios.entry(m.trio_key).or_default();
         let pt = agg.opp_by_player.entry(m.player_key.clone()).or_default();
@@ -345,9 +358,7 @@ fn build_overlay_and_hotlist(
         agg.sum_round += u64::from(m.final_round);
         let mut sorted = m.cards;
         sorted.sort_unstable();
-        if agg.opp_decks_lifo.len() < MAX_DECKS_PER_TRIO_OVERLAY
-            && agg.seen_opp_cards.insert(sorted)
-        {
+        if agg.opp_decks_lifo.len() < max_per_trio && agg.seen_opp_cards.insert(sorted) {
             agg.opp_decks_lifo
                 .push((m.share_code.clone(), m.chars, m.cards));
         }
@@ -521,6 +532,7 @@ fn scan_think_logs(
     matches_dir: &Path,
     stem_to_player: &HashMap<String, String>,
     room_to_player: &HashMap<i64, String>,
+    stem_to_deck_source: &HashMap<String, String>,
 ) -> ThinkScanResult {
     let mut card_dv: HashMap<u32, CardMarkout> = HashMap::new();
     let mut tag_sharp: BTreeMap<String, TagSharpness> = BTreeMap::new();
@@ -554,6 +566,10 @@ fn scan_think_logs(
         let mut file_end: Option<(bool, u64, u64, Option<i64>)> = None;
         let mut file_search_budget: Option<u64> = None;
         let mut file_deck_source: Option<String> = None;
+        let mut file_policy_fallback: u64 = 0;
+        let mut file_mask_drift: u64 = 0;
+        let mut file_opp_unseen_end: Option<u64> = None;
+        let mut file_opp_unseen_turns: u64 = 0;
 
         for line in raw.lines() {
             let t = line.trim();
@@ -612,6 +628,12 @@ fn scan_think_logs(
                 continue;
             }
             if rec_type == "match_end" {
+                if let Some(md) = v.get("mask_drift_count").and_then(Value::as_u64) {
+                    file_mask_drift = file_mask_drift.max(md);
+                }
+                if let Some(ou) = v.get("opp_unseen_appended").and_then(Value::as_u64) {
+                    file_opp_unseen_end = Some(ou);
+                }
                 let final_round = v.get("final_round").and_then(Value::as_u64).unwrap_or(0);
                 let rpc_count = v.get("rpc_count").and_then(Value::as_u64).unwrap_or(0);
                 let bot_won = match v.get("outcome").and_then(Value::as_str) {
@@ -640,35 +662,43 @@ fn scan_think_logs(
             }
             let mode = v.get("mode").and_then(Value::as_str).unwrap_or("");
             let phase = v.get("phase").and_then(Value::as_u64).unwrap_or(0);
-            if mode == "so_ismcts" && phase == 3 {
-                if !file_legacy {
-                    health.so_p3_searches = health.so_p3_searches.saturating_add(1);
-                    if let Some(sims) = v
-                        .get("sims_used")
-                        .or_else(|| v.get("sims"))
-                        .and_then(Value::as_u64)
-                    {
-                        if sims == 0 {
-                            health.so_p3_zero_sims = health.so_p3_zero_sims.saturating_add(1);
-                        }
-                        if let Some(budget) = file_search_budget {
-                            health.so_p3_budget_util_sum +=
-                                ((sims as f64) / (budget.max(1) as f64)).clamp(0.0, 1.0);
-                            health.so_p3_budget_util_n =
-                                health.so_p3_budget_util_n.saturating_add(1);
-                        }
+            if mode == "policy_fallback" && !file_legacy {
+                file_policy_fallback = file_policy_fallback.saturating_add(1);
+            }
+            if !file_legacy
+                && let Some(ou) = v
+                    .get("search_stats")
+                    .and_then(|s| s.get("opp_unseen_appended"))
+                    .and_then(Value::as_u64)
+            {
+                file_opp_unseen_turns = file_opp_unseen_turns.saturating_add(ou);
+            }
+            if mode == "so_ismcts" && phase == 3 && !file_legacy {
+                health.so_p3_searches = health.so_p3_searches.saturating_add(1);
+                if let Some(sims) = v
+                    .get("sims_used")
+                    .or_else(|| v.get("sims"))
+                    .and_then(Value::as_u64)
+                {
+                    if sims == 0 {
+                        health.so_p3_zero_sims = health.so_p3_zero_sims.saturating_add(1);
                     }
-                    // Tolerate legacy logs without `search_stats` / `carryover_hit`.
-                    if let Some(hit) = v
-                        .get("search_stats")
-                        .and_then(|s| s.get("carryover_hit"))
-                        .or_else(|| v.get("carryover_hit"))
-                        .and_then(Value::as_bool)
-                    {
-                        health.carryover_seen = health.carryover_seen.saturating_add(1);
-                        if hit {
-                            health.carryover_hits = health.carryover_hits.saturating_add(1);
-                        }
+                    if let Some(budget) = file_search_budget {
+                        health.so_p3_budget_util_sum +=
+                            ((sims as f64) / (budget.max(1) as f64)).clamp(0.0, 1.0);
+                        health.so_p3_budget_util_n = health.so_p3_budget_util_n.saturating_add(1);
+                    }
+                }
+                // Tolerate legacy logs without `search_stats` / `carryover_hit`.
+                if let Some(hit) = v
+                    .get("search_stats")
+                    .and_then(|s| s.get("carryover_hit"))
+                    .or_else(|| v.get("carryover_hit"))
+                    .and_then(Value::as_bool)
+                {
+                    health.carryover_seen = health.carryover_seen.saturating_add(1);
+                    if hit {
+                        health.carryover_hits = health.carryover_hits.saturating_add(1);
                     }
                 }
                 if let (Some(qv), Some(vp)) = (
@@ -682,7 +712,8 @@ fn scan_think_logs(
                 }
             }
             let round = v.get("round").and_then(Value::as_u64).unwrap_or(0);
-            if round >= 1
+            if !file_legacy
+                && round >= 1
                 && let (Some(prev_minus_curr), Some(arr)) = (
                     v.get("prev_v_minus_curr_v").and_then(Value::as_f64),
                     v.get("opp_newly_revealed_oids").and_then(Value::as_array),
@@ -702,6 +733,16 @@ fn scan_think_logs(
             }
         }
 
+        if !file_legacy {
+            health.policy_fallback_count = health
+                .policy_fallback_count
+                .saturating_add(file_policy_fallback);
+            health.mask_drift_total = health.mask_drift_total.saturating_add(file_mask_drift);
+            health.opp_unseen_appended_total = health
+                .opp_unseen_appended_total
+                .saturating_add(file_opp_unseen_end.unwrap_or(file_opp_unseen_turns));
+        }
+
         if let Some((bot_won, final_round, rpc_count, rid)) = file_end
             && final_round >= 2
             && rpc_count >= 6
@@ -709,17 +750,20 @@ fn scan_think_logs(
             if file_legacy {
                 dropped_legacy += 1;
             } else if let Some((chars, cards, share_code)) = file_deck {
-                if let Some(ds) = file_deck_source.as_deref() {
+                let file_stem = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n.trim_end_matches(".think.jsonl"));
+                let effective_deck_source = file_deck_source.as_deref().or_else(|| {
+                    file_stem.and_then(|s| stem_to_deck_source.get(s).map(String::as_str))
+                });
+                if let Some(ds) = effective_deck_source {
                     let entry = health.deck_source_wl.entry(ds.to_string()).or_default();
                     if bot_won {
                         entry.0 = entry.0.saturating_add(1);
                     }
                     entry.1 = entry.1.saturating_add(1);
                 }
-                let file_stem = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|n| n.trim_end_matches(".think.jsonl"));
                 let player_key = file_stem
                     .and_then(|s| stem_to_player.get(s))
                     .or_else(|| rid.and_then(|r| room_to_player.get(&r)))
@@ -812,6 +856,7 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
     let mut matches_dir = root.join("runs/matches");
     let mut overlay_out = root.join("runs/live_meta_overlay.toml");
     let mut hotlist_out = root.join("runs/v8_hotlist.toml");
+    let mut max_decks_per_trio_overlay = MAX_DECKS_PER_TRIO_OVERLAY;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -831,9 +876,22 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
                 i += 1;
                 hotlist_out = PathBuf::from(args.get(i).ok_or("--hotlist-out requires a path")?);
             }
+            "--max-decks-per-trio-overlay" => {
+                i += 1;
+                let raw_n = args
+                    .get(i)
+                    .ok_or("--max-decks-per-trio-overlay requires a positive integer")?;
+                let parsed = raw_n.parse::<usize>().map_err(|_| {
+                    format!("invalid --max-decks-per-trio-overlay value: `{raw_n}`")
+                })?;
+                if parsed == 0 {
+                    return Err("--max-decks-per-trio-overlay must be >= 1".to_string());
+                }
+                max_decks_per_trio_overlay = parsed;
+            }
             "-h" | "--help" => {
                 println!(
-                    "Usage: cargo xtask ingest-live [--stolen runs/stolen_decks.jsonl] [--matches-dir runs/matches] [--overlay-out runs/live_meta_overlay.toml] [--hotlist-out runs/v8_hotlist.toml]"
+                    "Usage: cargo xtask ingest-live [--stolen runs/stolen_decks.jsonl] [--matches-dir runs/matches] [--overlay-out runs/live_meta_overlay.toml] [--hotlist-out runs/v8_hotlist.toml] [--max-decks-per-trio-overlay 6]"
                 );
                 return Ok(());
             }
@@ -854,24 +912,16 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
         dropped_invalid,
     ) = ingest_stolen_text(&raw);
 
-    let mut stem_to_player: HashMap<String, String> = HashMap::new();
-    let mut room_to_player: HashMap<i64, String> = HashMap::new();
-    for m in &kept {
-        if let Some(stem) = m.game_log_stem.as_ref() {
-            stem_to_player
-                .entry(stem.clone())
-                .or_insert_with(|| m.player_key.clone());
-        }
-        if let Some(rid) = m.room_id {
-            room_to_player
-                .entry(rid)
-                .or_insert_with(|| m.player_key.clone());
-        }
-    }
-    let think = scan_think_logs(&matches_dir, &stem_to_player, &room_to_player);
+    let (stem_to_player, room_to_player, stem_to_deck_source) = build_stolen_join_maps(&kept);
+    let think = scan_think_logs(
+        &matches_dir,
+        &stem_to_player,
+        &room_to_player,
+        &stem_to_deck_source,
+    );
 
     let (overlay_toml, hotlist_toml, overlay_decks, hotlist_trios, mu_0) =
-        build_overlay_and_hotlist(&kept, &think.pilot_matches);
+        build_overlay_and_hotlist(&kept, &think.pilot_matches, max_decks_per_trio_overlay);
     write_atomic(&overlay_out, &overlay_toml)?;
     write_atomic(&hotlist_out, &hotlist_toml)?;
 
@@ -932,13 +982,59 @@ pub fn run_ingest_live(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     print_live_health_gate(&report.health);
-    for rel in ["decks/universal_v6.toml", "runs/live_meta_overlay.toml"] {
-        let p = root.join(rel);
-        if p.is_file() {
-            print_coverage_alarm(rel, &p, COVERAGE_MIN_SHARE);
-        }
+    let universal_path = root.join("decks/universal_v6.toml");
+    if universal_path.is_file() {
+        print_coverage_alarm(
+            "decks/universal_v6.toml",
+            &universal_path,
+            COVERAGE_MIN_SHARE,
+        );
+    }
+    if overlay_out.is_file() {
+        let label = overlay_out.to_string_lossy();
+        print_coverage_alarm(&label, &overlay_out, COVERAGE_MIN_SHARE);
     }
     Ok(())
+}
+
+fn build_stolen_join_maps(
+    kept: &[CleanMatch],
+) -> (
+    HashMap<String, String>,
+    HashMap<i64, String>,
+    HashMap<String, String>,
+) {
+    let mut stem_to_player: HashMap<String, String> = HashMap::new();
+    let mut room_to_player: HashMap<i64, String> = HashMap::new();
+    let mut stem_to_deck_source: HashMap<String, String> = HashMap::new();
+    for m in kept {
+        if let Some(stem) = m.game_log_stem.as_ref() {
+            stem_to_player
+                .entry(stem.clone())
+                .and_modify(|existing| {
+                    if existing != &m.player_key {
+                        *existing = "__anon__".to_string();
+                    }
+                })
+                .or_insert_with(|| m.player_key.clone());
+            if let Some(ds) = m.deck_source.as_ref() {
+                stem_to_deck_source
+                    .entry(stem.clone())
+                    .or_insert_with(|| ds.clone());
+            }
+        }
+        if let Some(rid) = m.room_id {
+            room_to_player
+                .entry(rid)
+                .and_modify(|existing| {
+                    if existing != &m.player_key {
+                        *existing = "__anon__".to_string();
+                    }
+                })
+                .or_insert_with(|| m.player_key.clone());
+        }
+    }
+    (stem_to_player, room_to_player, stem_to_deck_source)
 }
 
 #[derive(Debug, Default)]
@@ -1068,6 +1164,21 @@ fn format_live_health_gate_lines(h: &LiveHealthStats) -> Vec<String> {
             zero_rate * 100.0
         ));
     }
+    if h.so_p3_searches > 0
+        || h.policy_fallback_count > 0
+        || h.mask_drift_total > 0
+        || h.opp_unseen_appended_total > 0
+    {
+        let safety_status = if h.mask_drift_total > 0 || h.opp_unseen_appended_total > 0 {
+            "WARN"
+        } else {
+            "OK"
+        };
+        lines.push(format!(
+            "[HEALTH-GATE] {safety_status} safety: policy_fallback={} mask_drift_count={} opp_unseen_appended={}",
+            h.policy_fallback_count, h.mask_drift_total, h.opp_unseen_appended_total
+        ));
+    }
     let qualified: Vec<(&str, u64, u64, f64)> = h
         .deck_source_wl
         .iter()
@@ -1171,7 +1282,8 @@ mod tests {
         assert_eq!(drop_d, 1);
         assert_eq!(drop_i, 0);
 
-        let (overlay, hotlist, n_ov, n_hot, _) = build_overlay_and_hotlist(&kept, &[]);
+        let (overlay, hotlist, n_ov, n_hot, _) =
+            build_overlay_and_hotlist(&kept, &[], MAX_DECKS_PER_TRIO_OVERLAY);
         assert_eq!(n_ov, 1);
         assert_eq!(n_hot, 1);
         for banned in ["secret_handle", "9999", "guest-12345", "9001"] {
@@ -1266,6 +1378,7 @@ mod tests {
                 player_key: "spammer".to_string(),
                 room_id: None,
                 game_log_stem: None,
+                deck_source: None,
             });
         }
         for (cards_i, code_i) in codes.iter().take(4).skip(1) {
@@ -1279,9 +1392,15 @@ mod tests {
                 player_key: "spammer".to_string(),
                 room_id: None,
                 game_log_stem: None,
+                deck_source: None,
             });
         }
-        let (overlay_3, _, n_ov_3, _, _) = build_overlay_and_hotlist(&matches, &[]);
+        let (overlay_3, _, n_ov_3, _, _) = build_overlay_and_hotlist(&matches, &[], 3);
+        let (_, _, n_ov_4, _, _) = build_overlay_and_hotlist(&matches, &[], 6);
+        assert_eq!(
+            n_ov_4, 4,
+            "custom max_decks_per_trio_overlay=6 must retain all 4 unique decks"
+        );
         assert_eq!(n_ov_3, 3);
         assert!(
             !overlay_3.contains(&codes[0].1),
@@ -1313,7 +1432,8 @@ mod tests {
                 ..m.clone()
             })
             .collect();
-        let (overlay_1, _, n_ov_1, _, _) = build_overlay_and_hotlist(&same_1, &[]);
+        let (overlay_1, _, n_ov_1, _, _) =
+            build_overlay_and_hotlist(&same_1, &[], MAX_DECKS_PER_TRIO_OVERLAY);
         assert_eq!(n_ov_1, 1);
         let p1 = DeckPool::from_toml_str(&REGISTRY_V2, "ov1", &overlay_1).expect("parse ov1");
         let sum_w1: f64 = p1.decks.iter().map(|d| d.weight as f64).sum();
@@ -1336,7 +1456,7 @@ mod tests {
             );
         }
         fs::write(&sample, lines).expect("write sample think.jsonl");
-        let scan = scan_think_logs(&tmp_dir, &HashMap::new(), &HashMap::new());
+        let scan = scan_think_logs(&tmp_dir, &HashMap::new(), &HashMap::new(), &HashMap::new());
         assert_eq!(scan.top_shocks.len(), 1);
         assert_eq!(scan.top_shocks[0].0, 330015);
         assert_eq!(scan.top_shocks[0].1, 5);
@@ -1394,7 +1514,7 @@ mod tests {
         );
         let mut colliding_room = room_to_player.clone();
         colliding_room.insert(5000, "wrong_room_beta".to_string());
-        let scan = scan_think_logs(&tmp_dir, &stem_to_player, &colliding_room);
+        let scan = scan_think_logs(&tmp_dir, &stem_to_player, &colliding_room, &HashMap::new());
         assert_eq!(scan.dropped_legacy, 1);
         assert_eq!(scan.pilot_matches.len(), 12);
         assert_eq!(
@@ -1414,11 +1534,15 @@ mod tests {
                 player_key: format!("opp_secret_{i}"),
                 room_id: None,
                 game_log_stem: None,
+                deck_source: None,
             })
             .collect();
 
-        let (_, hotlist, _, n_hot, mu_0) =
-            build_overlay_and_hotlist(&opp_matches, &scan.pilot_matches);
+        let (_, hotlist, _, n_hot, mu_0) = build_overlay_and_hotlist(
+            &opp_matches,
+            &scan.pilot_matches,
+            MAX_DECKS_PER_TRIO_OVERLAY,
+        );
         assert_eq!(n_hot, 2);
         assert!((mu_0 - 0.72).abs() < 1e-6);
         let hp = DeckPool::from_toml_str(&REGISTRY_V2, "hot", &hotlist).expect("parse hotlist");
@@ -1450,6 +1574,7 @@ mod tests {
                 player_key: format!("opp_farm_{i}"),
                 room_id: None,
                 game_log_stem: None,
+                deck_source: None,
             })
             .collect();
         let single_pil_loss = vec![PilotMatch {
@@ -1460,7 +1585,8 @@ mod tests {
             bot_won: false,
             player_key: "one_loss".to_string(),
         }];
-        let (_, hot_no_borrow, _, _, _) = build_overlay_and_hotlist(&opp_20, &single_pil_loss);
+        let (_, hot_no_borrow, _, _, _) =
+            build_overlay_and_hotlist(&opp_20, &single_pil_loss, MAX_DECKS_PER_TRIO_OVERLAY);
         let hp_nb = DeckPool::from_toml_str(&REGISTRY_V2, "hot_nb", &hot_no_borrow).unwrap();
         // Per-side: def_pil = 0.72 - (8*0.72)/9 = 0.08, conf_pil = 1/5 = 0.20 -> weight ≈ 0.692 (<< 1.27).
         assert!(
@@ -1569,7 +1695,7 @@ mod tests {
         );
         fs::write(dir.join("20261227-000001.think.jsonl"), modern).expect("write modern");
         fs::write(dir.join("20261227-000002.think.jsonl"), legacy).expect("write legacy");
-        let res = scan_think_logs(&dir, &HashMap::new(), &HashMap::new());
+        let res = scan_think_logs(&dir, &HashMap::new(), &HashMap::new(), &HashMap::new());
         assert_eq!(res.health.so_p3_searches, 3);
         assert_eq!(res.health.so_p3_zero_sims, 1);
         assert_eq!(res.health.so_p3_budget_util_n, 2);
@@ -1583,6 +1709,113 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("[HEALTH-GATE] WARN so_ismcts(phase=3):"))
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_guard_colliding_room_deck_source_fallback_and_safety_counters() {
+        let dir = std::env::temp_dir().join(format!("retaim_ingest_fixes_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let meta = DeckPool::from_toml_str(&REGISTRY_V2, "meta", EMBEDDED_META_TOML)
+            .expect("embedded meta");
+        let d = &meta.decks[0];
+        let code = encode_share_code(&d.characters, &d.cards).expect("encode");
+        let chars_json = format!(
+            "[{},{},{}]",
+            d.characters[0], d.characters[1], d.characters[2]
+        );
+        let cards_json = format!(
+            "[{}]",
+            d.cards
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        // Two distinct players share room_id=777 -> room_to_player[777] must become "__anon__".
+        let kept = vec![
+            CleanMatch {
+                chars: d.characters,
+                cards: d.cards,
+                share_code: code.clone(),
+                trio_key: canonical_trio(d.characters),
+                bot_won: true,
+                final_round: 4,
+                player_key: "alice".to_string(),
+                room_id: Some(777),
+                game_log_stem: Some("20261229-000001_room777".to_string()),
+                deck_source: Some("forge".to_string()),
+            },
+            CleanMatch {
+                chars: d.characters,
+                cards: d.cards,
+                share_code: code,
+                trio_key: canonical_trio(d.characters),
+                bot_won: false,
+                final_round: 4,
+                player_key: "bob".to_string(),
+                room_id: Some(777),
+                game_log_stem: Some("20261229-000002_room777".to_string()),
+                deck_source: None,
+            },
+        ];
+        let (stem_to_player, room_to_player, stem_to_ds) = build_stolen_join_maps(&kept);
+        assert_eq!(
+            room_to_player.get(&777).map(String::as_str),
+            Some("__anon__")
+        );
+        assert_eq!(
+            stem_to_ds
+                .get("20261229-000001_room777")
+                .map(String::as_str),
+            Some("forge")
+        );
+
+        // Modern log missing match_start.deck_source falls back via game_log_stem; emits safety counters.
+        let modern = format!(
+            "{{\"type\":\"match_start\",\"arch\":\"v9\",\"room_id\":777,\"my_who\":0,\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n\
+             {{\"mode\":\"policy_fallback\",\"phase\":3}}\n\
+             {{\"mode\":\"so_ismcts\",\"phase\":3,\"sims_used\":16,\"q_minus_v\":0.05,\"v_pub\":0.3}}\n\
+             {{\"type\":\"match_end\",\"room_id\":777,\"my_who\":0,\"outcome\":\"WIN\",\"final_round\":4,\"rpc_count\":12,\"mask_drift_count\":2,\"opp_unseen_appended\":3}}\n"
+        );
+        // Legacy v5 log with 6 shock cards and tag_sharpness must NOT pollute either metric.
+        let mut legacy = format!(
+            "{{\"type\":\"match_start\",\"arch\":\"v5.0\",\"tag\":\"v5-old\",\"room_id\":777,\"my_who\":0,\"deck\":{{\"characters\":{chars_json},\"cards\":{cards_json}}}}}\n"
+        );
+        for _ in 0..6 {
+            legacy.push_str(
+                "{\"mode\":\"so_ismcts\",\"phase\":3,\"round\":2,\"v_pub\":0.4,\"q_minus_v\":-0.5,\"prev_v_minus_curr_v\":0.9,\"opp_newly_revealed_oids\":[330015]}\n",
+            );
+        }
+        legacy.push_str(
+            "{\"type\":\"match_end\",\"room_id\":777,\"my_who\":0,\"outcome\":\"LOSS\",\"final_round\":4,\"rpc_count\":12,\"mask_drift_count\":99,\"opp_unseen_appended\":99}\n",
+        );
+        fs::write(dir.join("20261229-000001_room777.think.jsonl"), modern).unwrap();
+        fs::write(dir.join("20261229-000003_room777.think.jsonl"), legacy).unwrap();
+
+        let res = scan_think_logs(&dir, &stem_to_player, &room_to_player, &stem_to_ds);
+        assert_eq!(res.dropped_legacy, 1);
+        assert!(
+            res.top_shocks.is_empty(),
+            "legacy v5 must not enter top_shocks"
+        );
+        assert!(
+            !res.tag_sharpness.contains_key("v5-old"),
+            "legacy v5 must not enter tag_sharpness"
+        );
+        assert_eq!(res.health.deck_source_wl.get("forge"), Some(&(1, 1)));
+        assert_eq!(res.health.policy_fallback_count, 1);
+        assert_eq!(res.health.mask_drift_total, 2);
+        assert_eq!(res.health.opp_unseen_appended_total, 3);
+        let lines = format_live_health_gate_lines(&res.health);
+        assert!(lines.iter().any(|l| {
+            l.contains("[HEALTH-GATE] WARN safety:")
+                && l.contains("policy_fallback=1")
+                && l.contains("mask_drift_count=2")
+                && l.contains("opp_unseen_appended=3")
+        }));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2255,7 +2255,7 @@ impl PyBatchBlindSearch {
                         while !broker_ref.is_aborted()
                             && !game.state.is_terminal()
                             && legal_bits != 0
-                            && step_counter < 512
+                            && step_counter < 1200
                         {
                             let actor = game.state.current_actor().unwrap_or(0) & 1;
                             let sseed = pair_seed
