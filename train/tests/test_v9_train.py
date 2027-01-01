@@ -946,6 +946,86 @@ class TestV9Train(unittest.TestCase):
             self.assertTrue(st_after["health_gate"]["pg_window_checked"])
             self.assertEqual(st_after["health_gate"]["pg_losses_window"], [-0.01, -0.02])
 
+    def test_init_from_v9_syncs_missing_critic_win_iaac_only(self) -> None:
+        from safetensors import safe_open
+
+        from retaim_train.model_v9 import export_safetensors_v9
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_m = RetaimNetV9Config(
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                use_gts_ir_net=False,
+                use_block_attnres=False,
+                use_critic_opp_hand=True,
+            )
+            src = RetaimNetV9(cfg_m)
+            with torch.no_grad():
+                src.critic_win.weight.fill_(1.25)
+                src.critic_win.bias.fill_(-0.5)
+                src.critic_win_iaac.weight.fill_(-3.5)
+                src.critic_win_iaac.bias.fill_(2.0)
+
+            # Distinct stems so serving.safetensors has NO sibling .train_weights.safetensors.
+            serving_path = root / "serving_only.safetensors"
+            full_path = root / "full_ckpt.train_weights.safetensors"
+            export_safetensors_v9(src, serving_path, cfg_m, bake_serving=True)
+            export_safetensors_v9(src, full_path, cfg_m, bake_serving=False)
+
+            base_kwargs = {
+                "preset": "cpu",
+                "arch": "v9",
+                "num_envs": 8,
+                "rollout_steps": 8,
+                "total_updates": 1,
+                "minibatch_size": 64,
+                "ppo_epochs": 1,
+                "ppg_every": 1,
+                "d_model": 64,
+                "n_heads": 4,
+                "n_layers": 2,
+                "use_gts_ir_net": False,
+                "use_block_attnres": False,
+                "compile_mode": "none",
+                "precision": "f32",
+                "optimizer": "adamw",
+                "lr": 0.0,
+                "lr_schedule": "cosine",
+                "warmup_updates": 0,
+                "use_critic_opp_hand": True,
+                "deferred_mc_value": True,
+                "pfsp_pool_size": 0,
+                "eval_every": 0,
+                "save_every": 1,
+                "log_every": 1,
+                "decks_path": str(META_TOML),
+                "seed": 19,
+            }
+
+            out_serving = root / "out_serving"
+            run_training(
+                TrainConfig(**base_kwargs, init_from_path=str(serving_path), save_path=str(out_serving))
+            )
+            with safe_open(f"{out_serving}.train_weights.safetensors", framework="pt", device="cpu") as sf:
+                cw_w = sf.get_tensor("critic_win.weight")
+                cw_b = sf.get_tensor("critic_win.bias")
+                iaac_w = sf.get_tensor("critic_win_iaac.weight")
+                iaac_b = sf.get_tensor("critic_win_iaac.bias")
+            torch.testing.assert_close(iaac_w, cw_w, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(iaac_b, cw_b, atol=1e-6, rtol=1e-6)
+
+            out_full = root / "out_full"
+            run_training(
+                TrainConfig(**base_kwargs, init_from_path=str(full_path), save_path=str(out_full))
+            )
+            with safe_open(f"{out_full}.train_weights.safetensors", framework="pt", device="cpu") as sf:
+                iaac_w_full = sf.get_tensor("critic_win_iaac.weight")
+                iaac_b_full = sf.get_tensor("critic_win_iaac.bias")
+            torch.testing.assert_close(iaac_w_full, torch.full_like(iaac_w_full, -3.5), atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(iaac_b_full, torch.full_like(iaac_b_full, 2.0), atol=1e-6, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

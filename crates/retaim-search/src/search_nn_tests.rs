@@ -4863,7 +4863,82 @@ fn pick_interior_reroll_keeps_active_elem_and_pairs() {
     assert_ne!(
         keep_mask & (1u8 << (pair_elem - 1)),
         0,
-        "interior reroll must KEEP off-element pair {pair_elem}, got keep_mask={keep_mask:#b}"
+        "interior reroll must KEEP standby teammate pair {pair_elem}, got keep_mask={keep_mask:#b}"
+    );
+}
+
+#[test]
+fn pick_interior_reroll_rerolls_off_element_pairs() {
+    let reg = &retaim_core::REGISTRY_V2;
+    let deck = [332004u32; 30];
+    let mut game = GameV2::new_game(
+        reg,
+        [1101, 1201, 1301],
+        &deck,
+        [1401, 1501, 1601],
+        &deck,
+        retaim_core::v2::state::GameConfigV2 {
+            always_omni: false,
+            ..retaim_core::v2::state::GameConfigV2::default()
+        },
+        99,
+    )
+    .unwrap();
+    game.step_rl(reg, Action::SwitchHands(0));
+    game.step_rl(reg, Action::SwitchHands(0));
+    game.step_rl(reg, Action::ChooseActive(0));
+    game.step_rl(reg, Action::ChooseActive(0));
+    let who = match game.state.waiting {
+        WaitingV2::RerollDice { who, .. } => who,
+        other => panic!("expected RerollDice, got {other:?}"),
+    };
+    let (active_elem, team_mask) = {
+        let p = &game.state.players[who as usize];
+        let ac = p
+            .characters
+            .iter()
+            .find(|c| c.uid == p.active_char_uid && c.alive)
+            .unwrap();
+        let active = tag_bit::element_from_tags(reg.characters[ac.def_idx as usize].tags) as usize;
+        let mut mask = 0u8;
+        for c in &p.characters {
+            if c.alive {
+                let e =
+                    tag_bit::element_from_tags(reg.characters[c.def_idx as usize].tags) as usize;
+                if (1..=7).contains(&e) {
+                    mask |= 1u8 << (e - 1);
+                }
+            }
+        }
+        (active, mask)
+    };
+    let off_pair_elem = (1..=7u8)
+        .find(|&e| (team_mask & (1u8 << (e - 1))) == 0)
+        .expect("team must leave at least one off-element");
+    let mut pool = DicePoolV2::EMPTY;
+    pool.add(DiceKind::from_u8(active_elem as u8), 2);
+    pool.add(DiceKind::from_u8(off_pair_elem), 2);
+    let mut singles = 0u8;
+    for e in 1..=7u8 {
+        if usize::from(e) != active_elem && e != off_pair_elem && singles < 4 {
+            pool.add(DiceKind::from_u8(e), 1);
+            singles += 1;
+        }
+    }
+    game.state.players[who as usize].dice = pool;
+    let bits = game.legal_action_bits(reg);
+    let ra = pick_interior_reroll_action(reg, &game, bits).expect("reroll action");
+    let preset = (ra - IDX_REROLL_BASE) as u8;
+    let keep_mask = reroll_preset_to_keep_mask_v2(reg, &game.state, who, preset);
+    assert_ne!(
+        keep_mask & (1u8 << (active_elem - 1)),
+        0,
+        "interior reroll must KEEP active element {active_elem}, got keep_mask={keep_mask:#b}"
+    );
+    assert_eq!(
+        keep_mask & (1u8 << (off_pair_elem - 1)),
+        0,
+        "interior reroll must REROLL off-element pair {off_pair_elem}, got keep_mask={keep_mask:#b}"
     );
 }
 

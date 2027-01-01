@@ -2727,15 +2727,14 @@ fn pick_interior_reroll_action(reg: &RegistryV2, game: &GameV2, bits: u128) -> O
                 off_singles += c % 2;
             }
         }
-        // Favor Omni > active element > standby pairs > off-element pairs; keep standby singletons
-        // conditionally when active+omni >= 3 (or no active element) to support fast swap plays.
+        // Favor Omni > active element > standby pairs; keep standby singletons conditionally when
+        // active+omni >= 3 (or no active element) to support fast swap plays; reroll off-element
+        // dice (including pairs).
         let stby_single_w = if keep_stby_single { 4 } else { -1 };
-        let score = omni * 100
-            + act_cnt * 24
-            + standby_pairs * 16
-            + standby_singles * stby_single_w
-            + off_pairs * 12
-            - off_singles * 4;
+        let score =
+            omni * 100 + act_cnt * 24 + standby_pairs * 16 + standby_singles * stby_single_w
+                - off_pairs * 4
+                - off_singles * 4;
         if score > best_score {
             best_score = score;
             best_a = Some(a);

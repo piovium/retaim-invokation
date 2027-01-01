@@ -3427,6 +3427,10 @@ def run_training(cfg: TrainConfig) -> None:
                 raise RuntimeError(
                     f"--init-from v9 mismatch: missing={bad_missing}, unexpected={incompatible.unexpected_keys}"
                 )
+            if any(k.startswith("critic_win_iaac.") for k in incompatible.missing_keys):
+                with torch.no_grad():
+                    model.critic_win_iaac.weight.copy_(model.critic_win.weight)
+                    model.critic_win_iaac.bias.copy_(model.critic_win.bias)
             loaded_gts_enc = any(k.startswith("gts_encoder.") for k in sd_v9)
             if not loaded_gts_enc and model.gts_encoder is not None:
                 enc_sidecar = Path(f"{init_stem}.gts_encoder.safetensors")
