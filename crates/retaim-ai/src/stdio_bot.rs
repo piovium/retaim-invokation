@@ -28,17 +28,22 @@ use retaim_proto::bridge::{
 use retaim_proto::client::DeckPayload;
 use retaim_proto::pb;
 use retaim_search::generated_cli;
-use serde_json::{Value, json};
-
-use crate::checkpoint::{self, PresetConfig, load_model_for_inference};
-use crate::inference::{DirectEvaluator, SearchEvaluator};
-use crate::search_nn::{
+use retaim_search::search_nn::{
     BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover, SearchDecision,
     belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
     choose_raw_tactical_action_with_sub_ev,
 };
-use crate::{arg_val, init_optimal_device, parse_arg, parse_search_cfg_with_defaults};
-use crate::{resolve_model_config, validate_cli_flags};
+use serde_json::{Value, json};
+
+#[cfg(feature = "burn-infer")]
+use crate::checkpoint::load_model_for_inference;
+use crate::checkpoint::{self, PresetConfig};
+#[cfg(feature = "burn-infer")]
+use crate::inference::DirectEvaluator;
+use crate::inference::SearchEvaluator;
+use crate::{arg_val, parse_arg, parse_search_cfg_with_defaults, validate_cli_flags};
+#[cfg(feature = "burn-infer")]
+use crate::{init_optimal_device, resolve_model_config};
 
 const DEFAULT_MATCH_EVAL_CACHE_CAP: usize = 2048;
 
@@ -80,7 +85,9 @@ struct StdioBotOpts {
 
 #[inline]
 fn compile_time_backend() -> &'static str {
-    if cfg!(feature = "metal") {
+    if cfg!(all(feature = "native-metal", not(feature = "burn-infer"))) {
+        "native-metal"
+    } else if cfg!(feature = "metal") {
         "metal"
     } else if cfg!(feature = "cuda") {
         "cuda"
@@ -637,6 +644,12 @@ fn run_stdio_loop<E: SearchEvaluator + ?Sized>(
 }
 
 pub fn run_stdio_bot_cli(sub_args: &[String]) {
+    if crate::has_help_flag(sub_args) {
+        println!(
+            "Usage: retaim-ai stdio-bot [--checkpoint <path>] [--native-metal] [--heuristic] [--precision <f16|bf16|f32>] [--seed N] [--raw-tactical] [search flags...]"
+        );
+        return;
+    }
     let mut val_flags = vec![
         "--preset",
         "--d-model",
@@ -744,6 +757,7 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
         {
             panic!("stdio-bot --native-metal only supports fp16 (`--precision f16`), got `{p}`");
         }
+        #[cfg(feature = "burn-infer")]
         let _ = resolve_model_config(
             &ckpt,
             parse_arg(sub_args, "--d-model"),
@@ -755,13 +769,13 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
             parse_arg(sub_args, "--critic-h3-blocks"),
             &preset_cfg,
         );
-        #[cfg(not(feature = "metal"))]
+        #[cfg(not(any(feature = "metal", feature = "native-metal")))]
         {
             panic!(
-                "stdio-bot --native-metal requires building retaim-ai with --no-default-features --features metal"
+                "stdio-bot --native-metal requires building retaim-ai with --no-default-features --features native-metal (or --features metal)"
             );
         }
-        #[cfg(feature = "metal")]
+        #[cfg(any(feature = "metal", feature = "native-metal"))]
         {
             let eval = retaim_infer_metal::MetalBatchEvaluator::from_file(&ckpt)
                 .unwrap_or_else(|e| panic!("failed to load native Metal {ckpt}: {e}"));
@@ -782,33 +796,44 @@ pub fn run_stdio_bot_cli(sub_args: &[String]) {
         }
     }
 
-    let device = init_optimal_device();
-    let net_cfg = resolve_model_config(
-        &ckpt,
-        parse_arg(sub_args, "--d-model"),
-        parse_arg(sub_args, "--heads"),
-        parse_arg(sub_args, "--layers"),
-        sub_args.iter().any(|a| a == "--relu-sq"),
-        parse_arg(sub_args, "--ffn-mult"),
-        parse_arg(sub_args, "--actor-h3-blocks"),
-        parse_arg(sub_args, "--critic-h3-blocks"),
-        &preset_cfg,
-    );
-    let net = load_model_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
-    let eval = DirectEvaluator(&net, &device);
-    let meta = StdioBotMeta {
-        arch: net.arch_name().to_string(),
-        checkpoint: Some(ckpt),
-        obs_dim: ACTOR_OBS_DIM,
-        git_sha: retaim_build_info::git_sha().to_string(),
-        search_sims,
-        search_worlds,
-        raw_tactical,
-        heuristic: false,
-        backend: compile_time_backend().to_string(),
-    };
-    // NEVER call warmup_net_opts here: it prints to stdout.
-    run_stdio_loop(&eval, search_cfg.as_ref(), opts, &meta);
+    #[cfg(feature = "burn-infer")]
+    {
+        let device = init_optimal_device();
+        let net_cfg = resolve_model_config(
+            &ckpt,
+            parse_arg(sub_args, "--d-model"),
+            parse_arg(sub_args, "--heads"),
+            parse_arg(sub_args, "--layers"),
+            sub_args.iter().any(|a| a == "--relu-sq"),
+            parse_arg(sub_args, "--ffn-mult"),
+            parse_arg(sub_args, "--actor-h3-blocks"),
+            parse_arg(sub_args, "--critic-h3-blocks"),
+            &preset_cfg,
+        );
+        let net = load_model_for_inference(&net_cfg, &ckpt, &device, precision_arg.as_deref());
+        let eval = DirectEvaluator(&net, &device);
+        let meta = StdioBotMeta {
+            arch: net.arch_name().to_string(),
+            checkpoint: Some(ckpt),
+            obs_dim: ACTOR_OBS_DIM,
+            git_sha: retaim_build_info::git_sha().to_string(),
+            search_sims,
+            search_worlds,
+            raw_tactical,
+            heuristic: false,
+            backend: compile_time_backend().to_string(),
+        };
+        // NEVER call warmup_net_opts here: it prints to stdout.
+        run_stdio_loop(&eval, search_cfg.as_ref(), opts, &meta);
+    }
+    #[cfg(not(feature = "burn-infer"))]
+    {
+        let _ = (&preset_cfg, &precision_arg, &search_cfg, opts);
+        eprintln!(
+            "[RetaimAI stdio-bot] Burn backend disabled in this native-metal build; pass --native-metal (or --heuristic) or rebuild with --features flex|amx|metal|cuda|wgpu."
+        );
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

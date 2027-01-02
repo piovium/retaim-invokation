@@ -40,11 +40,18 @@ use retaim_infer_metal::MetalBatchEvaluator;
 use retaim_search::{SearchEvaluator, find_forced_lethal_line, find_forced_lethal_line_with_sub};
 use serde_json::{Value, json};
 
+#[cfg(feature = "burn-infer")]
 use crate::Device;
+#[cfg(feature = "burn-infer")]
 use crate::checkpoint::{PresetConfig, load_model_for_inference};
-use crate::inference::{DirectEvaluator, warmup_native_metal};
+#[cfg(feature = "burn-infer")]
+use crate::inference::DirectEvaluator;
+use crate::inference::warmup_native_metal;
+#[cfg(feature = "burn-infer")]
 use crate::model_v7::LoadedModel;
-use crate::{arg_val, init_optimal_device, parse_arg, resolve_model_config, validate_cli_flags};
+use crate::{arg_val, parse_arg, validate_cli_flags};
+#[cfg(feature = "burn-infer")]
+use crate::{init_optimal_device, resolve_model_config};
 
 const MAX_REF_HOPS: usize = 64;
 const MAX_STORE_NODES_PER_ENTRY: usize = 20_000;
@@ -2723,6 +2730,7 @@ fn render_puzzle_card_md(
 
 enum AnalyzeEval {
     Metal(MetalBatchEvaluator),
+    #[cfg(feature = "burn-infer")]
     Burn(LoadedModel, Device),
 }
 
@@ -2730,6 +2738,7 @@ impl AnalyzeEval {
     fn eval_pwin(&self, game: &GameV2) -> f32 {
         match self {
             Self::Metal(ev) => eval_single_pwin(ev, game),
+            #[cfg(feature = "burn-infer")]
             Self::Burn(net, dev) => {
                 let ev = DirectEvaluator(net, dev);
                 eval_single_pwin(&ev, game)
@@ -2740,6 +2749,7 @@ impl AnalyzeEval {
     fn eval_policy_and_pwin(&self, game: &GameV2) -> ([f32; ACTION_SPACE_SIZE], f32, u128) {
         match self {
             Self::Metal(ev) => eval_single_policy_and_pwin(ev, game),
+            #[cfg(feature = "burn-infer")]
             Self::Burn(net, dev) => {
                 let ev = DirectEvaluator(net, dev);
                 eval_single_policy_and_pwin(&ev, game)
@@ -2755,20 +2765,31 @@ fn load_eval_for_analyze(ckpt: &str, native_metal: bool, precision: Option<&str>
         warmup_native_metal(&eval, false);
         return AnalyzeEval::Metal(eval);
     }
-    let device = init_optimal_device();
-    let cfg = resolve_model_config(
-        ckpt,
-        None,
-        None,
-        None,
-        false,
-        None,
-        None,
-        None,
-        &PresetConfig::default(),
-    );
-    let net = load_model_for_inference(&cfg, ckpt, &device, precision);
-    AnalyzeEval::Burn(net, device)
+    #[cfg(feature = "burn-infer")]
+    {
+        let device = init_optimal_device();
+        let cfg = resolve_model_config(
+            ckpt,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            &PresetConfig::default(),
+        );
+        let net = load_model_for_inference(&cfg, ckpt, &device, precision);
+        AnalyzeEval::Burn(net, device)
+    }
+    #[cfg(not(feature = "burn-infer"))]
+    {
+        let _ = precision;
+        eprintln!(
+            "[RetaimAI analyze] Burn backend disabled in this native-metal build; pass --native-metal or rebuild with --features flex|amx|metal|cuda|wgpu."
+        );
+        std::process::exit(1);
+    }
 }
 
 fn split_positional_and_flags(
@@ -2802,6 +2823,12 @@ fn split_positional_and_flags(
 }
 
 pub fn run_analyze_cli(args: &[String]) {
+    if crate::has_help_flag(args) {
+        println!(
+            "Usage: retaim-ai analyze <replay.json> [--checkpoint <path>] [--native-metal] [--precision <f16|bf16|f32>] [--blunder-thresh 0.15] [--max-lethal-depth 9] [--out <json>]"
+        );
+        return;
+    }
     let value_flags = [
         "--checkpoint",
         "--precision",
@@ -3036,6 +3063,12 @@ fn collect_json_files(target: &Path, max_files: usize) -> Vec<PathBuf> {
 }
 
 pub fn run_puzzle_mine_cli(args: &[String]) {
+    if crate::has_help_flag(args) {
+        println!(
+            "Usage: retaim-ai puzzle-mine <file_or_dir> [--min-plies 2] [--max-plies 9] [--max-files 200] [--missed-only] [--out <jsonl>] [--md-out <md>] [--names-json <path>]"
+        );
+        return;
+    }
     let value_flags = [
         "--min-plies",
         "--max-plies",
@@ -3612,6 +3645,12 @@ fn eval_replays_on_paths(
 }
 
 pub fn run_eval_replays_cli(args: &[String]) {
+    if crate::has_help_flag(args) {
+        println!(
+            "Usage: retaim-ai eval-replays <file_or_dir> --checkpoint <path> [--native-metal] [--precision <f16|bf16|f32>] [--max-files 200] [--min-round 1] [--date-from YYYYMMDD] [--oldest-first] [--out <json>]"
+        );
+        return;
+    }
     let value_flags = [
         "--checkpoint",
         "--precision",

@@ -5,9 +5,12 @@
 // and paired-seat evaluation helpers for Burn 0.22 `RetaimNet`.
 // Training lives exclusively in `train/` (PyTorch CUDA trainer).
 
+#[cfg(feature = "burn-infer")]
 use std::path::Path;
 
+#[cfg(feature = "burn-infer")]
 use burn::prelude::*;
+#[cfg(feature = "burn-infer")]
 use burn::tensor::FloatDType;
 use retaim_core::action::{ACTION_SPACE_SIZE, IDX_DECLARE_END};
 use retaim_core::deck_pool::DeckPool;
@@ -20,13 +23,19 @@ use retaim_env::decks::{build_mutated_meta_pool, build_unseen_synergy_pool};
 use retaim_env::vec_env::{RustBatchEnv, StepBatchOut};
 use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 
+#[cfg(feature = "burn-infer")]
 use crate::inference::DirectEvaluator;
-use crate::model::{RetaimNet, RetaimNetConfig, read_safetensors_header, safetensors_metadata};
+#[cfg(feature = "burn-infer")]
+use crate::model::{RetaimNet, RetaimNetConfig};
+#[cfg(feature = "burn-infer")]
 use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
+#[cfg(feature = "burn-infer")]
 use crate::model_v9::RetaimNetV9Config;
+use crate::safetensors_io::{read_safetensors_header, safetensors_metadata};
 
 /// Architecture and default checkpoint stem presets shared across `eval`, `bot`, `arena`, and `koth`.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "burn-infer"), allow(dead_code))]
 pub struct PresetConfig {
     pub d_model: usize,
     pub n_heads: usize,
@@ -90,6 +99,7 @@ impl PresetConfig {
     }
 }
 
+#[cfg(feature = "burn-infer")]
 pub fn default_infer_dtype() -> FloatDType {
     if cfg!(feature = "cuda") {
         FloatDType::BF16
@@ -108,6 +118,7 @@ pub enum InferPrecision {
 }
 
 impl InferPrecision {
+    #[cfg(feature = "burn-infer")]
     pub const fn to_burn_dtype(self) -> FloatDType {
         match self {
             Self::F16 => FloatDType::F16,
@@ -140,6 +151,7 @@ impl std::str::FromStr for InferPrecision {
     }
 }
 
+#[cfg(feature = "burn-infer")]
 pub fn parse_precision_dtype(spec: &str) -> Result<FloatDType, String> {
     spec.parse::<InferPrecision>()
         .map(InferPrecision::to_burn_dtype)
@@ -177,6 +189,7 @@ pub struct GeneralizationReport {
 /// Evaluate an inference model (`RetaimNet`, `RetaimNetV7`, or `LoadedModel`) on a specific `DeckPool`
 /// using paired-seat duplicate matches (games `2*k` and `2*k+1` play identical matchups & RNG seeds
 /// from opposite seats), compacting GPU batches strictly to active model-turn games.
+#[cfg(feature = "burn-infer")]
 pub fn evaluate_net_with_pool<M: BurnSearchModel>(
     net: &M,
     infer_device: &Device,
@@ -362,6 +375,7 @@ fn evaluate_net_with_env<E: SearchEvaluator>(
 
 /// Run the 3-split held-out generalization eval (`meta`, `mutated-meta`, `unseen-synergy`)
 /// using paired-seat duplicate matches.
+#[cfg(feature = "burn-infer")]
 pub fn evaluate_generalization_suite<M: BurnSearchModel>(
     net: &M,
     infer_device: &Device,
@@ -419,7 +433,7 @@ pub(crate) fn ckpt_stem(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "burn-infer"))]
 pub fn save_checkpoint(net: &RetaimNet, path: &str) {
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
@@ -497,6 +511,7 @@ pub struct SavedArchCfg {
 /// Fail-closed validation verifying that a `FastLeaf` checkpoint shares the exact
 /// architecture family, tensor dimensions, vocabulary hash, and schema/bus hashes
 /// with its flagship checkpoint.
+#[cfg(feature = "burn-infer")]
 pub fn assert_fast_leaf_ckpt_compatible(
     flagship_path: &str,
     fast_leaf_path: &str,
@@ -668,6 +683,7 @@ pub fn try_load_meta_net_cfg(ckpt_path: &str) -> Result<Option<SavedArchCfg>, St
     Ok(None)
 }
 
+#[cfg(feature = "burn-infer")]
 pub fn load_meta_net_cfg(ckpt_path: &str) -> Option<SavedArchCfg> {
     try_load_meta_net_cfg(ckpt_path).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -683,6 +699,7 @@ pub fn try_load_meta_arch_cfg(
     )
 }
 
+#[cfg(feature = "burn-infer")]
 pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> RetaimNet {
     let st_path = if path.ends_with(".safetensors") {
         Some(path.to_string())
@@ -702,6 +719,7 @@ pub fn load_checkpoint(cfg: &RetaimNetConfig, path: &str, device: &Device) -> Re
 /// Load a checkpoint for live inference (`eval` / `bot` / `arena` / `koth`), casting to
 /// `precision_override` (`"f16" | "bf16" | "f32"` via [`parse_precision_dtype`]) or the backend
 /// default (`BF16` on `cuda`, `F16` on `metal`/`wgpu`, and `F32` on `flex`/`amx`).
+#[cfg(feature = "burn-infer")]
 pub fn load_checkpoint_for_inference(
     cfg: &RetaimNetConfig,
     path: &str,
@@ -729,6 +747,7 @@ pub fn load_checkpoint_for_inference(
 }
 
 /// Auto-dispatched model configuration resolved from checkpoint metadata + CLI flags.
+#[cfg(feature = "burn-infer")]
 #[derive(Clone, Debug)]
 pub enum ResolvedModelConfig {
     V6(RetaimNetConfig),
@@ -738,6 +757,7 @@ pub enum ResolvedModelConfig {
 
 /// Load a `v6`, `v7`, or `v9` checkpoint for live inference (`eval` / `bot` / `arena` / `koth`),
 /// auto-dispatching based on [`ResolvedModelConfig`].
+#[cfg(feature = "burn-infer")]
 pub fn load_model_for_inference(
     cfg: &ResolvedModelConfig,
     path: &str,
@@ -786,7 +806,7 @@ pub fn load_model_for_inference(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "burn-infer"))]
 mod tests {
     use super::*;
 

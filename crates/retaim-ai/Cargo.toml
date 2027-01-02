@@ -9,12 +9,13 @@ workspace = true
 
 [features]
 default = ["flex"]
-flex = ["burn/flex", "burn/simd", "burn/rayon"]
-amx = ["burn/flex", "burn/simd", "burn/rayon", "burn/apple-amx"]
-metal = ["burn/metal", "burn/fusion", "burn/persistence"]
-cuda = ["burn/cuda", "burn/fusion", "burn/persistence"]
-wgpu = ["burn/wgpu", "burn/fusion", "burn/persistence"]
-# Deprecated no-op alias kept for backwards compatibility; use runtime --native-metal.
+burn-infer = ["dep:burn"]
+flex = ["burn-infer", "burn/flex", "burn/simd", "burn/rayon"]
+amx = ["burn-infer", "burn/flex", "burn/simd", "burn/rayon", "burn/apple-amx"]
+metal = ["burn-infer", "burn/metal", "burn/fusion", "burn/persistence"]
+cuda = ["burn-infer", "burn/cuda", "burn/fusion", "burn/persistence"]
+wgpu = ["burn-infer", "burn/wgpu", "burn/fusion", "burn/persistence"]
+# Zero-Burn Apple Silicon native Metal FP16 serving (`retaim-infer-metal` only; ~623 -> ~220 crates).
 native-metal = []
 
 [dependencies]
@@ -27,4 +28,8 @@ retaim-proto = { workspace = true }
 rayon = { workspace = true }
 serde_json = { workspace = true }
 ctrlc = { workspace = true }
-burn = { workspace = true }
+burn = { workspace = true, optional = true }
+
+[[example]]
+name = "bench_fast_leaf"
+required-features = ["burn-infer"]

@@ -13,6 +13,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "burn-infer")]
 use burn::prelude::*;
 use retaim_core::REGISTRY_V2;
 use retaim_core::action::{ACTION_SPACE_SIZE, Action, IDX_DECLARE_END};
@@ -25,15 +26,18 @@ use retaim_core::rng::MinStdRng;
 use retaim_core::v2::game::GameV2;
 use retaim_core::v2::state::GameConfigV2;
 use retaim_core::v2::types::{OppLegendHint, PhaseKind, Uid, tag_bit};
-use serde_json::json;
-
-use crate::checkpoint::argmax_masked;
-use crate::inference::{DirectEvaluator, SearchEvaluator};
-use crate::model_v7::BurnSearchModel;
-use crate::search_nn::{
+use retaim_search::search_nn::{
     BeliefSearchConfig, MatchEvalCache, OppDeckEvidence, SearchCarryover,
     belief_puct_search_blind_detailed_with_eval_cache_and_carryover,
 };
+use serde_json::json;
+
+use crate::checkpoint::argmax_masked;
+#[cfg(feature = "burn-infer")]
+use crate::inference::DirectEvaluator;
+use crate::inference::SearchEvaluator;
+#[cfg(feature = "burn-infer")]
+use crate::model_v7::BurnSearchModel;
 
 const MAX_STEPS_PER_GAME: u32 = 1200;
 const ECE_BINS: usize = 10;
@@ -235,7 +239,9 @@ pub struct ArenaConfig {
 }
 
 fn compile_time_backend() -> &'static str {
-    if cfg!(feature = "metal") {
+    if cfg!(all(feature = "native-metal", not(feature = "burn-infer"))) {
+        "native-metal"
+    } else if cfg!(feature = "metal") {
         "metal"
     } else if cfg!(feature = "cuda") {
         "cuda"
@@ -969,7 +975,7 @@ fn choose_action<E: SearchEvaluator>(
         );
         let (best, best_sub) = if raw_tactical {
             let actor = game.state.current_actor().unwrap_or(0);
-            let (a, sub, _) = crate::search_nn::choose_raw_tactical_action_with_sub_ev(
+            let (a, sub, _) = retaim_search::search_nn::choose_raw_tactical_action_with_sub_ev(
                 &REGISTRY_V2,
                 game,
                 actor,
@@ -1128,6 +1134,7 @@ fn format_opt_f64(val: Option<f64>) -> String {
 
 /// Run a paired-mirror arena evaluation between `net_a` and `net_b` (`v6` or `v7`), print a
 /// summary table, and optionally write a structured JSON report to `cfg.out_path`.
+#[cfg(feature = "burn-infer")]
 pub fn run_arena<MA: BurnSearchModel, MB: BurnSearchModel>(
     cfg: &ArenaConfig,
     net_a: &MA,

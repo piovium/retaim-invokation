@@ -32,11 +32,18 @@ use retaim_search::search_nn::{
 };
 use serde_json::json;
 
+use retaim_infer_metal::MetalBatchEvaluator;
+
+#[cfg(feature = "burn-infer")]
+use crate::checkpoint::PresetConfig;
+#[cfg(feature = "burn-infer")]
 use crate::checkpoint::load_model_for_inference;
+#[cfg(feature = "burn-infer")]
 use crate::inference::DirectEvaluator;
-use crate::{
-    PresetConfig, arg_val, init_optimal_device, parse_arg, resolve_model_config, validate_cli_flags,
-};
+use crate::inference::warmup_native_metal;
+use crate::{arg_val, parse_arg, validate_cli_flags};
+#[cfg(feature = "burn-infer")]
+use crate::{init_optimal_device, resolve_model_config};
 
 /// Lightweight zero-checkpoint uniform evaluator for CI/smoke verification of all 250 states.
 struct UniformDiagEval;
@@ -966,35 +973,68 @@ fn run_diag_suite_with_d4<E: SearchEvaluator + ?Sized>(
 }
 
 pub fn run_diag_v12_cli(args: &[String]) {
+    if crate::has_help_flag(args) {
+        println!(
+            "Usage: retaim-ai diag-v12 [--checkpoint <path>] [--native-metal] [--precision <f16|bf16|f32>] [--worlds 8] [--sims 16] [--out <json>]"
+        );
+        return;
+    }
     validate_cli_flags(
         "diag-v12",
         args,
         &["--checkpoint", "--precision", "--worlds", "--sims", "--out"],
-        &[],
+        &["--native-metal"],
     );
     let ckpt_opt = arg_val(args, "--checkpoint");
     let precision = arg_val(args, "--precision");
+    let native_metal = args.iter().any(|a| a == "--native-metal");
     let worlds: usize = parse_arg(args, "--worlds").unwrap_or(8);
     let sims: usize = parse_arg(args, "--sims").unwrap_or(16);
     let out_opt = arg_val(args, "--out");
     let reg = &REGISTRY_V2;
 
     let report = if let Some(ref ckpt) = ckpt_opt {
-        let device = init_optimal_device();
-        let cfg = resolve_model_config(
-            ckpt,
-            None,
-            None,
-            None,
-            false,
-            None,
-            None,
-            None,
-            &PresetConfig::default(),
-        );
-        let net = load_model_for_inference(&cfg, ckpt, &device, precision.as_deref());
-        let eval = DirectEvaluator(&net, &device);
-        run_diag_suite(reg, &eval, worlds, sims, Some(ckpt.clone()))
+        if native_metal {
+            if let Some(p) = precision.as_deref()
+                && !p.eq_ignore_ascii_case("f16")
+            {
+                eprintln!(
+                    "[diag-v12] --native-metal only supports fp16 (`--precision f16`), got `{p}`"
+                );
+                std::process::exit(1);
+            }
+            let eval = MetalBatchEvaluator::from_file(ckpt)
+                .unwrap_or_else(|e| panic!("failed to load native Metal checkpoint {ckpt}: {e}"));
+            warmup_native_metal(&eval, false);
+            run_diag_suite(reg, &eval, worlds, sims, Some(ckpt.clone()))
+        } else {
+            #[cfg(feature = "burn-infer")]
+            {
+                let device = init_optimal_device();
+                let cfg = resolve_model_config(
+                    ckpt,
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    &PresetConfig::default(),
+                );
+                let net = load_model_for_inference(&cfg, ckpt, &device, precision.as_deref());
+                let eval = DirectEvaluator(&net, &device);
+                run_diag_suite(reg, &eval, worlds, sims, Some(ckpt.clone()))
+            }
+            #[cfg(not(feature = "burn-infer"))]
+            {
+                let _ = precision;
+                eprintln!(
+                    "[diag-v12] Burn backend disabled in this native-metal build; pass --native-metal or rebuild with --features flex|amx|metal|cuda|wgpu."
+                );
+                std::process::exit(1);
+            }
+        }
     } else {
         let eval = UniformDiagEval;
         run_diag_suite(reg, &eval, worlds, sims, None)

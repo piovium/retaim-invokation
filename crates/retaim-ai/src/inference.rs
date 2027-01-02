@@ -16,6 +16,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(feature = "burn-infer")]
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -23,34 +24,45 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+#[cfg(feature = "burn-infer")]
 use burn::prelude::*;
+#[cfg(feature = "burn-infer")]
 use burn::tensor::FloatDType;
 use retaim_core::action::ACTION_SPACE_SIZE;
-use retaim_core::encoder::{
-    ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS, PRIVILEGED_DIM,
-};
+#[cfg(any(test, feature = "burn-infer"))]
+use retaim_core::encoder::PRIVILEGED_DIM;
+use retaim_core::encoder::{ACTOR_OBS_DIM, CHAR_EQUIP_SLOTS, MY_DECK_SLOTS, NUM_ENTITY_TOKENS};
 
+#[cfg(feature = "burn-infer")]
 use crate::checkpoint::{ckpt_stem, load_checkpoint_for_inference, parse_precision_dtype};
+#[cfg(feature = "burn-infer")]
 use crate::model::{RetaimNet, RetaimNetConfig};
+#[cfg(feature = "burn-infer")]
 use crate::model_v7::{BurnSearchModel, LoadedModel, RetaimNetV7Config};
+#[cfg(feature = "burn-infer")]
 use crate::model_v9::RetaimNetV9Config;
 
 /// Pre-warmed batch buckets used for GPU kernel compilation and padded leaf inference.
+#[cfg(feature = "burn-infer")]
 pub const WARMUP_BUCKETS: [usize; 9] = [1, 8, 16, 24, 32, 48, 64, 96, 128];
 /// Maximum combined batch size for cross-room `Leaves` coalescing.
 pub const MAX_COALESCE_BATCH: usize = 128;
 
 use retaim_infer_metal::MetalBatchEvaluator;
-#[cfg(test)]
+#[cfg(feature = "burn-infer")]
+pub use retaim_search::evaluator::LEAVES_ORACLE_STRIDE;
+#[cfg(all(test, feature = "burn-infer"))]
 pub use retaim_search::evaluator::ROOT_BELIEF_STRIDE;
-pub use retaim_search::evaluator::{LEAVES_ORACLE_STRIDE, LEAVES_STRIDE, SearchEvaluator};
+pub use retaim_search::evaluator::{LEAVES_STRIDE, SearchEvaluator};
 
 /// Direct single-device Burn evaluator wrapping `(&M, &Device)` for `RetaimNet`, `RetaimNetV7`,
 /// or [`LoadedModel`].
+#[cfg(feature = "burn-infer")]
 #[derive(Clone, Copy)]
 pub struct DirectEvaluator<'a, M: BurnSearchModel + ?Sized = RetaimNet>(pub &'a M, pub &'a Device);
 
 /// Direct two-tier Burn evaluator routing root + `d == 1` to flagship `self.0` and `d >= 2` to `self.1`.
+#[cfg(feature = "burn-infer")]
 #[derive(Clone, Copy)]
 pub struct TwoTierDirectEvaluator<'a, M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized>(
     pub &'a M1,
@@ -58,6 +70,7 @@ pub struct TwoTierDirectEvaluator<'a, M1: BurnSearchModel + ?Sized, M2: BurnSear
     pub &'a Device,
 );
 
+#[cfg(feature = "burn-infer")]
 impl<M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized> SearchEvaluator
     for TwoTierDirectEvaluator<'_, M1, M2>
 {
@@ -164,6 +177,7 @@ impl<M1: BurnSearchModel + ?Sized, M2: BurnSearchModel + ?Sized> SearchEvaluator
 }
 
 /// Smallest pre-warmed bucket >= `bsz` (on GPU backends); unpadded `bsz` on CPU backends.
+#[cfg(feature = "burn-infer")]
 #[inline]
 pub const fn eval_batch_bucket(bsz: usize) -> usize {
     if cfg!(any(feature = "metal", feature = "cuda", feature = "wgpu")) {
@@ -176,12 +190,13 @@ pub const fn eval_batch_bucket(bsz: usize) -> usize {
 }
 
 /// Pre-warm all inference batch buckets so lazy GPU/CubeCL kernels compile before RPC #1.
-#[cfg(test)]
+#[cfg(all(test, feature = "burn-infer"))]
 pub(crate) fn warmup_net<M: BurnSearchModel + ?Sized>(net: &M, device: &Device) {
     warmup_net_opts(net, device, false);
 }
 
 /// Pre-warm inference batch buckets for belief-root, leaf, and optionally oracle-leaf paths.
+#[cfg(feature = "burn-infer")]
 pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
     net: &M,
     device: &Device,
@@ -250,6 +265,7 @@ pub(crate) fn warmup_net_opts<M: BurnSearchModel + ?Sized>(
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 
+#[cfg(feature = "burn-infer")]
 #[inline]
 fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
     net: &M,
@@ -286,6 +302,7 @@ fn run_root_with_belief<M: BurnSearchModel + ?Sized>(
         .unwrap_or_else(|e| panic!("inference root readback failed: {e:?}"))
 }
 
+#[cfg(feature = "burn-infer")]
 fn pad_rows_copy<T: Copy>(src: &[T], bsz: usize, padded_bsz: usize, row_len: usize) -> Vec<T> {
     let mut out = Vec::with_capacity(padded_bsz * row_len);
     out.extend_from_slice(&src[..bsz * row_len]);
@@ -296,6 +313,7 @@ fn pad_rows_copy<T: Copy>(src: &[T], bsz: usize, padded_bsz: usize, row_len: usi
     out
 }
 
+#[cfg(feature = "burn-infer")]
 fn run_leaves<M: BurnSearchModel + ?Sized>(
     net: &M,
     device: &Device,
@@ -356,6 +374,7 @@ fn run_leaves<M: BurnSearchModel + ?Sized>(
     out
 }
 
+#[cfg(feature = "burn-infer")]
 #[allow(clippy::too_many_arguments)]
 fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
     net: &M,
@@ -431,6 +450,7 @@ fn run_leaves_with_oracle<M: BurnSearchModel + ?Sized>(
     out
 }
 
+#[cfg(feature = "burn-infer")]
 impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
     #[inline]
     fn schema_version(&self) -> u32 {
@@ -519,6 +539,7 @@ impl<M: BurnSearchModel + ?Sized> SearchEvaluator for DirectEvaluator<'_, M> {
 
 /// Fallible checkpoint loader for fail-closed startup & hot-reload (auto-dispatches `v6` vs `v7`).
 /// Never panics on missing files, metadata mismatches, or corrupt legacy checkpoints.
+#[cfg(feature = "burn-infer")]
 pub(crate) fn try_load_checkpoint_on_device(
     ckpt_path: &str,
     d_model: usize,
@@ -682,7 +703,7 @@ enum EvalMsg {
         bsz: usize,
         reply: SyncSender<Vec<f32>>,
     },
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(test, feature = "burn-infer")), allow(dead_code))]
     Reload {
         ckpt_path: String,
         d_model: usize,
@@ -1011,7 +1032,7 @@ pub struct InferenceServer {
 impl InferenceServer {
     /// Spawn the inference worker thread. `init_fn` runs strictly *inside* the worker thread
     /// so backend `Device` handles never cross thread boundaries.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "burn-infer"))]
     pub fn spawn_with_init<F>(init_fn: F) -> Result<(Self, InferenceClient), String>
     where
         F: FnOnce() -> Result<(Device, LoadedModel), String> + Send + 'static,
@@ -1020,7 +1041,7 @@ impl InferenceServer {
     }
 
     /// Spawn the inference worker thread with explicit oracle-leaf warmup control.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "burn-infer"))]
     pub fn spawn_with_init_opts<F>(
         warm_oracle: bool,
         init_fn: F,
@@ -1032,7 +1053,7 @@ impl InferenceServer {
     }
 
     /// Spawn the inference worker thread with oracle-leaf warmup and an abnormal-exit callback.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "burn-infer"))]
     pub fn spawn_with_init_opts_and_fatal<F>(
         warm_oracle: bool,
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1048,6 +1069,7 @@ impl InferenceServer {
     }
 
     /// Spawn the inference worker thread with an optional distilled `FastLeaf` model for `d >= 2`.
+    #[cfg(feature = "burn-infer")]
     pub fn spawn_with_init_fast_leaf<F>(
         warm_oracle: bool,
         on_fatal: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1247,6 +1269,7 @@ impl WorkerStagingBuf {
     }
 }
 
+#[cfg(feature = "burn-infer")]
 fn pad_in_place<T: Copy + Default>(buf: &mut Vec<T>, bsz: usize, padded_bsz: usize, stride: usize) {
     if padded_bsz <= bsz {
         return;
@@ -1264,6 +1287,7 @@ fn pad_in_place<T: Copy + Default>(buf: &mut Vec<T>, bsz: usize, padded_bsz: usi
     }
 }
 
+#[cfg(feature = "burn-infer")]
 fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
     net: &M,
     device: &Device,
@@ -1396,6 +1420,7 @@ fn process_leaves_batch<M: BurnSearchModel + ?Sized>(
     }
 }
 
+#[cfg(feature = "burn-infer")]
 fn worker_loop(
     device: Device,
     mut net: LoadedModel,
@@ -1898,6 +1923,7 @@ fn worker_loop_native_metal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "burn-infer")]
     use std::sync::Barrier;
 
     fn make_synthetic_inputs(
@@ -1925,6 +1951,7 @@ mod tests {
         (obs, tok, eq, priv_v, mask)
     }
 
+    #[cfg(feature = "burn-infer")]
     fn assert_close(label: &str, got: &[f32], exp: &[f32], tol: f32) {
         assert_eq!(got.len(), exp.len(), "{label} length mismatch");
         for (i, (&g, &e)) in got.iter().zip(exp.iter()).enumerate() {
@@ -1940,6 +1967,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "burn-infer")]
     fn spawn_server_from_ref(
         tag: &str,
         ref_net: &RetaimNet,
@@ -1970,6 +1998,7 @@ mod tests {
         (server, client, dir)
     }
 
+    #[cfg(feature = "burn-infer")]
     #[test]
     fn inference_client_matches_direct_evaluator_all_paths() {
         let cfg = RetaimNetConfig::new()
@@ -2026,6 +2055,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
+    #[cfg(feature = "burn-infer")]
     #[test]
     fn inference_client_concurrent_coalescing_matches_direct() {
         let cfg = RetaimNetConfig::new()
@@ -2077,6 +2107,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
+    #[cfg(feature = "burn-infer")]
     #[test]
     fn leaves_batch_respects_pending_reload_barrier() {
         let cfg = RetaimNetConfig::new()
@@ -2267,6 +2298,7 @@ mod tests {
         assert_eq!(client.active_rooms(), 5);
     }
 
+    #[cfg(feature = "burn-infer")]
     #[test]
     fn fast_leaf_server_routes_distinct_model_and_coalesces() {
         let (srv, cli) = InferenceServer::spawn_with_init_fast_leaf(false, None, || {
