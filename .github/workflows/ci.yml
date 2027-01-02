@@ -31,6 +31,15 @@ jobs:
         run: cargo test --workspace
       - name: Cargo check GPU backend (wgpu)
         run: cargo check -p retaim-ai --no-default-features --features wgpu
+      - name: Shell syntax lint (scripts/*.sh)
+        run: |
+          for s in scripts/*.sh; do
+            if head -n1 "$s" | grep -q zsh; then
+              if command -v zsh >/dev/null 2>&1; then zsh -n "$s"; fi
+            else
+              bash -n "$s"
+            fi
+          done
       - name: Verify SPDX, AGENTS.md budget, upstream metadata, schema codegen & decks
         run: |
           cargo xtask check-spdx
@@ -55,7 +64,7 @@ jobs:
           install_args: node pnpm
       - name: Install & build upstream GI packages
         run: |
-          pnpm --dir vendor/genius-invokation install --frozen-lockfile
+          pnpm --dir vendor/genius-invokation install --frozen-lockfile --filter . --filter @gi-tcg/core... --filter @gi-tcg/data... --filter @gi-tcg/test...
           pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build
       - name: TypeScript typecheck
         run: npm --prefix ts run typecheck
@@ -69,8 +78,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: jdx/mise-action@v5
         with:
           install_args: rust
@@ -88,147 +95,7 @@ jobs:
           uv venv .venv
           reqs="$(mktemp)"
           torch_req="$(mktemp)"
-          .venv/bin/python - "$reqs" "$torch_req" <<'PY'
-          import operator, pathlib, re, sys, tomllib
-
-          reqs_path, torch_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-          pyproj = tomllib.loads(pathlib.Path("pyproject.toml").read_text())
-          lock = tomllib.loads(pathlib.Path("uv.lock").read_text())
-
-          ENV = {
-              "python_full_version": "3.12.0",
-              "python_version": "3.12",
-              "sys_platform": "linux",
-              "os_name": "posix",
-              "platform_system": "Linux",
-              "platform_machine": "x86_64",
-          }
-          _VER_KEYS = {"python_full_version", "python_version"}
-          _OPS = {
-              "==": operator.eq,
-              "!=": operator.ne,
-              "<": operator.lt,
-              "<=": operator.le,
-              ">": operator.gt,
-              ">=": operator.ge,
-              "in": lambda a, b: a in b,
-              "not in": lambda a, b: a not in b,
-          }
-          _TOK_RE = re.compile(
-              r"\s*(?:(\(|\))|('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")|(not\s+in|==|!=|<=|>=|<|>|\bin\b|\band\b|\bor\b)|([A-Za-z_][A-Za-z0-9_]*))"
-          )
-
-          def _ver(v):
-              return tuple(int(x) for x in re.findall(r"\d+", v))
-
-          def eval_marker(expr):
-              if not expr:
-                  return True
-              tokens, pos = [], 0
-              while pos < len(expr):
-                  m = _TOK_RE.match(expr, pos)
-                  if not m:
-                      raise ValueError(f"Unsupported marker syntax in {expr!r} at offset {pos}")
-                  if m.group(1):
-                      tokens.append(("PAREN", m.group(1)))
-                  elif m.group(2):
-                      tokens.append(("STR", m.group(2)[1:-1]))
-                  elif m.group(3):
-                      op = re.sub(r"\s+", " ", m.group(3))
-                      tokens.append(("OP", op))
-                  else:
-                      tokens.append(("IDENT", m.group(4)))
-                  pos = m.end()
-              idx = [0]
-
-              def peek():
-                  return tokens[idx[0]] if idx[0] < len(tokens) else None
-
-              def take():
-                  t = tokens[idx[0]]
-                  idx[0] += 1
-                  return t
-
-              def parse_or():
-                  val = parse_and()
-                  while peek() == ("OP", "or"):
-                      take()
-                      rhs = parse_and()
-                      val = val or rhs
-                  return val
-
-              def parse_and():
-                  val = parse_atom()
-                  while peek() == ("OP", "and"):
-                      take()
-                      rhs = parse_atom()
-                      val = val and rhs
-                  return val
-
-              def parse_atom():
-                  if peek() == ("PAREN", "("):
-                      take()
-                      val = parse_or()
-                      if take() != ("PAREN", ")"):
-                          raise ValueError(f"Unclosed '(' in marker {expr!r}")
-                      return val
-                  lk, lv = take()
-                  ok, ov = take()
-                  rk, rv = take()
-                  if ok != "OP" or ov not in _OPS:
-                      raise ValueError(f"Expected operator in marker {expr!r}, got {(ok, ov)}")
-                  lhs = ENV[lv] if lk == "IDENT" else lv
-                  rhs = ENV[rv] if rk == "IDENT" else rv
-                  is_ver = (lk == "IDENT" and lv in _VER_KEYS) or (rk == "IDENT" and rv in _VER_KEYS)
-                  if is_ver and ov not in ("in", "not in"):
-                      return _OPS[ov](_ver(lhs), _ver(rhs))
-                  return _OPS[ov](lhs, rhs)
-
-              result = parse_or()
-              if idx[0] != len(tokens):
-                  raise ValueError(f"Trailing tokens in marker {expr!r}: {tokens[idx[0]:]}")
-              return result
-
-          pkgs = {}
-          for p in lock["package"]:
-              name = p["name"]
-              if name == "retaim-train":
-                  continue
-              markers = p.get("resolution-markers") or []
-              if markers and not any(eval_marker(m) for m in markers):
-                  continue
-              if name in pkgs:
-                  raise ValueError(f"Duplicate Linux x86_64 Py3.12 lock entry for {name!r}")
-              pkgs[name] = p
-
-          def active_deps(pkg):
-              return [
-                  d["name"]
-                  for d in pkg.get("dependencies", [])
-                  if eval_marker(d.get("marker")) and not d["name"].startswith(skip_prefixes)
-              ]
-
-          skip_prefixes = ("cuda-", "nvidia-", "triton")
-          queue = ["safetensors", "numpy", "ruff"] + active_deps(pkgs["torch"])
-          seen = set()
-          while queue:
-              dep = queue.pop()
-              if dep in seen or dep.startswith(skip_prefixes) or dep == "torch":
-                  continue
-              if dep not in pkgs:
-                  raise KeyError(f"Missing locked package for Linux x86_64 Py3.12: {dep!r}")
-              seen.add(dep)
-              for cname in active_deps(pkgs[dep]):
-                  if cname not in seen:
-                      queue.append(cname)
-
-          lines = list(pyproj["build-system"]["requires"])
-          lines.extend(f"{name}=={pkgs[name]['version']}" for name in sorted(seen))
-          reqs_path.write_text("\n".join(lines) + "\n")
-
-          torch_base = pkgs["torch"]["version"].split("+", 1)[0]
-          torch_path.write_text(f"torch=={torch_base}+cpu\n")
-          PY
+          .venv/bin/python scripts/ci_cpu_reqs.py "$reqs" "$torch_req"
           uv pip install --python .venv/bin/python -r "$reqs"
           uv pip install --python .venv/bin/python --no-deps \
             --index-url https://download.pytorch.org/whl/cpu \
@@ -251,7 +118,7 @@ jobs:
         run: mise x cargo-deny@0.22.3 -- cargo-deny --manifest-path crates/retaim-py/Cargo.toml --locked check advisories sources
       - name: Build retaim-ai (release-fast flex)
         run: cargo build --profile release-fast -p retaim-ai
-      - name: Verify PyTorch <-> Burn safetensors parity (v6, v7 & v9, d=32)
+      - name: Verify PyTorch <-> Burn safetensors parity (v6, v7, v9 & v11-arm-b, d=32)
         working-directory: train
         run: |
           .venv/bin/python -m retaim_train.verify_parity \
@@ -263,3 +130,6 @@ jobs:
           .venv/bin/python -m retaim_train.verify_parity \
             --retaim-ai ../target/release-fast/retaim-ai \
             --arch v9 --d-model 32 --heads 2 --layers 8
+          .venv/bin/python -m retaim_train.verify_parity \
+            --retaim-ai ../target/release-fast/retaim-ai \
+            --arch v9 --v11-arm-b --d-model 32 --heads 2 --layers 8

@@ -57,7 +57,7 @@ jobs:
       - name: Build official @gi-tcg/core, @gi-tcg/data, and @gi-tcg/typings
         working-directory: vendor/genius-invokation
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --filter . --filter @gi-tcg/core... --filter @gi-tcg/data... --filter @gi-tcg/test...
           pnpm --filter @gi-tcg/core... --filter @gi-tcg/data... build
 
       - name: Typecheck TS verification & compiler harness
@@ -103,7 +103,7 @@ jobs:
       - name: Build official @gi-tcg/core, @gi-tcg/data, and @gi-tcg/typings
         working-directory: vendor/genius-invokation
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --filter . --filter @gi-tcg/core... --filter @gi-tcg/data... --filter @gi-tcg/test...
           pnpm --filter @gi-tcg/core... --filter @gi-tcg/data... build
 
       - name: Build proto_stdio_bot

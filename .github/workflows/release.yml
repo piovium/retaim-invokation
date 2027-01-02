@@ -76,10 +76,9 @@ jobs:
             bin: retaim-ai.exe
 
     steps:
-      - name: Checkout repository with pinned submodule
+      - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          submodules: true
           ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref || inputs.tag) || github.ref }}
 
       - name: Install pinned Rust toolchain from mise.toml
@@ -89,7 +88,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-v2-${{ matrix.os }}-${{ matrix.artifact }}
+          key: release-v3-${{ matrix.os }}
 
       - name: Build retaim-ai (release)
         env:

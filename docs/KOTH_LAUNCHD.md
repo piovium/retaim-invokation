@@ -1,4 +1,7 @@
-# macOS Blue-Green `launchd` KOTH Operations Guide
+# [DEPRECATED] Legacy Guest-Room macOS Blue-Green `launchd` KOTH Guide
+
+> [!WARNING]
+> **Deprecated.** Live serving has migrated to the official Bot API (`retaim-ai bot-service` + `org.piovium.retaim.bot-{blue,green}`). See **[BOT_SERVICE_OPS.md](./BOT_SERVICE_OPS.md)**. This file is retained for historical reference only.
 
 Production supervision playbook for running the multi-room Native Metal King-of-the-Hill (`retaim-ai koth`) server on Apple Silicon macOS with **`PPID=1` process isolation**, **zero-downtime blue-green rollouts**, and **built-in sleep prevention**.
 

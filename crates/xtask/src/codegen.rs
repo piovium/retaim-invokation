@@ -44,6 +44,24 @@ fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &raw[..idx],
+            _ => {}
+        }
+    }
+    raw
+}
+
 fn unquote(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
@@ -130,7 +148,7 @@ fn parse_spec(src: &str) -> Result<ModelSpec, String> {
     };
 
     for (line_no, raw_line) in src.lines().enumerate() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
@@ -720,4 +738,22 @@ pub fn run_codegen(root: &Path, args: &[String]) -> Result<(), String> {
         println!("[codegen] OK (all 4 generated schema files match schema/model_spec.toml)");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_toml_comment;
+
+    #[test]
+    fn strip_toml_comment_preserves_hash_inside_quotes() {
+        assert_eq!(
+            strip_toml_comment(r#"help = "room #1 \"quote #2\"" # trailing comment"#).trim(),
+            r#"help = "room #1 \"quote #2\"""#
+        );
+        assert_eq!(
+            strip_toml_comment("key = 42 # comment # nested").trim(),
+            "key = 42"
+        );
+        assert_eq!(strip_toml_comment("  # full comment"), "  ");
+    }
 }

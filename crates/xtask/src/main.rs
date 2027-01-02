@@ -1056,7 +1056,7 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
              git submodule update --init\n\
              git -C vendor/genius-invokation fetch origin {branch}\n\
              git -C vendor/genius-invokation checkout {target_rev}\n\
-             pnpm --dir vendor/genius-invokation install --frozen-lockfile\n\
+             pnpm --dir vendor/genius-invokation install --frozen-lockfile --filter . --filter @gi-tcg/core... --filter @gi-tcg/data... --filter @gi-tcg/test...\n\
              pnpm --dir vendor/genius-invokation --filter @gi-tcg/core... --filter @gi-tcg/data... build\n\
              node ts/src/compiler/export_gts_ir.ts vendor/genius-invokation target/gts_ir.json\n\
              node ts/src/compiler/emit_registry.ts target/gts_ir.json vendor/genius-invokation target/v2_generated_staging target/vocab_registry.json.staging target/threat_buckets.json.staging\n\
@@ -1085,6 +1085,14 @@ fn run_sync(root: &Path, args: &[String]) -> Result<(), String> {
             "vendor/genius-invokation",
             "install",
             "--frozen-lockfile",
+            "--filter",
+            ".",
+            "--filter",
+            "@gi-tcg/core...",
+            "--filter",
+            "@gi-tcg/data...",
+            "--filter",
+            "@gi-tcg/test...",
         ],
     )?;
     run_step(
