@@ -9,6 +9,7 @@ pub mod pb {
 }
 
 pub mod action_map;
+pub mod bot_api;
 pub mod bridge;
 pub mod client;
 pub mod codec;

@@ -72,19 +72,38 @@ struct GuestJoinBody<'a> {
     deck: &'a DeckPayload,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestJoinResp {
     pub access_token: String,
     pub player_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for GuestJoinResp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestJoinResp")
+            .field("access_token", &"[REDACTED]")
+            .field("player_id", &self.player_id)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuestCreateResp {
     pub access_token: String,
     pub player_id: String,
     pub room: RoomInfo,
+}
+
+impl std::fmt::Debug for GuestCreateResp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuestCreateResp")
+            .field("access_token", &"[REDACTED]")
+            .field("player_id", &self.player_id)
+            .field("room", &self.room)
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,11 +182,21 @@ struct SseRpcData {
 
 /// Cloneable handle used to safely reclaim an empty waiting room (`DELETE /api/rooms/:roomId`)
 /// from signal handlers, duration watchdogs, or reconnect loops.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RoomCleanupHandle {
     base_url: String,
     access_token: String,
     room_id: i64,
+}
+
+impl std::fmt::Debug for RoomCleanupHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomCleanupHandle")
+            .field("base_url", &self.base_url)
+            .field("access_token", &"[REDACTED]")
+            .field("room_id", &self.room_id)
+            .finish()
+    }
 }
 
 impl RoomCleanupHandle {
@@ -253,7 +282,7 @@ fn build_sse_client() -> Result<Client, String> {
         .map_err(|e| format!("failed to build SSE HTTP client: {e}"))
 }
 
-fn normalize_api_base(base_url: &str) -> String {
+pub(crate) fn normalize_api_base(base_url: &str) -> String {
     let trimmed = base_url.trim_end_matches('/');
     if trimmed.ends_with("/api") {
         trimmed.to_string()
@@ -354,6 +383,33 @@ impl ServerBotClient {
         })
     }
 
+    /// Attach directly to a room using credentials returned by
+    /// `POST /api/bots/:id/invitations/:invitationId/accept`.
+    pub fn from_bot_session(
+        base_url: &str,
+        room_id: i64,
+        player_id: String,
+        access_token: String,
+    ) -> Result<Self, String> {
+        if player_id.trim().is_empty() {
+            return Err("bot session player_id cannot be empty".to_string());
+        }
+        if access_token.trim().is_empty() {
+            return Err("bot session access_token cannot be empty".to_string());
+        }
+        let http = shared_http_client()?;
+        let sse_http = shared_sse_client()?;
+        Ok(Self {
+            http,
+            sse_http,
+            base_url: normalize_api_base(base_url),
+            access_token,
+            room_id,
+            player_id,
+        })
+    }
+
+    /// Return the server room ID.
     pub fn room_id(&self) -> i64 {
         self.room_id
     }
@@ -798,5 +854,32 @@ mod tests {
         assert_eq!(res, Ok(Some(1)));
         assert!(t0.elapsed() >= Duration::from_millis(120));
         srv.join().expect("server thread");
+    }
+
+    #[test]
+    fn debug_redacts_access_tokens() {
+        let secret = "super-secret-jwt-token-xyz";
+        let join = GuestJoinResp {
+            access_token: secret.to_string(),
+            player_id: "p1".to_string(),
+        };
+        let create = GuestCreateResp {
+            access_token: secret.to_string(),
+            player_id: "p2".to_string(),
+            room: RoomInfo { id: 42 },
+        };
+        let handle = RoomCleanupHandle {
+            base_url: "https://example.com/api".to_string(),
+            access_token: secret.to_string(),
+            room_id: 42,
+        };
+        for dbg in [
+            format!("{join:?}"),
+            format!("{create:?}"),
+            format!("{handle:?}"),
+        ] {
+            assert!(!dbg.contains(secret), "token leaked in Debug: {dbg}");
+            assert!(dbg.contains("[REDACTED]"), "missing REDACTED marker: {dbg}");
+        }
     }
 }

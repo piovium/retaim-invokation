@@ -15,16 +15,16 @@ use retaim_core::share_code::decode_share_code;
 /// Built-in copy of the v6.0 two-phase curriculum `decks/v6_curriculum.toml` pool embedded at compile time.
 const EMBEDDED_V6_CURRICULUM_TOML: &str = include_str!("../../../decks/v6_curriculum.toml");
 
-pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
+/// Fallible deck pool resolver shared across `retaim-ai`, `retaim-env`, and `bot-service`.
+pub fn try_resolve_deck_pool(spec: Option<&str>) -> Result<DeckPool, String> {
     match spec {
-        None | Some("v7.3") | Some("latest") => DeckPool::builtin_v73(),
-        Some("classic") => DeckPool::classic_meta(),
+        None | Some("meta") | Some("v7.3") | Some("latest") => Ok(DeckPool::builtin_v73()),
+        Some("classic") => Ok(DeckPool::classic_meta()),
         Some("v6") | Some("v6-curriculum") => DeckPool::from_toml_str(
             &REGISTRY_V2,
             "embedded:v6_curriculum",
             EMBEDDED_V6_CURRICULUM_TOML,
-        )
-        .expect("embedded decks/v6_curriculum.toml must be valid"),
+        ),
         Some("universal_v6") => {
             let rel = Path::new("decks/universal_v6.toml");
             let path = if rel.exists() {
@@ -32,16 +32,20 @@ pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
             } else {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks/universal_v6.toml")
             };
-            DeckPool::from_file(&REGISTRY_V2, &path).unwrap_or_else(|e| {
-                panic!(
+            DeckPool::from_file(&REGISTRY_V2, &path).map_err(|e| {
+                format!(
                     "failed to load --decks universal_v6 ({}): {e}",
                     path.display()
                 )
             })
         }
         Some(path) => DeckPool::from_file(&REGISTRY_V2, Path::new(path))
-            .unwrap_or_else(|e| panic!("failed to load --decks {path}: {e}")),
+            .map_err(|e| format!("failed to load --decks {path}: {e}")),
     }
+}
+
+pub fn resolve_deck_pool(spec: Option<&str>) -> DeckPool {
+    try_resolve_deck_pool(spec).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Resolve an asymmetric focus-deck pool from `"v7.3"` / `"meta"` / `"classic"` / `"v6"` /
